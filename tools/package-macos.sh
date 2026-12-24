@@ -214,6 +214,7 @@ du -sh "$APP" "$DMG"
 echo "done: $APP"
 echo "      $DMG"
 
-[[ -z "$INTEL" ]] || exit 0
+# A build without an update server has no release file to make.
+[[ -z "$INTEL" && -n "${CHURCH_SHOW_UPDATE_SERVER:-}" ]] || exit 0
 echo "==> release file"
 bash tools/make-release.sh "$VERSION"

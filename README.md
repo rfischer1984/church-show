@@ -59,6 +59,7 @@ See `docs/THIRD_PARTY.md` for where each library comes from.
 
 - Mac app and disk image: `zsh tools/package-macos.sh`
 - Windows app, cross-built on a Mac: `zsh tools/package-windows-installers.sh`
+- Both installers for the Releases page, without update checks: `zsh tools/package-github.sh`
 - Windows app, built on Windows: `tools\windows\package-windows.ps1`
 
 ## Sync and updates
