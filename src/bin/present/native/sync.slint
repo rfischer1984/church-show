@@ -1,0 +1,73 @@
+// Sync in the top bar: the Sync button and its quick menu (filled in by account.rs).
+
+import { Theme, Icon, Btn } from "theme.slint";
+
+export enum SyncState { up-to-date, syncing, problem, signed-out, files-left-out }
+
+// What sync is doing, at a glance.
+export component SyncPill inherits Rectangle {
+    in property <SyncState> state;
+    in property <bool> open;
+    callback clicked;
+    height: 32px;
+    width: sl.preferred-width + 26px;
+    border-radius: self.height / 2;
+    background: root.open ? (Theme.brenton ? #2ea1e41f : #2e64e41f) : st.has-hover ? Theme.raised : transparent;
+    border-width: 1px;
+    border-color: root.open ? Theme.accent-ring : Theme.line;
+    sl := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        Icon {
+            name: root.state == SyncState.syncing ? "sync" : root.state == SyncState.problem ? "sync_problem" : root.state == SyncState.signed-out ? "cloud_off" : "cloud_done";
+            font-size: 17px;
+            color: root.state == SyncState.problem ? Theme.live : root.state == SyncState.signed-out ? Theme.faint : root.state == SyncState.syncing ? Theme.accent2 : Theme.ok;
+        }
+        Text { text: "Sync"; font-size: 12.5px; font-weight: 500; color: Theme.dim; vertical-alignment: center; }
+        Icon { name: "expand_more"; font-size: 16px; color: Theme.faint; }
+    }
+    st := TouchArea { clicked => { root.clicked(); } }
+}
+
+// When it last synced (or what's wrong), Sync Now, Copy and the Account settings.
+export component SyncMenu inherits Rectangle {
+    in property <SyncState> state;
+    in property <string> heading;
+    in property <string> detail;
+    // Files coming from your other computers (one per line) and the overall progress (-1: none).
+    in property <string> lines;
+    in property <float> progress: -1;
+    callback sync-now();
+    callback copy();
+    callback account();
+    width: 320px;
+    height: syl.preferred-height;
+    background: Theme.brenton ? Theme.dialog : (Theme.brenton ? #172436f8 : #222226f8);
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.brenton ? Theme.dialog-edge : (Theme.brenton ? #cfe7ff36 : #e3e3e736);
+    drop-shadow-blur: 40px;
+    drop-shadow-color: (Theme.brenton ? #00030d6b : #0202066b);
+    TouchArea { }
+    syl := VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        Text { text: root.heading; font-size: 15px; font-weight: 700; color: root.state == SyncState.problem ? Theme.live : Theme.text; wrap: word-wrap; }
+        Text { text: root.detail; font-size: 12.5px; color: Theme.dim; wrap: word-wrap; }
+        if root.progress >= 0: Rectangle {
+            height: 5px;
+            border-radius: 2.5px;
+            background: #ffffff1a;
+            Rectangle { x: 0; width: parent.width * clamp(root.progress, 0, 1); height: parent.height; border-radius: 2.5px; background: Theme.accent-fill; }
+        }
+        if root.lines != "": Text { text: root.lines; font-size: 12px; color: Theme.faint; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            padding-top: 4px;
+            if root.state == SyncState.problem || root.state == SyncState.files-left-out: Btn { height: 30px; border-radius: 15px; ghost: true; icon: "content_copy"; label: "Copy"; clicked => { root.copy(); } }
+            Btn { height: 30px; border-radius: 15px; ghost: true; label: root.state == SyncState.signed-out ? "Sign In…" : "Account…"; clicked => { root.account(); } }
+            if root.state != SyncState.signed-out: Btn { height: 30px; border-radius: 15px; primary: true; label: root.state == SyncState.syncing ? "Syncing…" : "Sync Now"; enabled: root.state != SyncState.syncing; clicked => { root.sync-now(); } }
+        }
+    }
+}

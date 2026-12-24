@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Church Show Stage</title>
+<style>
+  :root { --bg: #000; --text: #fff; --next: #ffd84a; --dim: #8a8a92; --live: #ff4d47; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: grid; grid-template-rows: auto auto 1fr auto auto; gap: 1.5vh; padding: 2vh 3vw; }
+  #msg { display: none; background: #ffc21f; color: #0a0f19; border-radius: 1.2vh; padding: 1.5vh 2vw; text-align: center; font-weight: 800; font-size: 9vh; line-height: 1.1; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; font-variant-numeric: tabular-nums; }
+  #clock { font-size: 6vh; font-weight: 600; }
+  #timer { font-size: 6vh; font-weight: 600; color: var(--live); }
+  #info { color: var(--dim); font-size: 2.4vh; text-align: center; flex: 1; padding: 0 2vw;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .box { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  .box p { margin: 0; text-align: center; white-space: pre-wrap; line-height: 1.18; font-weight: 600; }
+  #cur { min-height: 0; }
+  #next { height: 22vh; border-top: 2px solid #333; padding-top: 1vh; }
+  #next p { color: var(--next); font-weight: 500; }
+  .label { position: absolute; top: 0; left: 0; font-size: 1.8vh; letter-spacing: .1em; color: var(--dim); }
+  #notes { color: #b5d7ff; font-size: 3vh; max-height: 12vh; overflow: hidden; white-space: pre-wrap; }
+  #conn { position: fixed; bottom: 1vh; right: 1vw; color: var(--live); font-size: 1.6vh; display: none; }
+</style>
+</head>
+<body>
+  <div class="top"><span id="clock"></span><span id="info"></span><span id="timer"></span></div>
+  <div id="msg"></div>
+  <div class="box" id="cur"><p></p></div>
+  <div class="box" id="next"><span class="label">NEXT</span><p></p></div>
+  <div id="notes"></div>
+  <div id="conn">● disconnected</div>
+<script>
+"use strict";
+let slides = [], live = null, version = 0, videoAt = null, slidesVersion = null;
+const $ = (id) => document.getElementById(id);
+
+// Largest font size (vh) at which the text fits its box.
+function fit(box, text, maxVh) {
+  const p = box.querySelector("p");
+  p.textContent = text;
+  let lo = 1, hi = maxVh;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    p.style.fontSize = mid + "vh";
+    if (p.scrollHeight <= box.clientHeight && p.scrollWidth <= box.clientWidth) lo = mid; else hi = mid;
+  }
+  p.style.fontSize = lo + "vh";
+}
+
+function fmt(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return "-" + m + ":" + String(s).padStart(2, "0");
+}
+
+function tick() {
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  if (live && live.media_is_video && live.video_duration && videoAt) {
+    const pos = live.paused ? live.video_position : live.video_position + (performance.now() - videoAt) / 1000;
+    $("timer").textContent = fmt(live.video_duration - pos);
+  } else {
+    $("timer").textContent = "";
+  }
+}
+setInterval(tick, 250);
+
+function render() {
+  $("msg").style.display = live.stage_message ? "block" : "none";
+  $("msg").textContent = live.stage_message || "";
+  const showing = live.shown !== null && !live.slide_cleared && !live.black;
+  // An item marked "Don't show on stage" leaves its words off this page, as on the Stage screen.
+  const onStage = (s) => s && !(live.nostage_items || []).includes(s.item) ? s : null;
+  const cur = onStage(showing ? slides[live.shown] : null);
+  fit($("cur"), cur ? cur.text : "", 16);
+  fit($("next"), onStage(slides[live.index + 1])?.text ?? "", 8);
+  $("notes").textContent = cur?.notes || "";
+  const item = live.item !== null && live.items.length > 1 ? live.items[live.item] + " · " : "";
+  $("info").textContent = item + (live.black ? "BLACK" : cur ? (live.shown + 1) + "/" + slides.length + "  " + (cur.group || "") : "CLEAR");
+  videoAt = performance.now();
+  tick();
+}
+window.addEventListener("resize", () => live && render());
+
+// Church Show asks for its PIN before the stage words and messages show: once per tablet (a sign-in that lasts
+// 12 hours), or straight from a link ending in #pin=… .
+async function signIn() {
+  const m = /(?:^#|&)pin=([^&]*)/.exec(location.hash);
+  let pin = m ? decodeURIComponent(m[1]) : "";
+  if (m) history.replaceState(null, "", location.pathname + location.search);
+  for (;;) {
+    if (!pin) pin = (window.prompt("Enter the PIN shown on the Church Show computer (Remote).") || "").trim();
+    if (!pin) return false;
+    const r = await fetch("/api/auth", { method: "POST", headers: { "X-PIN": pin } });
+    if (r.ok) return true;
+    if (r.status === 403) return false;
+    pin = "";
+  }
+}
+
+async function loop() {
+  let delay = 500;
+  for (;;) {
+    try {
+      const state = await fetch("/api/state?since=" + version, { cache: "no-store" });
+      if (!state.ok) throw new Error("State request failed");
+      const next = await state.json();
+      if (slidesVersion !== next.slides_version) {
+        const response = await fetch("/api/slides?revision=" + next.slides_version, { cache: "no-store" });
+        // The presentation changed between requests. Get its matching state first.
+        if (response.status === 409) { await new Promise((res) => setTimeout(res, 100)); continue; }
+        if (response.status === 401) { if (await signIn()) continue; throw new Error("PIN needed"); }
+        if (!response.ok) throw new Error("Slide request failed");
+        slides = await response.json();
+        slidesVersion = next.slides_version;
+      }
+      $("conn").style.display = "none";
+      delay = 500;
+      live = next; version = next.version; render();
+    } catch (e) {
+      $("conn").style.display = "block";
+      slidesVersion = null;
+      await new Promise((res) => setTimeout(res, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
+}
+loop();
+</script>
+</body>
+</html>

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#09161c">
+<title>Lyrics</title>
+<style>
+  :root { color-scheme: dark; --bg: #09161c; --panel: #0d2a2e; --line: rgba(212,231,232,.14); --text: #fffdfa;
+    --dim: #b9d0d1; --accent: #ff9b5b; --live: #3ccf8e; --size: 20px; }
+  :root.light { color-scheme: light; --bg: #fbf8f2; --panel: #ffffff; --line: rgba(20,40,44,.14); --text: #14282c; --dim: #4b6266; --accent: #b4521c; --live: #137a4f; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+    padding-top: max(10px, env(safe-area-inset-top)); background: var(--bg); border-bottom: 1px solid var(--line); }
+  header h1 { flex: 1; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .sub { display: block; font-size: 12px; font-weight: 400; color: var(--dim); }
+  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    min-height: 44px; min-width: 44px; padding: 6px 10px; cursor: pointer; }
+  button[aria-pressed="true"] { border-color: var(--live); color: var(--live); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 16px calc(40px + env(safe-area-inset-bottom)); }
+  /* Phone: one song at a time; the bar under the top names it and opens the list. */
+  .bar { position: sticky; top: var(--head, 64px); z-index: 1; display: flex; gap: 6px; padding: 10px 0; background: var(--bg); }
+  .bar #pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; }
+  .bar #pick .count { color: var(--dim); font-size: 13px; flex: none; }
+  .bar #pick .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .bar #pick .chev { margin-left: auto; color: var(--dim); flex: none; }
+  .bar .arrow { flex: none; font-size: 20px; }
+  .bar button:disabled { opacity: .35; cursor: default; }
+  .layout { display: block; }
+  #list { display: none; }
+  body.listing #list { display: block; }
+  body.listing #song, body.listing .bar #pick ~ .arrow { display: none; }
+  #list ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #list li button { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 12px; }
+  #list li button .n { flex: none; width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center;
+    font-size: 13px; color: var(--dim); border: 1px solid var(--line); }
+  #list li button .t { flex: 1; min-width: 0; }
+  #list li button .t b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list li button .t small { display: block; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list li button[aria-current="true"] { border-color: var(--accent); }
+  #list li button.live { border-color: var(--live); }
+  #list li button.live .n { background: var(--live); border-color: var(--live); color: var(--bg); }
+  #list li button .tag { flex: none; color: var(--live); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .steps { display: flex; gap: 8px; margin-top: 4px; }
+  .steps button { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Tablet and wider: the list stays on the left, the song on the right. */
+  @media (min-width: 700px) {
+    .bar { display: none; }
+    .layout { display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: 20px; padding-top: 16px; }
+    #list, body.listing #list { display: block; position: sticky; top: calc(var(--head, 64px) + 16px); align-self: start;
+      max-height: calc(100vh - var(--head, 64px) - 32px); overflow-y: auto; }
+    #song, body.listing #song { display: block; }
+  }
+  article { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 16px; scroll-margin-top: 70px; }
+  article.live { border-color: var(--live); }
+  article h2 { margin: 0; font-size: calc(var(--size) + 2px); }
+  article .meta { color: var(--dim); font-size: 13px; margin: 2px 0 10px; }
+  .now { color: var(--live); font-weight: 700; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+  .part { padding: 8px 10px; margin: 0 -10px 4px; border-radius: 10px; scroll-margin-top: calc(var(--head, 64px) + 76px); }
+  @media (min-width: 700px) { .part { scroll-margin-top: calc(var(--head, 64px) + 16px); } }
+  .part.live { background: rgba(60,207,142,.13); }
+  .part h3 { margin: 0 0 2px; font-size: 12px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); }
+  .part p { margin: 0; font-size: var(--size); line-height: 1.45; }
+  .rights { color: var(--dim); font-size: 12px; margin-top: 10px; }
+  .empty { color: var(--dim); text-align: center; padding: 40px 10px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Lyrics<span class="sub" id="sub">Connecting…</span></h1>
+  <button type="button" id="follow" aria-pressed="true" title="Jump to the song being sung">Follow</button>
+  <button type="button" id="smaller" aria-label="Smaller words">A−</button>
+  <button type="button" id="bigger" aria-label="Bigger words">A+</button>
+  <button type="button" id="theme" aria-label="Light or dark">◐</button>
+</header>
+<main>
+  <div class="bar">
+    <button type="button" class="arrow" id="prev" aria-label="Previous song">‹</button>
+    <button type="button" id="pick" aria-expanded="false" aria-controls="list"><span class="count" id="count"></span><span class="name" id="name">Songs</span><span class="chev">▾</span></button>
+    <button type="button" class="arrow" id="next" aria-label="Next song">›</button>
+  </div>
+  <div class="layout">
+    <nav id="list" aria-label="Songs"><ol id="songlist"></ol></nav>
+    <div id="song"><p class="empty">Loading today's songs…</p></div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const prefs = { get(k, d) { try { return localStorage.getItem("lyrics." + k) ?? d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("lyrics." + k, v); } catch (e) {} } };
+let size = Number(prefs.get("size", "20")) || 20;
+let follow = prefs.get("follow", "1") === "1";
+if (prefs.get("theme", "dark") === "light") document.documentElement.classList.add("light");
+function applySize() { document.documentElement.style.setProperty("--size", size + "px"); }
+applySize();
+$("smaller").onclick = () => { size = Math.max(14, size - 2); prefs.set("size", size); applySize(); };
+$("bigger").onclick = () => { size = Math.min(40, size + 2); prefs.set("size", size); applySize(); };
+$("theme").onclick = () => { const light = document.documentElement.classList.toggle("light"); prefs.set("theme", light ? "light" : "dark"); };
+function setFollow(on) { follow = on; prefs.set("follow", on ? "1" : "0"); $("follow").setAttribute("aria-pressed", on ? "true" : "false"); }
+setFollow(follow);
+$("follow").onclick = () => { setFollow(!follow); if (follow && data) { render(); jump(); } };
+// Scrolling by hand stops following; Follow turns it back on.
+let autoScroll = false;
+// (Scrolling the song list doesn't count.)
+const byHand = (e) => { if (!autoScroll && follow && !e.target.closest("#list")) setFollow(false); };
+addEventListener("touchmove", byHand, { passive: true });
+addEventListener("wheel", byHand, { passive: true });
+
+let data = null, shape = "", shown = -1;
+// The song on view: picked from the list, or the one being sung while following.
+let current = Number(prefs.get("song", "0")) || 0;
+function setHead() { document.documentElement.style.setProperty("--head", document.querySelector("header").offsetHeight + "px"); }
+addEventListener("resize", setHead);
+function listing(on) {
+  document.body.classList.toggle("listing", on);
+  $("pick").setAttribute("aria-expanded", on ? "true" : "false");
+  if (on) scrollTo({ top: 0 });
+}
+$("pick").onclick = () => listing(!document.body.classList.contains("listing"));
+function choose(i) {
+  if (!data || !data.songs[i]) return;
+  // Picking the song being sung keeps following; any other song stops it.
+  setFollow(Boolean(data.live && data.live.song === i) && follow);
+  current = i; prefs.set("song", String(i));
+  listing(false);
+  render();
+  scrollTo({ top: 0 });
+}
+$("prev").onclick = () => choose(current - 1);
+$("next").onclick = () => choose(current + 1);
+function meta(s) { return [s.author, s.section].filter(Boolean).join(" · "); }
+function buildList() {
+  const ol = $("songlist");
+  ol.textContent = "";
+  data.songs.forEach((s, i) => {
+    const b = el("button"); b.type = "button"; b.id = "item" + i;
+    b.append(el("span", "n", String(i + 1)));
+    const t = el("span", "t"); t.append(el("b", null, s.title));
+    if (meta(s)) t.append(el("small", null, meta(s)));
+    b.append(t);
+    b.onclick = () => choose(i);
+    const li = el("li"); li.append(b); ol.append(li);
+  });
+}
+function buildSong() {
+  const box = $("song");
+  box.textContent = "";
+  shown = current;
+  if (!data.songs.length) { box.append(el("p", "empty", "The songs in today's service show here when they're added.")); return; }
+  const s = data.songs[current];
+  const art = el("article"); art.id = "song" + current;
+  art.append(el("h2", null, s.title));
+  if (meta(s)) art.append(el("div", "meta", meta(s)));
+  s.parts.forEach((p, j) => {
+    const d = el("div", "part"); d.id = "s" + current + "p" + j;
+    if (p.label) d.append(el("h3", null, p.label));
+    const words = el("p", null, p.lines.join("\n")); words.style.whiteSpace = "pre-line";
+    d.append(words);
+    art.append(d);
+  });
+  if (s.rights) art.append(el("div", "rights", s.rights));
+  box.append(art);
+  // Previous and next song at the bottom too, so a phone needn't scroll back up.
+  const steps = el("div", "steps");
+  const back = el("button", null, current > 0 ? "‹ " + data.songs[current - 1].title : "‹ Previous");
+  back.type = "button"; back.disabled = current === 0; back.onclick = () => choose(current - 1);
+  const on = el("button", null, current < data.songs.length - 1 ? data.songs[current + 1].title + " ›" : "Next ›");
+  on.type = "button"; on.disabled = current >= data.songs.length - 1; on.onclick = () => choose(current + 1);
+  steps.append(back, on);
+  box.append(steps);
+}
+function render() {
+  setHead();
+  $("title").firstChild.textContent = data.service ? data.service : "Lyrics";
+  const n = data.songs.length;
+  $("sub").textContent = n ? n + (n === 1 ? " song" : " songs") : "No songs in today's service yet";
+  const live = data.live && data.songs[data.live.song] ? data.live : null;
+  if (follow && live) current = live.song;
+  current = Math.max(0, Math.min(current, n - 1));
+  const key = JSON.stringify(data.songs.map((s) => [s.title, s.author, s.section, s.parts.map((p) => p.lines.join("|"))]));
+  if (key !== shape) { shape = key; buildList(); shown = -1; }
+  if (shown !== current) buildSong();
+  // The bar and the list: which song is on view and which is being sung.
+  $("count").textContent = n ? (current + 1) + " of " + n : "";
+  $("name").textContent = n ? data.songs[current].title : "Songs";
+  $("prev").disabled = current <= 0;
+  $("next").disabled = current >= n - 1;
+  document.querySelectorAll(".live").forEach((e) => e.classList.remove("live"));
+  document.querySelectorAll(".now, #songlist .tag").forEach((e) => e.remove());
+  document.querySelectorAll("#songlist button").forEach((b, i) => b.setAttribute("aria-current", i === current ? "true" : "false"));
+  if (live) {
+    const item = $("item" + live.song);
+    if (item) { item.classList.add("live"); item.append(el("span", "tag", "Now")); }
+    const art = $("song" + live.song);
+    if (art) {
+      art.classList.add("live");
+      art.querySelector("h2").after(el("div", "now", "Being sung now"));
+      let part = 0;
+      data.songs[live.song].parts.forEach((p, j) => { if (p.first <= live.slide) part = j; });
+      $("s" + live.song + "p" + part)?.classList.add("live");
+    }
+  }
+}
+let lastLive = "";
+function jump() {
+  const live = data && data.live;
+  if (!live) return;
+  if (document.body.classList.contains("listing")) return;
+  const target = document.querySelector(".part.live") || $("song" + live.song);
+  if (!target) return;
+  autoScroll = true;
+  target.scrollIntoView({ block: "start", behavior: "smooth" });
+  setTimeout(() => { autoScroll = false; }, 900);
+}
+async function refresh() {
+  const r = await fetch("/api/lyrics", { cache: "no-store" });
+  data = await r.json();
+  render();
+  const now = JSON.stringify(data.live);
+  if (follow && now !== lastLive) jump();
+  lastLive = now;
+}
+async function loop() {
+  let version = 0, delay = 500, seen = "", at = 0;
+  for (;;) {
+    try {
+      // The words again only when what's on screen moved (a video's clock ticking isn't a change), or every 20 s.
+      const r = await fetch("/api/state?since=" + version, { cache: "no-store" });
+      const st = await r.json();
+      version = st.version;
+      const key = [st.src, st.index, st.shown, st.slide_cleared, st.black, st.slides_version].join("|");
+      if (key !== seen || Date.now() - at > 20000) {
+        seen = key; at = Date.now();
+        await refresh();
+      }
+      delay = 500;
+    } catch (e) {
+      $("sub").textContent = "Can't reach the church computer. Check you're on the church Wi-Fi.";
+      await new Promise((res) => setTimeout(res, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
+}
+loop();
+</script>
+</body>
+</html>

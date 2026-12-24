@@ -1,0 +1,128 @@
+# Church Show on the local network
+
+This is the contract a companion app (for example the Church Show mobile app)
+can rely on. Everything here is off until the operator turns it on in
+**Settings → Network**.
+
+## Settings that control it
+
+| Setting | What it does |
+|---|---|
+| Share on local network | Master switch. Off = nothing below is announced. |
+| Other Church Show computers | UDP presence (below); the computer shows under **Network** in other copies' sidebars, where its playlists can be browsed and played (starts the remote service; the PIN protects playing). |
+| The mobile app | Starts the remote-control server and advertises it with Bonjour. |
+| PIN | Control requests always carry the PIN (since 0.54.1 it can't be turned off). Empty = a new random PIN each start. |
+
+## Finding a computer
+
+### Bonjour (what the mobile app should use)
+
+- Service type: `_openpresenter._tcp`, domain `local.`
+- Instance name: the computer name from Settings (or the Mac's name)
+- Port: the remote-control HTTP port (1025 unless taken; the next free port up to +9 is used)
+- TXT record:
+
+| Key | Example | Meaning |
+|---|---|---|
+| `app` | `OpenPresenter` | Always this value (kept from before the rename to Church Show, so older copies and companion apps still match) |
+| `v` | `1` | Protocol version |
+| `pin` | `yes` / `no` | Whether control requests need a PIN |
+| `id` | UUID | Stable per install (dedupe across IP changes) |
+| `version` | `0.1.0` | App version |
+
+On iOS, browse with `NWBrowser(for: .bonjour(type: "_openpresenter._tcp", domain: nil), using: .tcp)`.
+The app needs `NSBonjourServices = ["_openpresenter._tcp"]` and an
+`NSLocalNetworkUsageDescription` in its Info.plist.
+
+### UDP presence (computer to computer)
+
+Each copy with "Other Church Show computers" on broadcasts this JSON to
+`255.255.255.255:47810` every 3 seconds and listens on the same port:
+
+```json
+{ "app": "OpenPresenter", "v": 1, "id": "<install uuid>", "name": "Booth Mac",
+  "version": "0.1.0", "bye": false, "remote": 1025 }
+```
+
+`remote` (the remote-control port) is present when either sharing option is on. `bye: true` is sent
+once when sharing is turned off or the app quits. A computer is considered
+offline 12 seconds after its last announcement.
+
+## Remote-control API (HTTP, JSON)
+
+Base URL: `http://<host>:<port>/`, by the computer's address (or `localhost`, or a `.local` name); any other
+Host gives `403` (DNS rebinding). Since 0.54.0 there is no CORS header: only this server's own pages and apps
+(which don't use CORS) read its answers.
+
+The PIN (6 digits since 0.54.0; older 4-digit PINs keep working): send header `X-PIN: <pin>`. Since 0.54.1 a PIN
+in the address (`?pin=`) is ignored. The server listens only on localhost and the Wi-Fi or Ethernet address (not a
+VPN or a second network), and moves to the new address within 10 seconds when the computer changes networks (the QR code follows). A wrong PIN gives `401`. After 5 wrong
+tries an address is locked out for 30 seconds, doubling each time up to 1 hour (`429`). Since 0.83.1 a wrong PIN
+on a read counts too: public reads still answer (as if no PIN was sent), private ones give `401` or `429`. `POST /api/auth` with the
+right PIN also signs the device in: a `cs_session` cookie (HttpOnly, SameSite=Strict) good for 12 hours, which
+private reads and pictures accept instead of the header.
+
+Three levels:
+- **Public** (no PIN): the Lyrics page, `/api/lyrics`, `/api/state` (without the stage message), `/version`,
+  `/v1/status/layers`, the live deck (without notes) and live pictures.
+- **Signed in** (PIN header or session; or no PIN set): everything below marked private.
+- **Control** (PIN, when required): the commands.
+
+When only a lyrics QR code started the server (the Remote is off), private reads and the shared playlist lists give
+`403`, and controls are refused.
+
+### Read
+
+| Request | Returns |
+|---|---|
+| `GET /api/state?since=<version>` | Live state. Long-polls up to ~25 s until `version` > `since`. |
+| `GET /api/slides` | Every slide of the live presentation or playlist (private) |
+| `GET /stage` | A ready-made stage display page |
+| `GET /api/playlists` | This computer's Church Show playlists: `[{ name, items: [{ name }] }]` (only while the Remote is on) |
+| `GET /api/services` | Services and playlists for the phone Remote: `[{ src, name, date, time, service, current, sections, items }]` (private) |
+| `GET /api/deck?src=<src>` | A service's (or the live deck's) slides: `{ title, items, slides: [{ index, item, group, text, notes, section }] }` (private; the live deck is public without notes) |
+| `GET /api/thumb?src=<src>&i=<n>&w=<px>` | A slide's picture (PNG), as the workspace draws it (private; live pictures are public) |
+| `GET /lyrics` | The congregation's Lyrics page (no PIN, words only) |
+| `GET /api/lyrics` | `{ service, songs: [{ title, author, rights, section, parts: [{ label, first, lines }] }], live: { song, slide } \| null }`: every song in the live service (else today's Current one, else the next upcoming), Main's and every lane's, each once |
+
+`src` there is a service or playlist (`op:<id>`) or whatever is live now (live state's `src`); anything else gives `404`.
+
+Live state:
+
+```json
+{ "version": 12, "title": "Sunday", "src": "op:…", "items": ["Welcome", "John 3:16-18 (KJV)"],
+  "index": 3, "item": 1, "shown": 3, "slide_cleared": false, "black": false,
+  "media": "loop.mp4", "media_is_video": true, "audio": false, "paused": false,
+  "video_position": 12.5, "video_duration": 30.0, "status": "…", "pin_required": true }
+```
+
+Slide: `{ index, item, group, color: "#rrggbb"|null, text, notes, uuid, media: "video"|"audio"|"image"|null }`
+
+### Control (PIN when required)
+
+| Request | Action |
+|---|---|
+| `POST /api/auth` | `204` if the PIN is right (use it to check a PIN) |
+| `POST /api/phone` | PIN: `204` if this browser is an allowed phone, else `202 {wait}` and the computer asks the operator; `503` if too many phones are waiting, `403` for a minute after Don't Allow. Browsers (they send Origin or Referer) need an allowed phone for every control (`/api/cmd`, `/api/open`, `/api/play`, `/v1/trigger`, `/v1/presentation/*/next` and `previous`, `/v1/clear`); apps don't |
+| `GET /api/phone/wait?id=` | No PIN (the id is the secret): `202` waiting, `204` + `cs_phone` cookie (allowed; asking again gives the same cookie until the wait runs out), `403` (not allowed), `404` (ran out) |
+| `POST /api/cmd/next` / `prev` | Next / previous slide |
+| `POST /api/cmd/go/<n>` | Show slide `n` (0-based) |
+| `POST /api/cmd/item/<n>` | First slide of playlist item `n` |
+| `POST /api/cmd/next_item` / `prev_item` | Next / previous playlist item |
+| `POST /api/cmd/clear_all` / `clear_slide` / `clear_media` / `clear_audio` | Clears |
+| `POST /api/cmd/black` | Fade to black (toggle) |
+| `POST /api/cmd/pause` / `restart` | Video pause/play, restart |
+| `POST /api/open?src=<src>&slide=<n>` | Makes `src` (as above) live at slide `n` |
+| `POST /api/play/<playlist>/<item>` | Open playlist number `playlist` (index into `/api/playlists`) and show item `item` |
+
+Responses: `204` done, `401` wrong or missing PIN, `429` locked out, `503` the
+show has quit, `404` unknown.
+
+## Not yet
+
+- Editing slides or playlists from another device. The editing API exists only
+  on `127.0.0.1` for the app's own window; a networked version will need
+  pairing/auth beyond the 4-digit PIN.
+- Browsing another computer's presentations (only its Church Show playlists are shared).
+- Turning the remote server off without restarting the app (switching the
+  mobile option off stops advertising, but the server stays up until quit).

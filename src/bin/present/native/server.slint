@@ -1,0 +1,129 @@
+// Adding a sync server: its address, then signing in. Opens by itself on a computer without a server
+// (until Don't remind me is ticked), and from Settings → Account. Filled in by server.rs.
+
+import { Theme, Icon, Btn, CloseKeys } from "theme.slint";
+import { Field, SettingsData, ServerSetup } from "settings.slint";
+
+component Labelled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 6px;
+    Text { text: root.label; font-size: 12.5px; color: Theme.dim; }
+    @children
+}
+
+export component ServerSetupPanel inherits CloseKeys {
+    background: (Theme.brenton ? #050a12b3 : #09090db3);
+    close => { ServerSetup.close(); }
+    TouchArea { }
+    Rectangle {
+        width: min(460px, parent.width * 0.92);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.dialog;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.line2;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000080;
+        TouchArea { }
+        col := VerticalLayout {
+            VerticalLayout {
+                padding: 26px;
+                padding-bottom: 12px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Icon { name: ServerSetup.step == 0 ? "cloud_sync" : "person"; font-size: 26px; color: Theme.accent2; }
+                    Text { text: ServerSetup.step == 0 ? "Add your sync server" : "Sign in"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                }
+                Text {
+                    text: ServerSetup.step == 0 ? "A sync server keeps your services, songs and media the same on every computer you use. Church Show also works without one." : "Use your account on " + SettingsData.acct-server + ". If you don't have one, ask the person who runs the server.";
+                    color: Theme.dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if ServerSetup.step == 0: Labelled {
+                    label: "Server address";
+                    af := Field {
+                        height: 38px;
+                        value: ServerSetup.address;
+                        placeholder: "sync.example.org";
+                        done(t) => { ServerSetup.address = t; }
+                        accepted(t) => { ServerSetup.address = t; ServerSetup.connect(); }
+                        init => { self.focus-input(); }
+                    }
+                }
+                if ServerSetup.step == 1: Labelled {
+                    label: "Email";
+                    Field {
+                        height: 38px;
+                        value: SettingsData.acct-in-email;
+                        done(t) => { SettingsData.acct-in-email = t; }
+                        init => { self.focus-input(); }
+                    }
+                }
+                if ServerSetup.step == 1: Labelled {
+                    label: "Password";
+                    Field {
+                        height: 38px;
+                        secret: true;
+                        value: SettingsData.acct-in-pw;
+                        done(t) => { SettingsData.acct-in-pw = t; }
+                        accepted(t) => { SettingsData.acct-in-pw = t; SettingsData.acct-sign-in(); }
+                    }
+                }
+                if SettingsData.acct-busy != "" || SettingsData.acct-error != "": Text {
+                    text: SettingsData.acct-busy != "" ? SettingsData.acct-busy : SettingsData.acct-error;
+                    color: SettingsData.acct-busy != "" ? Theme.dim : #ff9aa8;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                padding-left: 26px;
+                padding-right: 22px;
+                padding-top: 10px;
+                padding-bottom: 18px;
+                spacing: 8px;
+                if ServerSetup.step == 0 && !ServerSetup.from-settings: Rectangle {
+                    height: 34px;
+                    width: rl.preferred-width;
+                    rl := HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 5px;
+                                background: ServerSetup.dont-remind ? Theme.accent : Theme.field;
+                                border-width: 1px;
+                                border-color: Theme.line2;
+                                if ServerSetup.dont-remind: Icon { name: "check"; font-size: 14px; color: Theme.accent-ink; }
+                            }
+                        }
+                        Text { text: "Don't remind me"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        accessible-role: checkbox;
+                        accessible-label: "Don't remind me";
+                        accessible-checkable: true;
+                        accessible-checked: ServerSetup.dont-remind;
+                        clicked => { ServerSetup.dont-remind = !ServerSetup.dont-remind; }
+                    }
+                }
+                if ServerSetup.step == 1: Btn { height: 34px; ghost: true; label: "Back"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.step = 0; } }
+                Rectangle { horizontal-stretch: 1; }
+                Btn { height: 34px; ghost: true; label: ServerSetup.from-settings ? "Cancel" : ServerSetup.step == 0 ? "Skip" : "Sign In Later"; clicked => { ServerSetup.close(); } }
+                Btn {
+                    height: 34px;
+                    primary: true;
+                    label: ServerSetup.step == 0 ? "Connect" : "Sign In";
+                    enabled: !SettingsData.acct-working;
+                    clicked => { if (ServerSetup.step == 0) { ServerSetup.connect(); } else { SettingsData.acct-sign-in(); } }
+                }
+            }
+        }
+    }
+}

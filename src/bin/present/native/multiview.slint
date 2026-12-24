@@ -1,0 +1,222 @@
+// Multiview (docs/multiview.md): every screen at once, in a window of its own that can sit on another
+// display. Show Main and Clear are the only buttons that change anything. Closing it closes only Multiview.
+
+import { Slider } from "std-widgets.slint";
+import { Theme, Icon, Btn } from "theme.slint";
+
+/// One Multiview tile. level: 0 live, 1 not presenting, 2 a problem. buttons: Show Main and Clear.
+export struct MvTile {
+    id: string,
+    name: string,
+    color: color,
+    lane: string,
+    what: string,
+    status: string,
+    level: int,
+    buttons: bool,
+    details: string,
+}
+
+export component MultiviewWindow inherits Window {
+    title: "Multiview";
+    icon: @image-url("../../../../assets/icon-256.png");
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 520px;
+    min-height: 340px;
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    default-font-size: Theme.size;
+
+    in property <[MvTile]> tiles;
+    in property <[image]> pics;
+    in-out property <length> tile-size: 300px;
+    // The tile shown big, or -1.
+    in-out property <int> big: -1;
+    // Changing it repaints everything (as in the workspace window).
+    in-out property <bool> repaint-tick;
+    callback move-tile(int, int);
+    callback size-done();
+    callback act(string, string);
+    callback shut();
+    // Where the window was as it closed (kept for next time).
+    callback keep-place(string);
+    // The clicker and arrow keys run the show from this window too.
+    callback key-cmd(string);
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (root.big >= 0) { root.big = -1; } else { root.shut(); }
+                return accept;
+            }
+            if (ev.text == Key.RightArrow || ev.text == Key.DownArrow || ev.text == " " || ev.text == Key.PageDown) { root.key-cmd("next"); return accept; }
+            if (ev.text == Key.LeftArrow || ev.text == Key.UpArrow || ev.text == Key.PageUp) { root.key-cmd("prev"); return accept; }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 18px;
+                padding-left: 24px;
+                padding-right: 18px;
+                spacing: 12px;
+                height: 70px;
+                Icon { name: "grid_view"; font-size: 24px; color: Theme.accent2; }
+                Text { text: root.big >= 0 && root.big < root.tiles.length ? root.tiles[root.big].name : "Multiview"; color: #f3f7ff; font-size: 21px; font-weight: 700; letter-spacing: -0.4px; vertical-alignment: center; overflow: elide; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.big < 0: Text { text: "Drag a screen to move it."; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+                if root.big < 0: Slider {
+                    width: 110px;
+                    minimum: 200;
+                    maximum: 640;
+                    value: root.tile-size / 1px;
+                    changed(v) => { root.tile-size = v * 1px; }
+                    released(v) => { root.size-done(); }
+                }
+                if root.big >= 0: Btn { height: 34px; icon: "arrow_back"; label: "All Screens"; clicked => { root.big = -1; } }
+                Btn { height: 34px; label: "Close"; clicked => { root.shut(); } }
+            }
+            // The grid: tiles placed by hand so a dragged one can follow the pointer.
+            if root.big < 0: mvg := Flickable {
+                vertical-stretch: 1;
+                property <length> pad: 24px;
+                property <length> gap: 16px;
+                property <length> tw: min(root.tile-size, self.width - 2 * self.pad);
+                property <length> th: self.tw * 9 / 16;
+                property <length> info: 74px;
+                property <int> cols: max(1, floor((self.width - 2 * self.pad + self.gap) / (self.tw + self.gap)));
+                property <int> drag: -1;
+                property <length> dx;
+                property <length> dy;
+                property <bool> dragged;
+                // Lets go of the dragged tile: it moves to the place in the grid under its middle.
+                function drop(i: int) {
+                    if (self.drag != i) { return; }
+                    // The middle of the tile where it was let go, then the column and row there.
+                    let cx = mod(i, self.cols) * (self.tw + self.gap) + self.dx + self.tw / 2;
+                    let cy = floor(i / self.cols) * (self.th + self.info + self.gap) + self.dy + (self.th + self.info) / 2;
+                    let col = min(self.cols - 1, max(0, floor(cx / (self.tw + self.gap))));
+                    let row = max(0, floor(cy / (self.th + self.info + self.gap)));
+                    self.dragged = true;
+                    self.drag = -1;
+                    root.move-tile(i, min(root.tiles.length - 1, row * self.cols + col));
+                }
+                content-height: ceil(root.tiles.length / self.cols) * (self.th + self.info + self.gap) + 2 * self.pad;
+                for t[i] in root.tiles: Rectangle {
+                    property <int> tcol: mod(i, parent.cols);
+                    property <int> trow: floor(i / parent.cols);
+                    x: parent.pad + self.tcol * (parent.tw + parent.gap) + (parent.drag == i ? parent.dx : 0px);
+                    y: parent.pad + self.trow * (parent.th + parent.info + parent.gap) + (parent.drag == i ? parent.dy : 0px);
+                    z: parent.drag == i ? 10 : 0;
+                    width: parent.tw;
+                    height: parent.th + parent.info;
+                    border-radius: 14px;
+                    background: (Theme.brenton ? #162030 : #1e1e22);
+                    border-width: 1px;
+                    border-color: parent.drag == i ? Theme.accent : t.level == 2 ? #7a3a45 : t.level == 0 ? #2f6b5a : (Theme.brenton ? #2b3a4e : #37373b);
+                    drop-shadow-blur: parent.drag == i ? 24px : 0px;
+                    drop-shadow-color: #00000080;
+                    clip: true;
+                    Rectangle {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: mvg.th;
+                        background: #000000;
+                        Image { width: parent.width; height: parent.height; source: i < root.pics.length ? root.pics[i] : @image-url(""); image-fit: contain; }
+                        // Status, top right.
+                        Rectangle {
+                            x: parent.width - self.width - 8px;
+                            y: 8px;
+                            height: 22px;
+                            width: mst.preferred-width + 18px;
+                            border-radius: 11px;
+                            background: t.level == 0 ? #c8283ce6 : t.level == 2 ? #402f25ee : (Theme.brenton ? #101a28dd : #18181cdd);
+                            mst := Text { text: t.status; font-size: 11px; font-weight: 700; color: t.level == 0 ? #ffffff : t.level == 2 ? #ffc080 : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        mta := TouchArea {
+                            mouse-cursor: mvg.drag == i ? grabbing : pointer;
+                            moved => {
+                                if (self.pressed && (mvg.drag == i || abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px)) {
+                                    mvg.drag = i;
+                                    mvg.dx = self.mouse-x - self.pressed-x;
+                                    mvg.dy = self.mouse-y - self.pressed-y;
+                                }
+                            }
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.up) { mvg.drop(i); }
+                            }
+                            clicked => {
+                                if (mvg.dragged) { mvg.dragged = false; } else { root.big = i; }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        y: mvg.th + 1px;
+                        height: mvg.info - 2px;
+                        padding: 10px;
+                        padding-top: 8px;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 7px;
+                            Rectangle { width: 9px; height: 9px; y: (parent.height - self.height) / 2; border-radius: 4.5px; background: t.color; }
+                            Text { text: t.name; color: #f3f7ff; font-size: 13.5px; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            if t.buttons: Btn { height: 24px; font-size: 11px; ghost: true; label: "Show Main"; clicked => { root.act(t.id, "main"); } }
+                            if t.buttons: Btn { height: 24px; font-size: 11px; ghost: true; label: "Clear"; clicked => { root.act(t.id, "clear"); } }
+                        }
+                        Text { text: t.lane; color: Theme.accent; font-size: 11.5px; overflow: elide; }
+                        Text { text: t.what; color: Theme.dim; font-size: 11.5px; overflow: elide; }
+                    }
+                }
+            }
+            // One screen, big, with its details.
+            if root.big >= 0 && root.big < root.tiles.length: mvb := HorizontalLayout {
+                vertical-stretch: 1;
+                padding: 24px;
+                padding-top: 4px;
+                spacing: 20px;
+                property <MvTile> t: root.tiles[root.big];
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: #000000;
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: (Theme.brenton ? #2b3a4e : #37373b);
+                    clip: true;
+                    Image { width: parent.width; height: parent.height; source: root.big < root.pics.length ? root.pics[root.big] : @image-url(""); image-fit: contain; }
+                }
+                VerticalLayout {
+                    width: 280px;
+                    spacing: 10px;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { width: 10px; height: 10px; y: (parent.height - self.height) / 2; border-radius: 5px; background: mvb.t.color; }
+                        Text { text: mvb.t.name; color: #f3f7ff; font-size: 17px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            height: 24px;
+                            width: bst.preferred-width + 20px;
+                            border-radius: 12px;
+                            background: mvb.t.level == 0 ? #c8283ce6 : mvb.t.level == 2 ? #402f25 : (Theme.brenton ? #1c2a3c : #27272b);
+                            bst := Text { text: mvb.t.status; font-size: 11.5px; font-weight: 700; color: mvb.t.level == 0 ? #ffffff : mvb.t.level == 2 ? #ffc080 : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                    Text { text: mvb.t.lane; color: Theme.accent; font-size: 13px; wrap: word-wrap; }
+                    Text { text: mvb.t.what; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                    Text { text: mvb.t.details; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+                    if mvb.t.buttons: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Btn { height: 32px; label: "Show Main"; clicked => { root.act(mvb.t.id, "main"); } }
+                        Btn { height: 32px; label: "Clear"; clicked => { root.act(mvb.t.id, "clear"); } }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle { background: root.repaint-tick ? #00000001 : #00000000; }
+}

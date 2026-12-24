@@ -1,0 +1,980 @@
+//! Where dragged things land in the slides shown: between two cards (a line shows where), onto a
+//! card (one picture or video: it asks to make it the background), or at the end. The same rules for
+//! presentations, playlists, services and a screen's lane; the cards work out where in the Slint
+//! (`zone` on each card or lane tile) and say it as `card:<i>` / `lanetile:<i>` plus `drop-after`
+//! and `drop-on`.
+
+use super::{menus, services, State, Workspace};
+use crate::oplist::{Entry, List};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+type Ui = Arc<crate::ui::Ui>;
+
+/// A change to the playlist or service `current` (its items, lanes included), with Undo and Redo in the
+/// message at the bottom, like every other drop and reorder.
+fn change(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, label: &str, f: impl FnOnce(&mut crate::oplist::List) -> anyhow::Result<()>) {
+    let id = current.strip_prefix("op:").unwrap_or_default().to_string();
+    let Some(before) = crate::oplist::find(&id).map(|l| l.items.clone()) else { return };
+    services::change(ui, ws, state, current, f);
+    let Some(after) = crate::oplist::find(&id).map(|l| l.items.clone()).filter(|a| *a != before) else { return };
+    let put = move |items: Vec<Entry>| {
+        let (ui, state, current) = (ui.clone(), state.clone(), current.to_string());
+        move |ws: &Workspace| services::change(&ui, ws, &state, &current, |l| {
+            l.items = items.clone();
+            Ok(())
+        })
+    };
+    menus::with_undo(ws, label, put(before), put(after));
+}
+
+/// The playlist's or service's item a card belongs to (its place in the list's items).
+fn item_of(ui: &Ui, current: &str, card: usize) -> Option<usize> {
+    let (_, _, deck) = ui.native_deck(current).ok()?;
+    let s = deck.get(card)?;
+    Some(s.service_item.as_ref().map_or(s.item, |x| x.position))
+}
+
+/// The gap in the list's items a drop before or after `card` means: before or after the card's item.
+fn gap_of(ui: &Ui, current: &str, card: usize, after: bool) -> Option<usize> {
+    item_of(ui, current, card).map(|i| i + usize::from(after))
+}
+
+/// New items (name, source) into the playlist or service shown, at the gap by `card`.
+pub(super) fn insert_items(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, after: bool, items: Vec<(String, String)>) {
+    let Some(at) = gap_of(ui, current, card, after) else { return super::fail(ws, "That place isn't there any more. Try again.") };
+    // Several passages: one item each.
+    let items: Vec<(String, String)> = items.iter().flat_map(|(name, src)| crate::deck::split_passages(name, src)).collect();
+    let n = items.len();
+    let label = if n == 1 { "Added".to_string() } else { format!("Added {n} items") };
+    change(ui, ws, state, current, &label, |l| {
+        let at = at.min(l.items.len());
+        for (k, (name, src)) in items.into_iter().enumerate() {
+            l.items.insert(at + k, Entry::new(&name, &src));
+        }
+        Ok(())
+    });
+}
+
+/// Dragged tiles of the playlist or service shown: their items move, in order, to the gap by `card`
+/// (past the last card: the end of the section shown, or of the list).
+pub(super) fn move_items(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], card: Option<usize>, after: bool) {
+    let mut moved: Vec<usize> = cards.iter().filter_map(|c| item_of(ui, current, *c)).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    if moved.is_empty() {
+        return;
+    }
+    let Some(gap) = gap_for(ui, state, current, card, after) else { return };
+    // Dropped back where they are: nothing to do.
+    let (first, last) = (moved[0], moved[moved.len() - 1]);
+    if moved.windows(2).all(|w| w[1] == w[0] + 1) && (first..=last + 1).contains(&gap) {
+        return;
+    }
+    let n = moved.len();
+    let label = if n == 1 { "Moved".to_string() } else { format!("Moved {n} items") };
+    change(ui, ws, state, current, &label, |l| {
+        anyhow::ensure!(moved.iter().all(|i| l.items.get(*i).is_some_and(|e| !e.is_section())), "That item isn't there any more");
+        let taken: Vec<Entry> = moved.iter().rev().map(|i| l.items.remove(*i)).collect::<Vec<_>>().into_iter().rev().collect();
+        let at = (gap - moved.iter().filter(|i| **i < gap).count()).min(l.items.len());
+        for (k, e) in taken.into_iter().enumerate() {
+            l.items.insert(at + k, e);
+        }
+        Ok(())
+    });
+}
+
+/// The gap in the list's items a drop by `card` means (before or after its item); past the last card,
+/// the end of the section shown on its own, else after the last item.
+pub(super) fn gap_for(ui: &Ui, state: &Rc<RefCell<State>>, current: &str, card: Option<usize>, after: bool) -> Option<usize> {
+    match card {
+        Some(c) => gap_of(ui, current, c, after),
+        None => {
+            let focus = state.borrow().focus.clone();
+            let in_section = focus.and_then(|k| crate::oplist::find(current.strip_prefix("op:")?)?.section(&k)).map(|s| s.items.end);
+            in_section.or_else(|| ui.native_deck(current).ok().and_then(|(_, _, deck)| deck.last().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position) + 1)))
+        }
+    }
+}
+
+/// One picture or video dropped onto a playlist's or service's card: asks, then it becomes that item's
+/// background. Cancel leaves everything as it was.
+pub(super) fn ask_item_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str) {
+    let Some(at) = item_of(ui, current, card) else { return };
+    let item = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).map(|e| e.name.clone())).unwrap_or_default();
+    let (ui, state, current, path) = (ui.clone(), state.clone(), current.to_string(), path.to_string());
+    menus::ask(ws, &format!("Make “{name}” the background of “{item}”?\nIts slides show over it."), "Make Background", move |ws| {
+        change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
+    });
+}
+
+/// What a drop in a service aims at: a card (before it, after it or onto it), the gap between two
+/// items' boxes (a new item there), or the inside of an item's box (it joins that item's slides).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Aim {
+    Card,
+    Between,
+    Into,
+}
+
+/// The drop target the grid sent, read as a card: `card:<i>` stays as it is, `gap:<i>` is before or
+/// after the item of card `i` (a new item), and `into:<i>` is the end of the item of card `i` (its
+/// last card, after it).
+pub(super) fn aim(ui: &Ui, current: &str, target: &str, after: bool) -> (String, bool, Aim) {
+    if let Some(i) = target.strip_prefix("gap:") {
+        return (format!("card:{i}"), after, Aim::Between);
+    }
+    if let Some(i) = target.strip_prefix("into:").and_then(|i| i.parse::<usize>().ok()) {
+        let last = ui.native_deck(current).ok().map(|(_, _, deck)| {
+            let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
+            last_card_of_item(&pos, i)
+        });
+        return (format!("card:{}", last.unwrap_or(i)), true, Aim::Into);
+    }
+    (target.to_string(), after, Aim::Card)
+}
+
+/// The last card of the item card `card` belongs to (`pos`: each card's item).
+fn last_card_of_item(pos: &[usize], card: usize) -> usize {
+    let Some(here) = pos.get(card) else { return card };
+    card + pos[card..].iter().take_while(|p| *p == here).count() - 1
+}
+
+/// Whether a service item with source `src` takes slides dropped into its box: a presentation, a Bible
+/// passage, or a picture (it becomes a presentation of its own in the service, the picture first).
+pub(super) fn takes_slides(src: &str) -> bool {
+    match src.strip_prefix("media:") {
+        Some(p) => churchshow::media::MediaKind::of_path(std::path::Path::new(p)) == Some(churchshow::media::MediaKind::Image),
+        None => super::service_clips::EditKind::of(src) == super::service_clips::EditKind::Clip,
+    }
+}
+
+/// A drop by `card` that goes into an item's slides rather than between two items: the item's place in
+/// the list and the slide in the item the drop is by. Between two slides of one item (two verses of a
+/// passage) always counts. With `pictures` (pictures or videos in hand) the item's first and last
+/// edges count too, and so does its box (`Aim::Into`), when the item takes slides. A drop on the gap
+/// between two boxes (`Aim::Between`) never does.
+pub(super) fn inside_item(ui: &Ui, current: &str, card: usize, after: bool, aim: Aim, pictures: bool) -> Option<(usize, usize)> {
+    if aim == Aim::Between {
+        return None;
+    }
+    let (_, _, deck) = ui.native_deck(current).ok()?;
+    let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
+    let id = current.strip_prefix("op:").unwrap_or_default();
+    let edges = pictures
+        && super::service_clips::edits_clips(id)
+        && crate::oplist::find(id).and_then(|l| l.items.get(*pos.get(card)?).map(|e| takes_slides(&e.src))).unwrap_or(false);
+    if aim == Aim::Into && !edges {
+        return None;
+    }
+    slot_in_item(&pos, card, after, edges)
+}
+
+/// The rule `inside_item` uses, on each card's item (`pos`): Some((item, card's place in the item)) when a
+/// drop before or after `card` stays inside its item. `edges`: before the first card and after the last
+/// count as inside too.
+fn slot_in_item(pos: &[usize], card: usize, after: bool, edges: bool) -> Option<(usize, usize)> {
+    let here = *pos.get(card)?;
+    let first = (0..=card).rev().take_while(|i| pos[*i] == here).last()?;
+    let last_in_item = pos.get(card + 1) != Some(&here);
+    let first_in_item = card == first;
+    (edges || (after && !last_in_item) || (!after && !first_in_item)).then_some((here, card - first))
+}
+
+/// What goes into an item's slides: a picture or video (its path), or words (a verse or song source).
+pub(super) enum Into {
+    Media(String),
+    Words(String),
+}
+
+/// Pictures, videos or words dropped into item `pos` (a presentation, Bible passage or picture) go in
+/// by slide `offset` (after it, or before it), on the service's own copy of it (the library and the
+/// Bible don't change, like Edit). A picture item's copy is a presentation with the picture as slide 1. `remove` are items that moved in (an image tile dragged there): they leave the list. Undo
+/// puts the copy and the list back.
+pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, pos: usize, offset: usize, after: bool, what: Vec<Into>, remove: Vec<usize>) {
+    let id = current.strip_prefix("op:").unwrap_or_default().to_string();
+    let Some(list) = crate::oplist::find(&id) else { return };
+    let Some(entry) = list.items.get(pos).cloned() else { return };
+    let ready = (|| -> anyhow::Result<String> {
+        anyhow::ensure!(super::service_clips::edits_clips(&id) && takes_slides(&entry.src),
+            "“{}” can't take slides in the middle. Drop it before or after it instead.", entry.name);
+        Ok(super::presentations::editable(ui, &id, &entry.src, &entry.name)?.0)
+    })();
+    let clip = match ready {
+        Ok(c) => c,
+        Err(e) => return super::fail(ws, e.to_string()),
+    };
+    let path = clip.strip_prefix("file:").unwrap_or_default().to_string();
+    // The service's copy as it was (None: made just now for this), put back if a step fails part way.
+    let before = std::fs::read(&path).ok().filter(|_| clip == entry.src);
+    let result = (|| -> anyhow::Result<(String, Option<Vec<u8>>, Vec<u8>)> {
+        let before = before.clone();
+        ui.invalidate(&clip);
+        let cues = |ui: &Ui| -> anyhow::Result<Vec<String>> {
+            ui.invalidate(&clip);
+            Ok(ui.native_deck(&clip)?.2.iter().map(|s| s.uuid.clone()).collect())
+        };
+        let start = cues(ui)?;
+        // Everything goes in after an anchor slide: the card's slide, or the one before it. Before the
+        // item's first slide, the first thing goes in before it, and the rest after that one.
+        let gone = || anyhow::anyhow!("That place isn't there any more. Try again.");
+        let front = !after && offset == 0;
+        let mut anchor = start.get(if after { offset } else { offset.saturating_sub(1) }).cloned().ok_or_else(gone)?;
+        let mut before_anchor = front;
+        for w in &what {
+            let had = cues(ui)?;
+            match w {
+                Into::Media(m) => ui.native_pres_media(&path, m)?,
+                Into::Words(src) if !before_anchor => {
+                    ui.native_pres_add_after(&path, src, Some(&anchor))?;
+                }
+                Into::Words(src) => {
+                    ui.native_pres_add_after(&path, src, None)?;
+                }
+            }
+            let new: Vec<String> = cues(ui)?.into_iter().filter(|c| !had.contains(c)).collect();
+            let Some(last) = new.last().cloned() else { continue };
+            if before_anchor || matches!(w, Into::Media(_)) {
+                ui.native_pres_move_slides(&path, &new, &anchor, !before_anchor)?;
+            }
+            anchor = last;
+            before_anchor = false;
+        }
+        let after_bytes = std::fs::read(&path)?;
+        Ok((clip.clone(), before, after_bytes))
+    })();
+    let (clip, clip_before, clip_after) = match result {
+        Ok(x) => x,
+        Err(e) => {
+            // Nothing half done stays: the copy goes back as it was, or a copy made for this goes.
+            match &before {
+                Some(b) => {
+                    let _ = std::fs::write(&path, b);
+                }
+                None if clip != entry.src => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                None => {}
+            }
+            ui.invalidate(&clip);
+            return super::fail(ws, e.to_string());
+        }
+    };
+    // The list: the item now uses the service's copy, and items that moved in leave.
+    let items_before = list.items.clone();
+    let mut items_after = items_before.clone();
+    items_after[pos].src = clip.clone();
+    let mut gone = remove.clone();
+    gone.sort_unstable();
+    for i in gone.into_iter().rev().filter(|i| *i != pos) {
+        if i < items_after.len() {
+            items_after.remove(i);
+        }
+    }
+    let label = if remove.is_empty() { format!("Added to “{}”", entry.name) } else { format!("Moved into “{}”", entry.name) };
+    let file = Copy { clip, before: clip_before, after: clip_after };
+    commit(ui, ws, state, current, &label, items_before, items_after, vec![file]);
+}
+
+/// A service copy (`file:` source) a drop changed: its bytes before (None: made just now for this, so
+/// Undo leaves it) and after.
+struct Copy {
+    clip: String,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+}
+
+/// Saves the list as `items_after` (the copies in `files` are already changed on disk) and puts one Undo
+/// step in the message at the bottom that puts the list and every copy back. Undo and Redo put things back
+/// only if the list and the copies are still as this left them (a change made since, here or synced from
+/// another computer, or an edit to a copy's slides, isn't overwritten).
+fn commit(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, label: &str, items_before: Vec<Entry>, items_after: Vec<Entry>, files: Vec<Copy>) {
+    type Bytes = Vec<(String, Option<Vec<u8>>)>;
+    let put = move |items: Vec<Entry>, write: Bytes, expect: Option<(Vec<Entry>, Bytes)>| {
+        let (ui, state, current) = (ui.clone(), state.clone(), current.to_string());
+        move |ws: &Workspace| -> anyhow::Result<()> {
+            let id = current.strip_prefix("op:").unwrap_or_default();
+            if let Some((expect, files)) = &expect {
+                let file_moved = files.iter().any(|(clip, b)| match (b, clip.strip_prefix("file:")) {
+                    (Some(b), Some(p)) => std::fs::read(p).ok().as_ref() != Some(b),
+                    _ => false,
+                });
+                anyhow::ensure!(!file_moved && crate::oplist::find(id).is_some_and(|l| &l.items == expect), "This service changed since, so that can't be put back.");
+            }
+            for (clip, bytes) in &write {
+                if let (Some(b), Some(p)) = (bytes.as_ref(), clip.strip_prefix("file:")) {
+                    std::fs::write(p, b).map_err(|e| anyhow::anyhow!("Couldn't change “{p}”: {e}"))?;
+                }
+                ui.invalidate(clip);
+            }
+            services::change(&ui, ws, &state, &current, |l| {
+                l.items = items.clone();
+                Ok(())
+            });
+            Ok(())
+        }
+    };
+    let id = current.strip_prefix("op:").unwrap_or_default().to_string();
+    let olds: Bytes = files.iter().map(|f| (f.clip.clone(), f.before.clone())).collect();
+    let news: Bytes = files.iter().map(|f| (f.clip.clone(), Some(f.after.clone()))).collect();
+    let touched: Bytes = files.iter().map(|f| (f.clip.clone(), None)).collect();
+    if let Err(e) = put(items_after.clone(), touched, None)(ws) {
+        return super::fail(ws, e.to_string());
+    }
+    // The list as saved (saving can tidy it), which Undo expects to find.
+    let saved = crate::oplist::find(&id).map_or_else(|| items_after.clone(), |l| l.items);
+    menus::with_undo_result(ws, label, put(items_before.clone(), olds.clone(), Some((saved, news.clone()))), put(items_after, news, Some((items_before, olds))));
+    ws.set_status(label.to_string().into());
+}
+
+/// A picture in hand from the service shown: a picture item (all of it), or one picture slide of a
+/// group (a presentation in the service whose slide is only a picture or video).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Held {
+    Item { pos: usize, path: String },
+    Slide { pos: usize, offset: usize, path: String },
+}
+
+impl Held {
+    fn pos(&self) -> usize {
+        match self {
+            Held::Item { pos, .. } | Held::Slide { pos, .. } => *pos,
+        }
+    }
+}
+
+/// The service's cards in hand (`cards`, in order) as pictures, or None if any of them isn't one (a
+/// song's or a passage's slide, a slide with words): those keep moving their whole item.
+pub(super) fn held_pictures(ui: &Ui, current: &str, cards: &[usize]) -> Option<Vec<Held>> {
+    let list = crate::oplist::find(current.strip_prefix("op:")?)?;
+    let (_, _, deck) = ui.native_deck(current).ok()?;
+    let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
+    let picture = |kind: churchshow::media::MediaKind| matches!(kind, churchshow::media::MediaKind::Image | churchshow::media::MediaKind::Video);
+    let mut cards = cards.to_vec();
+    cards.sort_unstable();
+    cards.dedup();
+    let mut held: Vec<Held> = Vec::new();
+    for c in cards {
+        let (s, p) = (deck.get(c)?, *pos.get(c)?);
+        let entry = list.items.get(p)?;
+        if let Some(m) = entry.src.strip_prefix("media:") {
+            let kind = churchshow::media::MediaKind::of_path(std::path::Path::new(m))?;
+            if !picture(kind) {
+                return None;
+            }
+            if !held.iter().any(|h| h.pos() == p) {
+                held.push(Held::Item { pos: p, path: m.to_string() });
+            }
+            continue;
+        }
+        let media = s.media.as_ref().filter(|m| picture(m.kind))?;
+        let path = media.path.as_ref()?.to_string_lossy().into_owned();
+        if !takes_slides(&entry.src) || !s.text.trim().is_empty() {
+            return None;
+        }
+        let first = (0..=c).rev().take_while(|i| pos[*i] == p).last()?;
+        held.push(Held::Slide { pos: p, offset: c - first, path });
+    }
+    (!held.is_empty()).then_some(held)
+}
+
+/// Whether every group a slide in hand comes from is in hand whole (`count`: each item's slides), so
+/// moving them between items moves those items as they are.
+pub(super) fn all_whole(held: &[Held], count: impl Fn(usize) -> usize) -> bool {
+    held.iter().all(|h| match h {
+        Held::Item { .. } => true,
+        Held::Slide { pos, .. } => held.iter().filter(|x| matches!(x, Held::Slide { pos: q, .. } if q == pos)).count() >= count(*pos),
+    })
+}
+
+/// Where pictures in hand go: into item `pos` by its slide `offset` (after it, or before it), or as
+/// items of their own into the gap before list item `gap`.
+pub(super) enum To {
+    Into { pos: usize, offset: usize, after: bool },
+    Gap(usize),
+}
+
+/// What a move of pictures does to the list: the items before, which leave, which take a new source
+/// (their service copy), and the new items going into the gap (before list item `at`).
+fn items_after(before: &[Entry], gone: &[usize], new_src: &[(usize, String)], at: usize, added: Vec<Entry>) -> Vec<Entry> {
+    let mut out = Vec::with_capacity(before.len() + added.len());
+    let mut added = Some(added);
+    for (i, e) in before.iter().enumerate() {
+        if i == at {
+            out.extend(added.take().unwrap_or_default());
+        }
+        if gone.contains(&i) {
+            continue;
+        }
+        let mut e = e.clone();
+        if let Some((_, src)) = new_src.iter().find(|(p, _)| *p == i) {
+            e.src = src.clone();
+        }
+        out.push(e);
+    }
+    out.extend(added.take().unwrap_or_default());
+    out
+}
+
+/// Pictures in hand (picture items and picture slides of groups) moved into another group at a slide,
+/// or out between two items as pictures of their own. Slides leave their group's service copy (the
+/// library doesn't change); a group left with no slides leaves the service, and picture items that
+/// moved into a group leave the list. One Undo puts every group and the list back.
+pub(super) fn move_pictures(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, held: Vec<Held>, to: To) {
+    let id = current.strip_prefix("op:").unwrap_or_default().to_string();
+    let Some(list) = crate::oplist::find(&id) else { return };
+    let Ok((_, _, deck)) = ui.native_deck(current) else { return };
+    let count = |p: usize| deck.iter().filter(|s| s.service_item.as_ref().map_or(s.item, |x| x.position) == p).count();
+    let target = match to {
+        To::Into { pos, .. } => Some(pos),
+        To::Gap(_) => None,
+    };
+    // Picture items dropped into their own box stay where they are.
+    let held: Vec<Held> = held.into_iter().filter(|h| !matches!(h, Held::Item { pos, .. } if Some(*pos) == target)).collect();
+    if held.is_empty() {
+        return;
+    }
+    // The groups whose every slide is in hand leave the list (unless one of them is where they go).
+    let mut groups: Vec<usize> = held.iter().filter(|h| matches!(h, Held::Slide { .. })).map(Held::pos).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    let emptied: Vec<usize> = groups.iter().copied().filter(|p| Some(*p) != target && held.iter().filter(|h| matches!(h, Held::Slide { pos, .. } if pos == p)).count() >= count(*p)).collect();
+    // Service copies: the target and every group that keeps some slides.
+    let mut copies: Vec<(usize, String, bool)> = Vec::new();
+    let mut made: Vec<String> = Vec::new();
+    let ready = (|| -> anyhow::Result<()> {
+        anyhow::ensure!(super::service_clips::edits_clips(&id), "This service can't be changed here.");
+        let mut want: Vec<usize> = groups.iter().copied().filter(|p| !emptied.contains(p)).collect();
+        want.extend(target);
+        want.sort_unstable();
+        want.dedup();
+        for p in want {
+            let e = list.items.get(p).ok_or_else(|| anyhow::anyhow!("That item isn't there any more. Try again."))?;
+            anyhow::ensure!(takes_slides(&e.src), "“{}” can't take slides. Drop it before or after it instead.", e.name);
+            let (clip, new) = super::service_clips::clip_for(ui, &e.src, &e.name)?;
+            if new {
+                made.push(clip.clone());
+            }
+            copies.push((p, clip, new));
+        }
+        Ok(())
+    })();
+    let path_of = |p: usize| copies.iter().find(|(q, _, _)| *q == p).map(|(_, c, _)| c.strip_prefix("file:").unwrap_or_default().to_string());
+    let undo_made = |made: &[String]| {
+        for c in made {
+            if let Some(p) = c.strip_prefix("file:") {
+                let _ = std::fs::remove_file(p);
+            }
+            ui.invalidate(c);
+        }
+    };
+    if let Err(e) = ready {
+        undo_made(&made);
+        return super::fail(ws, e.to_string());
+    }
+    let before: Vec<(String, Option<Vec<u8>>)> = copies.iter().map(|(_, c, new)| (c.clone(), if *new { None } else { std::fs::read(c.strip_prefix("file:").unwrap_or_default()).ok() })).collect();
+    let cues = |path: &str| -> anyhow::Result<Vec<String>> {
+        let clip = format!("file:{path}");
+        ui.invalidate(&clip);
+        Ok(ui.native_deck(&clip)?.2.iter().map(|s| s.uuid.clone()).collect())
+    };
+    let result = (|| -> anyhow::Result<()> {
+        // Each slide in hand by its id in its group's copy (groups that leave whole aren't changed).
+        let mut ids: Vec<Option<(String, String)>> = Vec::new();
+        for h in &held {
+            ids.push(match h {
+                Held::Slide { pos, offset, .. } => match path_of(*pos) {
+                    Some(path) => Some((path.clone(), cues(&path)?.get(*offset).cloned().ok_or_else(|| anyhow::anyhow!("Those slides changed. Try again."))?)),
+                    None => None,
+                },
+                Held::Item { .. } => None,
+            });
+        }
+        if let To::Into { pos, offset, after } = to {
+            let dest = path_of(pos).unwrap_or_default();
+            let start = cues(&dest)?;
+            let gone = || anyhow::anyhow!("That place isn't there any more. Try again.");
+            let mut anchor = start.get(if after { offset } else { offset.saturating_sub(1) }).cloned().ok_or_else(gone)?;
+            let mut before_anchor = !after && offset == 0;
+            for (h, id) in held.iter().zip(&ids) {
+                let new: Vec<String> = match (h, id) {
+                    (_, Some((src, cue))) if *src == dest => {
+                        // Within the group itself: the slide moves (by itself it's already there).
+                        if *cue != anchor {
+                            ui.native_pres_move_slides(&dest, std::slice::from_ref(cue), &anchor, !before_anchor)?;
+                        }
+                        anchor = cue.clone();
+                        before_anchor = false;
+                        continue;
+                    }
+                    (_, Some((src, cue))) => ui.native_pres_copy_slides(&dest, src, std::slice::from_ref(cue))?,
+                    (Held::Item { path, .. } | Held::Slide { path, .. }, None) => {
+                        let had = cues(&dest)?;
+                        ui.native_pres_media(&dest, path)?;
+                        cues(&dest)?.into_iter().filter(|c| !had.contains(c)).collect()
+                    }
+                };
+                let Some(last) = new.last().cloned() else { continue };
+                ui.native_pres_move_slides(&dest, &new, &anchor, !before_anchor)?;
+                anchor = last;
+                before_anchor = false;
+            }
+        }
+        // The slides that moved out leave the groups that keep some.
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for (src, cue) in ids.iter().flatten() {
+            if matches!(to, To::Into { pos, .. } if path_of(pos).as_deref() == Some(src.as_str())) {
+                continue;
+            }
+            match out.iter_mut().find(|(p, _)| p == src) {
+                Some((_, v)) => v.push(cue.clone()),
+                None => out.push((src.clone(), vec![cue.clone()])),
+            }
+        }
+        for (src, gone) in &out {
+            ui.native_pres_delete_slides(src, gone)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for (clip, b) in &before {
+            if let (Some(b), Some(p)) = (b, clip.strip_prefix("file:")) {
+                let _ = std::fs::write(p, b);
+            }
+            ui.invalidate(clip);
+        }
+        undo_made(&made);
+        return super::fail(ws, e.to_string());
+    }
+    // The list: copies in use, picture items that moved and emptied groups leave, new picture items go in.
+    let mut gone: Vec<usize> = held.iter().filter(|h| matches!(h, Held::Item { .. })).map(Held::pos).collect();
+    gone.extend(&emptied);
+    let new_src: Vec<(usize, String)> = copies.iter().map(|(p, c, _)| (*p, c.clone())).collect();
+    let (at, added) = match to {
+        To::Gap(at) => {
+            let added = held.iter().map(|h| match h {
+                Held::Item { pos, .. } => list.items[*pos].clone(),
+                Held::Slide { path, .. } => {
+                    let name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    Entry::new(&name, &format!("media:{path}"))
+                }
+            });
+            (at, added.collect())
+        }
+        To::Into { .. } => (usize::MAX, Vec::new()),
+    };
+    let items_before = list.items.clone();
+    let after_items = items_after(&items_before, &gone, &new_src, at, added);
+    let n = held.len();
+    let what = if n == 1 { "picture".to_string() } else { format!("{n} pictures") };
+    let label = match to {
+        To::Into { pos, .. } => format!("Moved {what} into “{}”", items_before[pos].name),
+        To::Gap(_) => format!("Moved {what}"),
+    };
+    let files = copies
+        .iter()
+        .zip(before)
+        .map(|((_, clip, _), (_, b))| Copy { clip: clip.clone(), before: b, after: std::fs::read(clip.strip_prefix("file:").unwrap_or_default()).unwrap_or_default() })
+        .collect();
+    commit(ui, ws, state, current, &label, items_before, after_items, files);
+}
+
+/// A list with items taken out (`gone`), others given a new source (their service copy), and `added` at the end of
+/// `section` (or of one of its lanes; with no section, where new items go).
+fn moved_to(list: &List, gone: &[usize], new_src: &[(usize, String)], section: Option<&str>, lane: Option<&str>, added: Vec<Entry>) -> anyhow::Result<List> {
+    let missing = || anyhow::anyhow!("That section isn't there any more. Try again.");
+    // By its heading's place: a section saved without an id goes by its place, which shifts as items leave.
+    let at = section.map(|k| list.section(k).map(|s| s.at).ok_or_else(missing)).transpose()?;
+    let mut out = list.clone();
+    out.items = items_after(&list.items, gone, new_src, usize::MAX, Vec::new());
+    let at = at.map(|at| at.map(|a| a - gone.iter().filter(|g| **g < a).count()));
+    for e in added {
+        let Some(at) = at else {
+            out.add_in(e, None);
+            continue;
+        };
+        match (out.sections().into_iter().find(|s| s.at == at).map(|s| s.key()), lane) {
+            (Some(key), Some(lane)) => out.lane_add(&key, lane, e)?,
+            (Some(key), None) => out.add_in(e, Some(&key)),
+            (None, _) => out.items.insert(0, e),
+        }
+    }
+    Ok(out)
+}
+
+/// The service's cards in hand, let go on a section, a lane or another service (`target`: "id", "id#section" or
+/// "id#section@lane"). In the same service they move there. Another service gets copies, and so does the same one
+/// with Alt held (`copy`). An item with every slide in hand goes as it is. Some slides of a presentation or Bible
+/// passage go as a new group. Some of a song's go as a group too, and the song keeps them.
+pub(super) fn to_section(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, copy: bool) {
+    let mut made: Vec<String> = Vec::new();
+    if let Err(e) = send(ui, ws, state, current, cards, target, copy, &mut made) {
+        for clip in made {
+            let _ = std::fs::remove_file(clip.trim_start_matches("file:"));
+            ui.invalidate(&clip);
+        }
+        super::fail(ws, e.to_string());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, copy: bool, made: &mut Vec<String>) -> anyhow::Result<()> {
+    let id = current.strip_prefix("op:").unwrap_or_default();
+    let (to, place) = crate::oplist::split_key(target);
+    let (section, lane) = match place.map(|p| p.split_once('@').map_or((p, None), |(s, l)| (s, Some(crate::lanelist::known(l))))) {
+        Some((s, l)) => (Some(s), l),
+        None => (None, None),
+    };
+    let gone = || anyhow::anyhow!("Those slides changed. Try again.");
+    let from = crate::oplist::find(id).ok_or_else(gone)?;
+    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more."))?;
+    anyhow::ensure!(crate::teams::can_edit_service(&dest.id), "You can view “{}”, but not change it.", dest.name);
+    let same = from.id == dest.id;
+    let moving = same && !copy;
+    let deck = ui.native_deck(current)?.2;
+    let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
+    let mut cards = cards.to_vec();
+    cards.sort_unstable();
+    cards.dedup();
+    let mut items: Vec<(usize, Vec<usize>)> = Vec::new();
+    for c in cards {
+        let p = *pos.get(c).ok_or_else(gone)?;
+        let first = pos.iter().position(|x| *x == p).unwrap_or(c);
+        match items.last_mut() {
+            Some((q, held)) if *q == p => held.push(c - first),
+            _ => items.push((p, vec![c - first])),
+        }
+    }
+    anyhow::ensure!(!items.is_empty(), gone());
+    // Let go on the section they're in already: they stay.
+    if moving && lane.is_none() && let Some(s) = section.and_then(|k| from.section(k)) && items.iter().all(|(p, _)| s.items.contains(p)) {
+        return Ok(());
+    }
+    let cues = |clip: &str| -> anyhow::Result<Vec<String>> {
+        ui.invalidate(clip);
+        Ok(ui.native_deck(clip)?.2.iter().map(|s| s.uuid.clone()).collect())
+    };
+    let (mut leaving, mut new_src, mut added, mut files) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut n, mut kept) = (0, false);
+    // Reads everything and makes the new groups first. Slides leave their old group only after that.
+    let mut takes: Vec<(String, Vec<String>, bool)> = Vec::new();
+    for (p, held) in &items {
+        let e = from.items.get(*p).ok_or_else(gone)?;
+        n += held.len();
+        let song = e.src.starts_with("song:");
+        let part = held.len() < pos.iter().filter(|x| *x == p).count() && (song || super::service_clips::is_presentation(&e.src) || e.src.starts_with("scripture:"));
+        if !part {
+            let mut e = e.clone();
+            if moving {
+                leaving.push(*p);
+            } else {
+                for key in [crate::teams::ITEM_ID, "planner_item_id"] {
+                    e.extra.remove(key);
+                }
+                // A service's own copy of slides belongs to that service: the other one gets its own.
+                if let Some(path) = e.src.strip_prefix("file:").map(std::path::PathBuf::from)
+                    && super::service_clips::is_presentation(&e.src) && (ui.native_is_service_clip(&path) || crate::teams::is_cache_path(&path))
+                {
+                    e.src = format!("file:{}", ui.native_service_clip_of(&e.src, &e.name)?.display());
+                    made.push(e.src.clone());
+                }
+            }
+            added.push(e);
+            continue;
+        }
+        // Some of its slides: a new group with just those.
+        let clip = format!("file:{}", ui.native_service_clip_of(&e.src, &e.name)?.display());
+        made.push(clip.clone());
+        let all = cues(&clip)?;
+        anyhow::ensure!(held.iter().all(|h| *h < all.len()), gone());
+        let rest: Vec<String> = all.iter().enumerate().filter(|(i, _)| !held.contains(i)).map(|(_, c)| c.clone()).collect();
+        ui.native_pres_delete_slides(clip.trim_start_matches("file:"), &rest)?;
+        ui.invalidate(&clip);
+        let mut entry = e.clone();
+        entry.src = clip;
+        for key in [crate::teams::ITEM_ID, "planner_item_id"] {
+            entry.extra.remove(key);
+        }
+        added.push(entry);
+        if !moving {
+            continue;
+        }
+        if song {
+            kept = true;
+            continue;
+        }
+        let (own, new) = super::service_clips::clip_for(ui, &e.src, &e.name)?;
+        if new {
+            made.push(own.clone());
+        }
+        let ids = cues(&own)?;
+        let out = held.iter().map(|h| ids.get(*h).cloned()).collect::<Option<Vec<_>>>().ok_or_else(gone)?;
+        new_src.push((*p, own.clone()));
+        takes.push((own, out, new));
+    }
+    let after = moved_to(&dest, &leaving, &new_src, section, lane.as_deref(), added)?;
+    for (own, out, new) in takes {
+        let path = own.trim_start_matches("file:").to_string();
+        let before = if new { None } else { Some(std::fs::read(&path)?) };
+        let done = ui.native_pres_delete_slides(&path, &out).and_then(|_| Ok(std::fs::read(&path)?));
+        match done {
+            Ok(bytes) => files.push(Copy { clip: own, before, after: bytes }),
+            Err(e) => {
+                files.push(Copy { clip: own, before, after: Vec::new() });
+                for f in &files {
+                    if let Some(b) = &f.before {
+                        let _ = std::fs::write(f.clip.trim_start_matches("file:"), b);
+                    }
+                    ui.invalidate(&f.clip);
+                }
+                return Err(e);
+            }
+        }
+    }
+    let what = if n == 1 { "slide".to_string() } else { format!("{n} slides") };
+    let lane_name = lane.as_ref().map(|l| crate::lanelist::read().into_iter().find(|d| d.id == *l).map_or_else(|| l.clone(), |d| d.name));
+    let place = lane_name.or_else(|| section.and_then(|k| dest.section(k)).map(|s| if same { s.name } else { format!("{} · {}", dest.label(), s.name) }))
+        .unwrap_or_else(|| dest.label());
+    let verb = if moving && !kept { "Moved" } else { "Copied" };
+    commit(ui, ws, state, &format!("op:{}", dest.id), &format!("{verb} {what} to “{place}”"), dest.items.clone(), after.items, files);
+    Ok(())
+}
+
+/// A presentation's list, or one section of it (`from`: "op:id" or "op:id#section"), copied to `target` ("id",
+/// "id#section" or "id#section@lane"). On a whole service its sections come along with their lanes and loops, before
+/// the closing loop. On a section, a lane or between two groups (`gap`: before that item) only the groups go in.
+pub(super) fn send_list(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, from: &str, name: &str, target: &str, gap: Option<usize>) {
+    let mut made: Vec<String> = Vec::new();
+    if let Err(e) = copy_list(ui, ws, state, from, name, target, gap, &mut made) {
+        for clip in made {
+            let _ = std::fs::remove_file(clip.trim_start_matches("file:"));
+            ui.invalidate(&clip);
+        }
+        super::fail(ws, e.to_string());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_list(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, from: &str, name: &str, target: &str, gap: Option<usize>, made: &mut Vec<String>) -> anyhow::Result<()> {
+    let (from, key) = services::split(from);
+    let from = crate::oplist::find(from.trim_start_matches("op:")).ok_or_else(|| anyhow::anyhow!("That presentation isn't there any more."))?;
+    let (to, place) = crate::oplist::split_key(target);
+    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more."))?;
+    anyhow::ensure!(crate::teams::can_edit_service(&dest.id), "You can view “{}”, but not change it.", dest.name);
+    if from.id == dest.id {
+        ws.set_status("It's already in this presentation. To move a section, right-click it and choose Move Up or Move Down.".into());
+        return Ok(());
+    }
+    let sections: Vec<_> = from.sections().into_iter().filter(|s| key.is_none_or(|k| s.key() == k)).collect();
+    anyhow::ensure!(!sections.is_empty(), "That section isn't there any more.");
+    let headings = place.is_none() && gap.is_none() && dest.is_service();
+    // Each group made for this presentation belongs to it: the service gets a copy of its own.
+    let mut own = |src: &str, name: &str| -> anyhow::Result<String> {
+        if !src.strip_prefix("file:").is_some_and(|p| ui.native_is_service_clip(std::path::Path::new(p))) {
+            return Ok(src.to_string());
+        }
+        let copy = format!("file:{}", ui.native_service_clip_of(src, name)?.display());
+        made.push(copy.clone());
+        Ok(copy)
+    };
+    let (mut added, mut left_lanes) = (Vec::new(), false);
+    for s in &sections {
+        if headings {
+            // The section every presentation starts with takes the presentation's name.
+            let title = if s.at.is_none() || s.name == crate::oplist::SLIDES_SECTION { name } else { s.name.as_str() };
+            let mut heading = match s.at {
+                Some(at) => crate::oplist::heading_copy(&from.items[at], title),
+                None => crate::oplist::heading_copy(&crate::oplist::section_of_kind(title, crate::oplist::SectionKind::Other), title),
+            };
+            for item in heading.extra.get_mut("lanes").and_then(|v| v.as_array_mut()).into_iter().flatten()
+                .filter_map(|lane| lane.get_mut("items").and_then(|v| v.as_array_mut())).flatten()
+            {
+                if let Some(src) = item["src"].as_str().map(str::to_string) {
+                    item["src"] = own(&src, item["name"].as_str().unwrap_or_default())?.into();
+                }
+            }
+            added.push(heading);
+        } else {
+            left_lanes |= !s.lanes.is_empty();
+        }
+        for e in &from.items[s.items.clone()] {
+            added.push(Entry { src: own(&e.src, &e.name)?, ..e.clone() });
+        }
+    }
+    let mut after = dest.clone();
+    let mut label = dest.label();
+    match (gap, place.map(|p| p.split_once('@').map_or((p, None), |(s, l)| (s, Some(crate::lanelist::known(l)))))) {
+        (Some(gap), _) => {
+            let at = gap.min(after.items.len());
+            after.items.splice(at..at, added);
+        }
+        (None, Some((section, lane))) => {
+            after = moved_to(&dest, &[], &[], Some(section), lane.as_deref(), added)?;
+            if let Some(s) = dest.section(section) {
+                label = format!("{label} · {}", s.name);
+            }
+        }
+        (None, None) => {
+            let last = after.sections().into_iter().next_back().filter(|s| headings && s.at.is_some_and(|at| at > 0) && s.kind == crate::oplist::SectionKind::Loop);
+            let at = last.and_then(|s| s.at).unwrap_or(after.items.len());
+            after.items.splice(at..at, added);
+        }
+    }
+    let what = match key {
+        Some(_) if sections[0].name != crate::oplist::SLIDES_SECTION => sections[0].name.clone(),
+        _ => name.to_string(),
+    };
+    let lanes = if left_lanes { ", without its lanes" } else { "" };
+    commit(ui, ws, state, &format!("op:{}", dest.id), &format!("Added “{what}” to “{label}”{lanes}"), dest.items.clone(), after.items, Vec::new());
+    Ok(())
+}
+
+/// The lane open now: (list id, section key, lane id).
+fn lane_here(state: &Rc<RefCell<State>>) -> Option<(String, String, String)> {
+    let (key, screen) = super::screens::open_lane()?;
+    let id = state.borrow().current.as_deref()?.strip_prefix("op:")?.to_string();
+    Some((id, key, crate::lanelist::known(&screen)))
+}
+
+/// A new item into the lane open now, before or after tile `tile` (None: at the end).
+pub(super) fn lane_insert(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, tile: Option<usize>, after: bool, name: &str, src: &str) {
+    let Some((id, key, lane)) = lane_here(state) else { return };
+    let entry = Entry::new(name, src);
+    change(ui, ws, state, &format!("op:{id}"), "Added to the lane", |l| {
+        let Some(t) = tile else { return l.lane_add(&key, &lane, entry) };
+        l.edit_lane(&key, &lane, |x| {
+            let at = (t + usize::from(after)).min(x.items.len());
+            x.items.insert(at, entry);
+            Ok(())
+        })
+    });
+}
+
+/// A lane tile dragged to another place in its lane: before or after tile `tile` (None: the end).
+pub(super) fn lane_move(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, from: usize, tile: Option<usize>, after: bool) {
+    let Some((id, key, lane)) = lane_here(state) else { return };
+    change(ui, ws, state, &format!("op:{id}"), "Moved in the lane", |l| {
+        l.edit_lane(&key, &lane, |x| {
+            anyhow::ensure!(from < x.items.len(), "That item isn't there any more");
+            let gap = tile.map_or(x.items.len(), |t| t + usize::from(after)).min(x.items.len());
+            if gap == from || gap == from + 1 {
+                return Ok(());
+            }
+            let e = x.items.remove(from);
+            x.items.insert(if gap > from { gap - 1 } else { gap }, e);
+            Ok(())
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{last_card_of_item, slot_in_item};
+
+    // Cards of three items: item 0 has three slides, item 1 one, item 2 two.
+    const POS: [usize; 6] = [0, 0, 0, 1, 2, 2];
+
+    #[test]
+    fn between_two_slides_of_one_item_is_inside_it() {
+        assert_eq!(slot_in_item(&POS, 0, true, false), Some((0, 0)));
+        assert_eq!(slot_in_item(&POS, 1, false, false), Some((0, 1)));
+        assert_eq!(slot_in_item(&POS, 5, false, false), Some((2, 1)));
+    }
+
+    #[test]
+    fn an_items_edges_are_between_items_unless_pictures_join() {
+        // After the last slide, before the first, and a one-slide item's both sides.
+        assert_eq!(slot_in_item(&POS, 2, true, false), None);
+        assert_eq!(slot_in_item(&POS, 0, false, false), None);
+        assert_eq!(slot_in_item(&POS, 3, true, false), None);
+        assert_eq!(slot_in_item(&POS, 3, false, false), None);
+        // Pictures into an item that takes slides: they join it at that edge.
+        assert_eq!(slot_in_item(&POS, 2, true, true), Some((0, 2)));
+        assert_eq!(slot_in_item(&POS, 0, false, true), Some((0, 0)));
+        assert_eq!(slot_in_item(&POS, 3, true, true), Some((1, 0)));
+        assert_eq!(slot_in_item(&POS, 3, false, true), Some((1, 0)));
+    }
+
+    #[test]
+    fn moving_pictures_rebuilds_the_list_in_one_go() {
+        use crate::oplist::Entry;
+        let names = |v: &[Entry]| v.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(",");
+        let before: Vec<Entry> = ["S", "a", "b", "c", "M"].iter().map(|n| Entry::new(n, &format!("media:/{n}.png"))).collect();
+        // b moves into a (a now uses its copy); c's group emptied; nothing new.
+        let out = super::items_after(&before, &[2, 3], &[(1, "file:/a.bcog".into())], usize::MAX, Vec::new());
+        assert_eq!(names(&out), "S,a,M");
+        assert_eq!(out[1].src, "file:/a.bcog");
+        // A slide out of a into the gap before M: a new picture item there.
+        let out = super::items_after(&before, &[], &[], 4, vec![Entry::new("x", "media:/x.png")]);
+        assert_eq!(names(&out), "S,a,b,c,x,M");
+        // Into the gap at the very end.
+        let out = super::items_after(&before, &[1], &[], 5, vec![Entry::new("x", "media:/x.png")]);
+        assert_eq!(names(&out), "S,b,c,M,x");
+    }
+
+    #[test]
+    fn slides_move_to_the_end_of_a_section_or_into_its_lane() {
+        use crate::oplist::{Entry, List, SectionKind, section_of_kind};
+        let item = |n: &str| Entry::new(n, &format!("media:/{n}.png"));
+        // One heading saved before headings had ids: it goes by its place.
+        let mut old = section_of_kind("Response", SectionKind::Other);
+        old.extra.remove("sid");
+        let list = List { items: vec![section_of_kind("Pre", SectionKind::Loop), item("a"), item("b"), old, item("c")], ..Default::default() };
+        let names = |l: &List| l.items.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(",");
+        let keys: Vec<String> = list.sections().iter().map(|s| s.key()).collect();
+        let out = super::moved_to(&list, &[1], &[], Some(&keys[1]), None, vec![item("a")]).unwrap();
+        assert_eq!(names(&out), "Pre,b,Response,c,a");
+        let out = super::moved_to(&list, &[4], &[(1, "file:/a.bcog".into())], Some(&keys[0]), None, vec![item("c")]).unwrap();
+        assert_eq!(names(&out), "Pre,a,b,c,Response");
+        assert_eq!(out.items[1].src, "file:/a.bcog");
+        let out = super::moved_to(&list, &[2], &[], Some(&keys[1]), Some("left"), vec![item("b")]).unwrap();
+        assert_eq!(names(&out), "Pre,a,Response,c");
+        assert_eq!(out.sections()[1].lanes[0].items[0].name, "b");
+        assert!(super::moved_to(&list, &[], &[], Some("nope"), None, vec![item("x")]).is_err());
+    }
+
+    #[test]
+    fn a_group_is_whole_only_when_all_its_slides_are_in_hand() {
+        use super::Held;
+        let slide = |pos, offset| Held::Slide { pos, offset, path: "/p.png".into() };
+        let count = |p: usize| if p == 1 { 3 } else { 1 };
+        assert!(super::all_whole(&[Held::Item { pos: 2, path: "/p.png".into() }], count));
+        assert!(!super::all_whole(&[slide(1, 0)], count));
+        assert!(super::all_whole(&[slide(1, 0), slide(1, 1), slide(1, 2)], count));
+        assert!(super::all_whole(&[slide(4, 0)], count));
+    }
+
+    #[test]
+    fn the_box_means_the_end_of_its_item() {
+        assert_eq!(last_card_of_item(&POS, 0), 2);
+        assert_eq!(last_card_of_item(&POS, 1), 2);
+        assert_eq!(last_card_of_item(&POS, 3), 3);
+        assert_eq!(last_card_of_item(&POS, 4), 5);
+        assert_eq!(last_card_of_item(&POS, 9), 9);
+    }
+
+    #[test]
+    fn only_presentations_passages_and_pictures_take_slides() {
+        assert!(super::takes_slides("file:/x/Welcome.bcog"));
+        assert!(super::takes_slides("scripture:{}"));
+        assert!(super::takes_slides("media:/x/logo.png"));
+        assert!(!super::takes_slides("media:/x/clip.mp4"));
+        assert!(!super::takes_slides("song:{}"));
+        assert!(!super::takes_slides("file:/x/talk.pdf"));
+    }
+
+    #[test]
+    fn moving_items_to_a_gap_keeps_their_order() {
+        // The same arithmetic `move_items` uses on a list's items.
+        let mut items: Vec<char> = "abcdef".chars().collect();
+        let moved = [1usize, 2]; // b, c
+        let gap = 5; // before f
+        let taken: Vec<char> = moved.iter().rev().map(|i| items.remove(*i)).collect::<Vec<_>>().into_iter().rev().collect();
+        let at = gap - moved.iter().filter(|i| **i < gap).count();
+        for (k, e) in taken.into_iter().enumerate() {
+            items.insert(at + k, e);
+        }
+        assert_eq!(items.iter().collect::<String>(), "adebcf");
+    }
+}

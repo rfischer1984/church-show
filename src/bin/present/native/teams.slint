@@ -1,0 +1,258 @@
+import { ComboBox, ScrollView, TextEdit } from "std-widgets.slint";
+import { Btn, CloseKeys, Icon, Pane, Theme } from "theme.slint";
+
+export struct TeamPanelRow {
+    key: string,
+    title: string,
+    detail: string,
+    body: string,
+    indented: bool,
+    unread: bool,
+    options: [string],
+    choice: int,
+    action: string,
+}
+
+export struct TeamAvatar {
+    initials: string,
+    name: string,
+}
+
+export global TeamsData {
+    in property <[string]> libraries: ["My Library"];
+    in-out property <int> selected;
+    in property <bool> library-busy;
+    in property <bool> manage-members;
+    in property <bool> default-to-team: true;
+    in property <string> access;
+    in property <bool> read-only;
+    in property <[TeamAvatar]> editors;
+    in property <string> updated;
+    in property <bool> pending-live;
+    in property <string> pending-text;
+    in property <string> panel;
+    in property <string> subject;
+    in property <string> message;
+    in property <bool> busy;
+    in property <[TeamPanelRow]> rows;
+    in property <bool> can-comment;
+    in property <string> replying-to;
+    in-out property <string> draft;
+    callback pick-library(int);
+    callback open-members();
+    callback lane-comments(int);
+    callback choose-default(bool);
+    callback apply-live();
+    callback close-panel();
+    callback refresh-panel();
+    callback choose(string, int);
+    callback act(string);
+    callback cancel-reply();
+    callback post();
+}
+
+export component TeamSwitcher inherits HorizontalLayout {
+    spacing: 5px;
+    ComboBox {
+        accessible-label: "Library";
+        enabled: !TeamsData.library-busy;
+        horizontal-stretch: 1;
+        model: TeamsData.libraries;
+        current-index <=> TeamsData.selected;
+        selected => { TeamsData.pick-library(self.current-index); }
+    }
+    if TeamsData.manage-members: Btn {
+        ghost: true;
+        icon: "group";
+        label: "Members";
+        enabled: !TeamsData.library-busy;
+        clicked => { TeamsData.open-members(); }
+    }
+}
+
+export component TeamToolbar inherits HorizontalLayout {
+    spacing: 5px;
+    if TeamsData.editors.length > 0: ScrollView {
+        width: min(181px, TeamsData.editors.length * 31px - 5px);
+        height: 32px;
+        content-width: TeamsData.editors.length * 31px - 5px;
+        content-height: 26px;
+        HorizontalLayout {
+            width: TeamsData.editors.length * 31px - 5px;
+            height: 26px;
+            spacing: 5px;
+            for person in TeamsData.editors: Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.selected;
+                accessible-role: text;
+                accessible-label: person.name;
+                Text {
+                    text: person.initials;
+                    color: Theme.text;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if TeamsData.access != "": Text {
+        text: TeamsData.access;
+        color: Theme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+}
+
+export component TeamUpdate inherits Rectangle {
+    height: 38px;
+    background: Theme.raised;
+    border-radius: Theme.radius-small;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 6px;
+        spacing: 8px;
+        Icon { name: "sync"; font-size: 16px; color: Theme.accent2; }
+        Text {
+            text: TeamsData.pending-live ? TeamsData.pending-text : TeamsData.updated;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if TeamsData.pending-live: Btn {
+            ghost: true;
+            label: "Apply";
+            clicked => { TeamsData.apply-live(); }
+        }
+    }
+}
+
+export component TeamPanel inherits CloseKeys {
+    close => { TeamsData.close-panel(); }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: (Theme.brenton ? #050a12b3 : #09090db3);
+        TouchArea { clicked => { TeamsData.close-panel(); } }
+        Pane {
+            width: min(565px, parent.width - 32px);
+            height: min(560px, parent.height - 32px);
+            TouchArea {}
+            VerticalLayout {
+                padding: 19px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: TeamsData.panel;
+                        color: Theme.text;
+                        font-size: 19px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if TeamsData.panel != "Move to Team": Btn { ghost: true; label: "Refresh"; enabled: !TeamsData.busy; clicked => { TeamsData.refresh-panel(); } }
+                    Btn { ghost: true; label: "Done"; clicked => { TeamsData.close-panel(); } }
+                }
+                if TeamsData.subject != "": Text {
+                    text: TeamsData.subject;
+                    color: Theme.dim;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                if TeamsData.message != "": Text {
+                    text: TeamsData.message;
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        for row in TeamsData.rows: Rectangle {
+                            border-radius: Theme.radius-small;
+                            background: Theme.raised;
+                            VerticalLayout {
+                                padding: 9px;
+                                padding-left: row.indented ? 28px : 9px;
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: row.title;
+                                            color: Theme.text;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        if row.detail != "": Text {
+                                            text: row.detail;
+                                            color: Theme.dim;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if row.unread: Text {
+                                        text: "Unread";
+                                        color: Theme.accent2;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                    if row.options.length > 0: ComboBox {
+                                        accessible-label: row.title;
+                                        model: row.options;
+                                        current-index: row.choice;
+                                        enabled: !TeamsData.busy;
+                                        selected => { TeamsData.choose(row.key, self.current-index); }
+                                    }
+                                    if row.action != "": Btn {
+                                        label: row.action;
+                                        enabled: !TeamsData.busy;
+                                        clicked => { TeamsData.act(row.key); }
+                                    }
+                                }
+                                if row.body != "": Text {
+                                    text: row.body;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+                if TeamsData.can-comment: VerticalLayout {
+                    spacing: 6px;
+                    if TeamsData.replying-to != "": HorizontalLayout {
+                        Text {
+                            text: TeamsData.replying-to;
+                            color: Theme.dim;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Btn { ghost: true; label: "Cancel reply"; clicked => { TeamsData.cancel-reply(); } }
+                    }
+                    TextEdit { accessible-label: "Comment"; text <=> TeamsData.draft; height: 62px; }
+                    HorizontalLayout {
+                        alignment: end;
+                        Btn {
+                            primary: true;
+                            label: TeamsData.replying-to == "" ? "Post comment" : "Post reply";
+                            enabled: TeamsData.draft != "" && !TeamsData.busy;
+                            clicked => { TeamsData.post(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

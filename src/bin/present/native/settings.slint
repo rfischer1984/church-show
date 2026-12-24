@@ -1,0 +1,1805 @@
+// The native Settings window — the same as the regular workspace's: General,
+// Screens, Audio, Network, Media and About on the left; groups of rows on the
+// right; Cancel / Save below. Changes are kept until Save.
+
+import { ScrollView, ComboBox, Slider, TextEdit } from "std-widgets.slint";
+import { Theme, Icon, Btn, ColorPop, CloseKeys } from "theme.slint";
+
+// Another screen (a display or an NDI stream).
+export struct OutRow {
+    kind: string,
+    name: string,
+    enabled: bool,
+    color: string,
+    color-value: color,
+    // 0 = A window, n = display n.
+    display: int,
+    // Its display choices ("Display N · disconnected" added when its display isn't connected).
+    displays: [string],
+    own: bool,
+    transparent: bool,
+    // A live stream screen: Main's slides too are drawn in its template (style).
+    live-stream: bool,
+    // 0 = Same as the slides, n = style n.
+    style: int,
+    media: bool,
+    backgrounds: bool,
+    text: bool,
+}
+
+export struct Peer {
+    address: string,
+    note: string,
+    ok: bool,
+}
+
+// A changelog line: 0 release (text, date), 1 section, 2 bullet, 3 paragraph, 4 a "show all" link.
+export struct ClLine {
+    kind: int,
+    text: string,
+    date: string,
+    // About's changelog: which release a line belongs to, and (on a release) whether it's open.
+    rel: int,
+    open: bool,
+}
+
+// Account section rows.
+export struct AcctDevice {
+    id: string,
+    name: string,
+    detail: string,
+    this: bool,
+}
+
+export struct PlannerTeam {
+    id: string,
+    name: string,
+    shared: bool,
+}
+
+export struct AcctUser {
+    id: string,
+    name: string,
+    email: string,
+    detail: string,
+    admin: bool,
+    disabled: bool,
+    me: bool,
+}
+
+/// A section new services start with (Settings → Services): its name and kind.
+export struct SvcSection {
+    name: string,
+    kind: string,
+    icon: string,
+    /// Its starting lanes, in words ("Lobby: QR code (kept)").
+    lanes: string,
+}
+
+/// A screen an alert kind can go to, and whether it does.
+export struct AlertScreen {
+    id: string,
+    name: string,
+    on: bool,
+}
+
+/// An alert kind (Settings → Alerts).
+export struct AlertRow {
+    name: string,
+    text: string,
+    seconds: string,
+    screens: [AlertScreen],
+}
+
+/// A quick action in Settings → Quick Actions.
+export struct QaRow {
+    name: string,
+    // Index into qa-kinds (what it does) and what it needs: 0 nothing, 1 a library item, 2 words, 3 a screen.
+    kind: int,
+    needs: int,
+    value: string,
+    item-name: string,
+    // Index into qa-items / qa-screens (-1: none of them).
+    item: int,
+    screen: int,
+    // The icon shown, and the picked one (index into the icon row; 0 = the action's own).
+    icon: string,
+    own-icon: int,
+    color: string,
+    shortcut: string,
+    clears: bool,
+}
+
+/// A lane in Settings → Lanes: its name and this computer's screens, ticked when they are in it.
+export struct LaneSetupRow {
+    id: string,
+    name: string,
+    screens: [AlertScreen],
+    // Its template: 0 = Same as the slides, else styles[n].
+    style: int,
+}
+
+/// A template in Settings → Templates: its name, file and the screens that use it.
+export struct TemplateRow {
+    name: string,
+    path: string,
+    used: string,
+}
+
+/// One row of the vMix table (Settings → vMix): the section's name, what vMix shows, and the stream sound.
+export struct VmixRow {
+    section: string,
+    shows: string,
+    sound: bool,
+}
+
+/// A trivia question of the church's own (Settings → Services); wrong answers joined by commas.
+export struct TrivQ {
+    question: string,
+    answer: string,
+    wrong: string,
+}
+
+/// What an admin does to someone's account.
+export enum AcctUserAct { reset, turn-off, turn-on, make-admin, remove-admin }
+
+export global SettingsData {
+    in-out property <int> section: 0;
+    // Services: the sections new services start with (saved as they change).
+    in-out property <[SvcSection]> svc-sections;
+    callback svc-rename(int, string);
+    callback svc-kind(int);
+    callback svc-move(int, int);
+    callback svc-remove(int);
+    callback svc-add(string);
+    callback svc-reset();
+    callback svc-lanes(int);
+    // Shared service templates save straight to SuiteSpot.
+    in property <[string]> template-teams;
+    in property <int> template-team-index: -1;
+    in property <[string]> template-names;
+    in property <int> template-index: -1;
+    in property <bool> templates-available;
+    in property <bool> templates-manage;
+    in property <bool> template-editing;
+    in property <bool> template-busy;
+    in-out property <string> template-name;
+    in property <[SvcSection]> template-sections;
+    in-out property <int> template-weekday;
+    in-out property <string> template-time;
+    callback template-pick-team(int);
+    callback template-pick(int);
+    callback template-edit(bool);
+    callback template-cancel();
+    callback template-save();
+    callback template-remove();
+    callback template-section-change(int, string);
+    callback template-section-kind(int);
+    callback template-section-move(int, int);
+    callback template-section-remove(int);
+    callback template-section-add(string);
+    // Alerts and stage messages (saved as they change).
+    in-out property <[TemplateRow]> tpl-rows;
+    in-out property <[string]> tpl-starts;
+    in-out property <int> tpl-start: 0;
+    in-out property <string> tpl-new-name;
+    callback tpl-new();
+    callback tpl-edit(string);
+    callback tpl-rename(string, string);
+    callback tpl-duplicate(string);
+    callback tpl-remove(string);
+    in-out property <[LaneSetupRow]> lane-rows;
+    callback lane-rename(string, string);
+    callback lane-tick(string, string);
+    callback lane-template(string, int);
+    callback lane-add();
+    callback lane-remove(string);
+    callback lane-move(string, bool);
+    in-out property <[AlertRow]> alert-kinds;
+    callback alert-edit(int, string, string);
+    callback alert-screen(int, string);
+    callback alert-add();
+    callback alert-remove(int);
+    in-out property <[QaRow]> qa-rows;
+    in-out property <[string]> qa-kinds;
+    in-out property <[string]> qa-items;
+    in-out property <[string]> qa-screens;
+    callback qa-add();
+    callback qa-remove(int);
+    callback qa-move(int, int);
+    callback qa-edit(int, string, string);
+    in-out property <[string]> stage-msgs;
+    in-out property <string> stage-secs;
+    callback stage-add(string);
+    callback stage-remove(int);
+    callback stage-secs-edit(string);
+    // vMix (saved as it changes).
+    in-out property <string> vm-host;
+    in-out property <string> vm-software;
+    in-out property <bool> vm-obs;
+    // Streaming software is None; and this is a Mac (vMix runs on another computer).
+    in-out property <bool> vm-off;
+    in-out property <bool> vm-mac;
+    callback vm-software-pick(length, length);
+    in-out property <string> vm-port;
+    in-out property <string> vm-camera;
+    in-out property <string> vm-slides;
+    in-out property <string> vm-sound;
+    in-out property <string> vm-hold;
+    in-out property <string> vm-test;
+    in-out property <[VmixRow]> vm-rows;
+    callback vm-host-edit(string);
+    callback vm-port-edit(string);
+    callback vm-pick(string, length, length);
+    callback vm-test-now();
+    callback vm-row-shows(int, length, length);
+    callback vm-row-sound(int);
+    callback vm-row-add(string);
+    callback vm-row-remove(int);
+    // Services: the church's own trivia questions (saved as they're typed).
+    in-out property <[TrivQ]> triv;
+    in-out property <string> triv-q;
+    in-out property <string> triv-a;
+    in-out property <string> triv-w;
+    in-out property <string> triv-note;
+    callback triv-edit(int, string, string);
+    callback triv-remove(int);
+    callback triv-add();
+    in-out property <bool> dirty;
+    // Closing with unsaved changes: asks Save, Don't Save or Keep Editing.
+    in-out property <bool> ask-close;
+    // Main's template in Settings → Lanes (0 = Same as the slides, else styles[n]).
+    in property <int> main-template;
+    // Save worked and nothing changed since: the footer says so.
+    in property <bool> just-saved;
+    callback save-and-close();
+    in-out property <string> note;
+    in-out property <string> confirm;
+    // A custom color picked for a screen: (key, hue, saturation, value).
+    callback custom-color(string, float, float, float);
+    in-out property <color> main-color-value;
+    // The color picker is open (Escape closes it first).
+    in-out property <bool> color-open;
+
+    // General
+    in-out property <bool> theme-photo-available;
+    in-out property <bool> theme-photo-on;
+    in-out property <string> theme-note;
+    callback pick-workspace-theme(bool);
+    callback toggle-theme-photo(bool);
+    in-out property <bool> theme-photo-busy;
+    callback choose-theme-photo(string);
+    in-out property <string> presentations-folder;
+    in-out property <string> library-dir;
+    in-out property <string> settings-path;
+
+    // Screens
+    in-out property <[string]> styles;
+    in-out property <[string]> displays;
+    in-out property <[string]> main-displays;
+    in-out property <int> main-display;
+    in-out property <string> main-name;
+    in-out property <string> main-color;
+    in-out property <bool> main-media;
+    in-out property <bool> main-backgrounds;
+    in-out property <bool> main-text;
+    in-out property <[OutRow]> outputs;
+    in-out property <bool> ndi-ok;
+    in-out property <string> ndi-error;
+    in-out property <bool> output-at-launch;
+    in-out property <bool> ignore-backgrounds;
+
+    // Audio
+    in-out property <int> volume;
+
+    // Network
+    in-out property <bool> share;
+    in-out property <bool> peer-visible;
+    in-out property <bool> mobile-visible;
+    in-out property <bool> mobile-now;
+    in-out property <string> computer-name;
+    in-out property <string> mac-name;
+    in-out property <string> peer-addr;
+    in-out property <[Peer]> peers;
+    in-out property <bool> remote-at-launch;
+    in-out property <string> remote-port;
+    in-out property <string> remote-pin;
+    in-out property <string> remote-running;
+
+    // Media
+    in-out property <string> store-dir;
+    in-out property <bool> copy-media;
+    // Hardware acceleration (read at startup) and how this start is drawn.
+    in-out property <bool> hw-accel;
+    in-out property <string> hw-note;
+    in-out property <bool> auto-update;
+    in-out property <bool> auto-check;
+    in-out property <bool> show-quick-actions;
+    // AI assistants (assistant.rs): the two switches, and the helper Claude and ChatGPT start.
+    in-out property <bool> assistant-access;
+    in-out property <bool> assistant-run-show;
+    in-out property <string> assistant-helper;
+    callback assistant-copy(string);
+    // Listen (native/listen.rs): where the sound comes from, its level, and a test recording. Act at once (no Save).
+    // Listen (voice to text) is hidden since 0.78.0; set true to bring back its Settings group and live-pane button.
+    out property <bool> listen-feature: false;
+    // Sync: this computer has a sync server (built in or typed in Settings → Account). Updates: this build has an update server (tools/release-servers.sh).
+    in property <bool> sync-feature: false;
+    in property <bool> updates-feature: false;
+    in-out property <[string]> listen-sources;
+    in-out property <int> listen-source: -1;
+    in-out property <bool> listen-on;
+    in-out property <float> listen-level;
+    in-out property <string> listen-recording;
+    callback listen-pick(int);
+    callback listen-refresh();
+    callback listen-record();
+    callback listen-reveal();
+    // The speech model Listen suggests with: the choices, the one picked, whether it's downloaded, download progress.
+    in-out property <[string]> listen-models;
+    in-out property <int> listen-model;
+    in-out property <bool> listen-model-ready;
+    in-out property <bool> listen-downloading;
+    in-out property <string> listen-model-note;
+    callback listen-model-pick(int);
+    callback listen-download();
+    in-out property <bool> listen-auto: true;
+    callback listen-auto-set(bool);
+    callback check-updates();
+
+    // Account (see account.rs): what's shown, and what the fields hold.
+    in property <bool> acct-signed-in;
+    in property <string> acct-server;
+    in property <string> acct-name;
+    in property <string> acct-email;
+    in property <bool> acct-admin;
+    in property <string> acct-storage;
+    in property <string> acct-busy;
+    // Working on something (buttons are off).
+    in property <bool> acct-working;
+    in property <string> acct-error;
+    in property <string> acct-notice;
+    in property <[AcctDevice]> acct-devices;
+    // Settings → Remote: phones allowed to control the show.
+    in property <[AcctDevice]> remote-phones;
+    callback remote-phone-remove(string);
+    callback remote-phones-remove-all();
+    in property <[AcctUser]> acct-users;
+    in property <string> acct-made-up-who;
+    in property <string> acct-made-up-pw;
+    in-out property <string> acct-in-email;
+    in-out property <string> acct-in-pw;
+    in-out property <string> acct-pw-old;
+    in-out property <string> acct-pw-new;
+    in-out property <string> acct-pw-rep;
+    in-out property <string> acct-new-name;
+    in-out property <string> acct-new-email;
+    in-out property <string> acct-new-pw;
+    in-out property <bool> acct-new-admin;
+    callback acct-sign-in();
+    callback acct-sign-out();
+    callback acct-change-password();
+    callback acct-remove-device(string);
+    callback acct-add();
+    callback acct-user(string, AcctUserAct);
+    callback acct-made-up-done();
+    // Library sync: how it's going, and Sync Now.
+    in property <string> acct-sync;
+    in property <bool> acct-syncing;
+    // A sync problem or skipped files: the message can be copied.
+    in property <bool> acct-sync-problem;
+    callback acct-sync-now();
+    callback acct-sync-copy();
+    in property <bool> planner-available;
+    in property <bool> planner-enabled;
+    in property <string> planner-status;
+    in property <[PlannerTeam]> planner-teams;
+    callback planner-share(bool, string);
+    // A section was opened (Account reloads).
+    callback section-opened(int);
+    // Testing: scroll the section.
+    in-out property <length> test-scroll;
+    in-out property <bool> auto-download;
+
+    // About
+    in-out property <string> version;
+    in-out property <string> stage;
+    in-out property <[ClLine]> changelog;
+    // A release in About's changelog was clicked (opens or closes it).
+    callback cl-toggle(int);
+
+    // A change: (setting, value). Settings are named the same way the regular
+    // workspace names them ("outputs.0.look.media"); values are JSON ("true", "0.5", "\"Main\"", "null").
+    callback change(string, string);
+    callback main-display-picked(int);
+    callback pick-folder(string);
+    callback add-output(string);
+    callback remove-output(int);
+    callback add-peer();
+    callback remove-peer(int);
+    callback show-library();
+    callback get-ndi();
+    callback save();
+    // Cancel: closes without keeping what was changed (closing any other way saves).
+    callback discard();
+    callback cancel();
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Theme.accent : (Theme.brenton ? #a7bfdd40 : #bbbbbf40);
+    Rectangle {
+        x: root.on ? parent.width - 18px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #f4f8fd;
+        animate x { duration: 150ms; }
+    }
+    opacity: root.enabled ? 1 : 0.45;
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.on); } }
+}
+
+// A text field like the workspace's.
+export component Field inherits Rectangle {
+    public function focus-input() { input.focus(); }
+    in property <string> value;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    in property <bool> read-only: false;
+    callback done(string);
+    callback accepted(string);
+    /// Typing finished: Return, or the field lost focus (for values that save as a whole, like a name).
+    callback finished(string);
+    height: 32px;
+    border-radius: 9px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    // The painted box extends beyond the input. Clicks in that padding still place the caret.
+    TouchArea {
+        mouse-cursor: text;
+        clicked => {
+            input.focus();
+            if self.mouse-x < input.x {
+                input.set-selection-offsets(0, 0);
+            } else {
+                input.select-all();
+                input.clear-selection();
+            }
+        }
+    }
+    if input.text == "": Text { x: 9px; width: parent.width - 18px; height: parent.height; text: root.placeholder; color: Theme.faint; vertical-alignment: center; overflow: elide; }
+    input := TextInput {
+        x: 9px;
+        width: parent.width - 18px;
+        height: parent.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 13.5px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        read-only: root.read-only;
+        edited => { root.done(self.text); }
+        accepted => { root.accepted(self.text); root.finished(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.finished(self.text); } }
+    }
+    // Cleared or filled from outside (after signing in, say).
+    changed value => { if (input.text != root.value) { input.text = root.value; } }
+}
+
+// A group heading ("Your presentations").
+component Group inherits Text {
+    font-size: 14px;
+    font-weight: 700;
+    color: #e1ebf9;
+}
+
+// A box of rows.
+component Box inherits Rectangle {
+    background: (Theme.brenton ? #cee5ff09 : #e1e1e509);
+    border-radius: 13px;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        @children
+    }
+}
+
+// How loud the sound Listen hears is (0–1): green, amber near the top.
+component LevelBar inherits Rectangle {
+    in property <float> level;
+    in property <bool> on;
+    width: 180px;
+    height: 8px;
+    border-radius: 4px;
+    background: #ffffff14;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.level, 0, 1);
+        height: parent.height;
+        border-radius: 4px;
+        background: root.level > 0.9 ? #ffb347 : Theme.ok;
+        animate width { duration: 80ms; }
+    }
+}
+
+// A row: label and help on the left, its control on the right.
+component Row inherits VerticalLayout {
+    in property <string> label;
+    in property <string> help;
+    in property <bool> first: false;
+    // Hidden rows stay in place but take no room (so the box keeps its right size).
+    in property <bool> shown: true;
+    visible: self.shown;
+    max-height: self.shown ? 100000px : 0px;
+    Rectangle { height: root.first ? 0 : 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text { text: root.label; font-size: 13.5px; font-weight: 550; color: Theme.text; wrap: word-wrap; }
+            if root.help != "": Text { text: root.help; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            @children
+        }
+    }
+}
+
+// A path or address in small type.
+component Mono inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> first: false;
+    Rectangle { height: root.first ? 0 : 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        Text { text: root.text; font-size: 12px; color: Theme.dim; wrap: word-wrap; font-family: "Menlo"; }
+    }
+}
+
+// Color dots (and the color itself) for a screen.
+component Swatches inherits HorizontalLayout {
+    in property <string> current;
+    // The current color (for the custom well).
+    in property <color> current-color;
+    callback picked(string);
+    // The custom well was clicked (window position).
+    callback custom(length, length);
+    spacing: 5px;
+    alignment: end;
+    for c in [{ hex: "#4f8dff", col: #4f8dff }, { hex: "#a46bff", col: #a46bff }, { hex: "#ff8a1f", col: #ff8a1f }, { hex: "#ffd23f", col: #ffd23f }, { hex: "#2ec4d6", col: #2ec4d6 }, { hex: "#ff5fb7", col: #ff5fb7 }, { hex: "#e8e8ee", col: #e8e8ee }, { hex: "#8f7a5a", col: #8f7a5a }]: Rectangle {
+        y: (parent.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: c.hex == root.current ? #ffffff : transparent;
+        Rectangle { x: 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px; background: c.col; }
+        TouchArea { clicked => { root.picked(c.hex); } }
+    }
+    // A custom color (like the regular workspace's color well).
+    Rectangle {
+        y: (parent.height - 22px) / 2;
+        width: 34px;
+        height: 22px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line2;
+        background: root.current-color;
+        TouchArea { clicked => { root.custom(self.absolute-position.x, self.absolute-position.y + self.height + 6px); } }
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> ndi;
+    height: 18px;
+    width: pt.preferred-width + 14px;
+    border-radius: 6px;
+    background: root.ndi ? (Theme.brenton ? #5aa9ff2e : #5a8bff2e) : Theme.raised;
+    pt := Text { text: root.text; font-size: 10px; font-weight: 800; letter-spacing: 0.6px; color: root.ndi ? (Theme.brenton ? #9ccaff : #9cbaff) : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// "true"/"false" for a change.
+component Nav inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 38px;
+    border-radius: 10px;
+    background: root.on ? (Theme.brenton ? Theme.selected : @linear-gradient(110deg, (Theme.brenton ? #3bacf045 : #3b71f045) 0%, (Theme.brenton ? #3d8bd914 : #3d6bd914) 100%)) : t.has-hover ? Theme.raised : transparent;
+    border-width: 1px;
+    border-color: root.on ? (Theme.brenton ? Theme.accent-ring : (Theme.brenton ? #71caff47 : #719bff47)) : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Icon { name: root.icon; font-size: 21px; width: 22px; color: root.on ? (Theme.brenton ? Theme.accent2 : #e4f5ff) : #ffffffd9; }
+        Text { text: root.label; font-size: 13.5px; font-weight: root.on ? 650 : 500; color: root.on ? (Theme.brenton ? Theme.accent2 : #e4f5ff) : #ffffffd9; vertical-alignment: center; }
+    }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+
+// The Add your sync server window (server.slint shows it, server.rs runs it).
+export global ServerSetup {
+    in-out property <bool> open;
+    // 0: the server's address. 1: email and password.
+    in-out property <int> step;
+    // Opened from Settings → Account, so there's nothing to skip.
+    in-out property <bool> from-settings;
+    in-out property <string> address;
+    in-out property <bool> dont-remind;
+    callback connect();
+    // Skip, Cancel, Esc, or a click outside.
+    callback close();
+    // Settings → Account: add a server or change it, and go back to working without one.
+    callback add();
+    callback remove();
+}
+
+export component SettingsPanel inherits CloseKeys {
+    background: (Theme.brenton ? #050a12b3 : #09090db3);
+    close => { SettingsData.cancel(); }
+    // Clicking outside closes it (like the regular workspace).
+    TouchArea { clicked => { SettingsData.cancel(); } }
+    // A custom screen color.
+    property <string> color-key;
+    property <float> color-h;
+    property <float> color-s;
+    property <float> color-v;
+    property <length> color-x;
+    property <length> color-y;
+    function open-color(key: string, c: color, x: length, y: length) {
+        root.color-key = key;
+        root.color-h = c.to-hsv().hue;
+        root.color-s = c.to-hsv().saturation;
+        root.color-v = c.to-hsv().value;
+        root.color-x = x - self.absolute-position.x;
+        root.color-y = y - self.absolute-position.y;
+        SettingsData.color-open = true;
+    }
+    Rectangle {
+        width: min(664px + 236px, parent.width - 40px);
+        height: min(640px, parent.height - 40px);
+        // Opens like the regular workspace's windows: fades in, rising 7 px (0.18 s).
+        property <float> appear: 0;
+        init => { self.appear = 1; }
+        animate appear { duration: 180ms; easing: ease-out; }
+        opacity: self.appear;
+        y: (parent.height - self.height) / 2 + (1 - self.appear) * 7px;
+
+        background: Theme.dialog;
+        border-radius: 22px;
+        border-width: 1px;
+        border-color: Theme.dialog-edge;
+        clip: true;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #00000080;
+        // Clicks inside stay inside.
+        TouchArea { }
+        HorizontalLayout {
+            // Sections
+            Rectangle {
+                width: 210px;
+                background: Theme.sidebar-wash;
+                VerticalLayout {
+                    padding-top: 14px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        Text { text: "Settings"; font-size: 18px; font-weight: 700; color: Theme.text; height: 40px; vertical-alignment: center; }
+                    }
+                    // The list scrolls when the window is too short for every section (About is last).
+                    ScrollView {
+                    VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-bottom: 10px;
+                    spacing: 2px;
+                    alignment: start;
+                    for s in [
+                        { icon: "settings", label: "General", sec: 0 },
+                        { icon: "present_to_all", label: "Screens", sec: 1 },
+                        { icon: "view_week", label: "Lanes", sec: 11 },
+                        { icon: "style", label: "Templates", sec: 12 },
+                        { icon: "music_note", label: "Audio", sec: 2 },
+                        { icon: "smartphone", label: "Remote", sec: 3 },
+                        { icon: "image", label: "Media", sec: 4 },
+                        { icon: "event", label: "Services", sec: 7 },
+                        { icon: "campaign", label: "Alerts", sec: 8 },
+                        { icon: "bolt", label: "Quick Actions", sec: 13 },
+                        { icon: "speaker_notes", label: "Stage", sec: 9 },
+                        { icon: "videocam", label: "Streaming", sec: 10 },
+                    ]: Nav { icon: s.icon; label: s.label; on: SettingsData.section == s.sec; clicked => { SettingsData.section = s.sec; } }
+                    Nav { icon: "account_circle"; label: "Account"; on: SettingsData.section == 5; clicked => { SettingsData.section = 5; } }
+                    Nav { icon: "info"; label: "About"; on: SettingsData.section == 6; clicked => { SettingsData.section = 6; } }
+                    }
+                    }
+                }
+            }
+            // The section
+            VerticalLayout {
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    padding-left: 22px;
+                    padding-right: 14px;
+                    padding-top: 14px;
+                    height: 58px;
+                    Text {
+                        text: SettingsData.section == 0 ? "General" : SettingsData.section == 1 ? "Screens" : SettingsData.section == 2 ? "Audio" : SettingsData.section == 3 ? "Remote" : SettingsData.section == 4 ? "Media" : SettingsData.section == 5 ? "Account" : SettingsData.section == 7 ? "Services" : SettingsData.section == 8 ? "Alerts" : SettingsData.section == 9 ? "Stage" : SettingsData.section == 10 ? "Streaming" : SettingsData.section == 11 ? "Lanes" : SettingsData.section == 12 ? "Templates" : SettingsData.section == 13 ? "Quick Actions" : "About";
+                        font-size: 22px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    Btn { ghost: true; icon: "close"; clicked => { SettingsData.cancel(); } }
+                }
+                setsv := ScrollView {
+                    property <int> sec: SettingsData.section;
+                    changed sec => { SettingsData.section-opened(self.sec); }
+                    // Testing: scroll to SettingsData.test-scroll.
+                    property <length> ts: SettingsData.test-scroll;
+                    changed ts => { self.content-y = -self.ts; }
+                    VerticalLayout {
+                        // The visible width (so wrapped text is measured at the width it's shown at).
+                        width: setsv.visible-width;
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-top: 6px;
+                        padding-bottom: 16px;
+                        spacing: 10px;
+                        alignment: start;
+
+                        // ---------------------------------------------------------- General
+                        if SettingsData.section == 0: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Background"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Background picture";
+                                    Btn { label: "Choose picture…"; enabled: !SettingsData.theme-photo-busy; clicked => { SettingsData.choose-theme-photo(""); } }
+                                    Switch {
+                                        enabled: SettingsData.theme-photo-available && !SettingsData.theme-photo-busy;
+                                        on: SettingsData.theme-photo-on && SettingsData.theme-photo-available;
+                                        toggled(v) => { SettingsData.toggle-theme-photo(v); }
+                                    }
+                                }
+                                if SettingsData.theme-note != "": Text {
+                                    text: SettingsData.theme-note;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            Group { text: "Your presentations"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Presentations folder";
+                                    help: SettingsData.presentations-folder != "" ? "Chosen by you. Any folder works — on this Mac, or OneDrive/iCloud to share between computers." : "Default: Documents/Church Show Library. Choose any folder — on this Mac or a cloud folder.";
+                                    Btn { label: "Choose…"; clicked => { SettingsData.pick-folder("presentations_folder"); } }
+                                    if SettingsData.presentations-folder != "": Btn { ghost: true; label: "Default"; clicked => { SettingsData.change("presentations_folder", "null"); } }
+                                }
+                                Mono { text: SettingsData.presentations-folder != "" ? SettingsData.presentations-folder : SettingsData.library-dir; }
+                            }
+                            Group { text: "Performance"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Hardware acceleration";
+                                    help: "Uses the graphics card to draw the window. Turn this off if the window flickers or shows glitches. Takes effect after you restart Church Show.";
+                                    Switch { on: SettingsData.hw-accel; toggled(v) => { SettingsData.change("hardware_acceleration", v ? "true" : "false"); } }
+                                }
+                                if SettingsData.hw-note != "": Mono { text: SettingsData.hw-note; }
+                            }
+                            Group { text: "About"; }
+                            Box {
+                                Row { first: true; label: "Church Show"; help: "Presentation software for churches and events."; }
+                                Mono { text: "Settings file: " + SettingsData.settings-path; }
+                            }
+                            Group { text: "Ready to present?"; }
+                            Box {
+                                Row { first: true; label: "Check the service automatically"; help: "Checks the open service in the background and before Present turns the screens on. Off: only when you click Check."; Switch { on: SettingsData.auto-check; toggled(v) => { SettingsData.change("check_automatically", v ? "true" : "false"); } } }
+                            }
+                            Group { text: "AI assistants"; }
+                            Box {
+                                Row { first: true; label: "Let AI assistants see and change services"; help: "Claude or ChatGPT on this computer can read your services, songs and Bible, and add, move and change items. They can't change the service that's on the screens, or a team service you can only view."; Switch { on: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_access", v ? "true" : "false"); } } }
+                                Row { label: "Let them run the show"; help: "They can also put an item on the screens, go to the next or previous slide, and clear."; Switch { on: SettingsData.assistant-run-show; enabled: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_run_show", v ? "true" : "false"); } } }
+                                Row { label: "Claude app"; help: "Copy, then in Claude: Settings → Developer → Edit Config. Paste into claude_desktop_config.json (keep anything already there), save, and restart Claude."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-app"); } } }
+                                Row { label: "Claude Code"; help: "Copy, paste into Terminal and press Return."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-code"); } } }
+                                Row { label: "ChatGPT (Codex)"; help: "Copy, paste into Terminal and press Return. Codex in the ChatGPT app and in Terminal both use it."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("codex"); } } }
+                                Mono { text: "Helper: " + SettingsData.assistant-helper + " --mcp"; }
+                            }
+                            if SettingsData.listen-feature: Group { text: "Listen"; }
+                            if SettingsData.listen-feature: Box {
+                                Row {
+                                    first: true;
+                                    label: "Listen to";
+                                    help: "Computer sound is what this computer plays (what you hear in its headphones). A microphone or the sound board's USB input works too.";
+                                    ComboBox { width: 260px; model: SettingsData.listen-sources; current-index: SettingsData.listen-source; selected => { SettingsData.listen-source = self.current-index; SettingsData.listen-pick(self.current-index); } }
+                                    Btn { ghost: true; icon: "refresh"; clicked => { SettingsData.listen-refresh(); } }
+                                }
+                                Row {
+                                    label: "Level";
+                                    help: SettingsData.listen-on ? "Moves when Listen hears sound." : "Turn on Listen in the live pane, or click Record.";
+                                    LevelBar { level: SettingsData.listen-level; on: SettingsData.listen-on; }
+                                }
+                                Row {
+                                    label: "Record a test";
+                                    help: "Saves what Listen hears to a sound file on this computer, to check how well it would follow a service. Nothing is sent anywhere.";
+                                    Btn { icon: SettingsData.listen-recording != "" ? "stop" : "fiber_manual_record"; label: SettingsData.listen-recording != "" ? "Stop recording" : "Record"; danger: SettingsData.listen-recording != ""; clicked => { SettingsData.listen-record(); } }
+                                    Btn { ghost: true; icon: "folder"; label: "Show Folder"; clicked => { SettingsData.listen-reveal(); } }
+                                }
+                                if SettingsData.listen-recording != "": Mono { text: SettingsData.listen-recording; }
+                                Row {
+                                    label: "Speech model";
+                                    help: "Listen needs one to suggest the next slide, a song or a passage. It's downloaded once and stays on this computer; what Listen hears is never sent anywhere. Accurate hears singing better but needs a fast computer.";
+                                    ComboBox { width: 260px; model: SettingsData.listen-models; current-index: SettingsData.listen-model; enabled: !SettingsData.listen-downloading; selected => { SettingsData.listen-model = self.current-index; SettingsData.listen-model-pick(self.current-index); } }
+                                    if !SettingsData.listen-model-ready: Btn { icon: SettingsData.listen-downloading ? "close" : "download"; label: SettingsData.listen-downloading ? "Stop" : "Download"; clicked => { SettingsData.listen-download(); } }
+                                }
+                                if SettingsData.listen-model-note != "": Mono { text: SettingsData.listen-model-note; }
+                                Row {
+                                    label: "Change the screen by itself";
+                                    help: "Listen goes to the next part of the song on screen, and puts up a song or Bible passage it hears, without waiting for you. Resume service brings the service back after a song or passage that isn't in it. Turn this off to get a card to click instead. Next and Previous work as always.";
+                                    Switch { on: SettingsData.listen-auto; toggled(v) => { SettingsData.listen-auto = v; SettingsData.listen-auto-set(v); } }
+                                }
+                            }
+                            if SettingsData.updates-feature: Group { text: "Updates"; }
+                            if SettingsData.updates-feature: Box {
+                                Row { first: true; label: "Check for updates automatically"; help: "Looks for a new version when Church Show opens and once a day."; Switch { on: SettingsData.auto-update; toggled(v) => { SettingsData.change("auto_update", v ? "true" : "false"); } } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Screens
+                        if SettingsData.section == 1: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Main screen"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Name";
+                                    Field { width: 160px; value: SettingsData.main-name; done(t) => { SettingsData.change("main_name", "=" + t); } }
+                                }
+                                Row {
+                                    label: "Color";
+                                    help: "Shown as a dot next to presentations that go to this screen. Red and green are kept for on and off.";
+                                    Swatches { current: SettingsData.main-color; current-color: SettingsData.main-color-value; picked(c) => { SettingsData.change("main_color", "=" + c); } custom(x, y) => { root.open-color("main_color", SettingsData.main-color-value, x, y); } }
+                                }
+                                Row {
+                                    label: "Display";
+                                    help: SettingsData.displays.length > 1 ? "Where the Present button puts the show. “A window” is handy for testing on one Mac." : "Only one display is connected, so the output opens as a window (bottom-right, on top) until you add one.";
+                                    ComboBox { width: 220px; model: SettingsData.main-displays; current-index: SettingsData.main-display; selected => { SettingsData.main-display-picked(self.current-index); } }
+                                }
+                                Row { label: "Pictures & video"; Switch { on: SettingsData.main-media; toggled(v) => { SettingsData.change("main_look.media", v ? "true" : "false"); } } }
+                                Row { label: "Slide backgrounds"; help: "Background colors and shapes behind the text."; Switch { on: SettingsData.main-backgrounds; toggled(v) => { SettingsData.change("main_look.backgrounds", v ? "true" : "false"); } } }
+                                Row { label: "Text"; Switch { on: SettingsData.main-text; toggled(v) => { SettingsData.change("main_look.text", v ? "true" : "false"); } } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Group { text: "Other screens"; horizontal-stretch: 1; vertical-alignment: center; }
+                                Btn { icon: "add"; label: "Add screen"; clicked => { SettingsData.add-output("display"); } }
+                                Btn { icon: "add"; label: "Add NDI screen"; clicked => { SettingsData.add-output("ndi"); } }
+                            }
+                            if SettingsData.outputs.length == 0: Box {
+                                Row { first: true; help: "Add a second projector, a Stage screen, or an NDI screen for your live-stream software. Each screen can show Main, in a lower third with Live stream, or show its own slides."; }
+                            }
+                            for o[i] in SettingsData.outputs: Box {
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+                                    Pill { y: 7px; text: o.kind == "ndi" ? "NDI" : "SCREEN"; ndi: o.kind == "ndi"; }
+                                    Field { horizontal-stretch: 1; value: o.name; done(t) => { SettingsData.change("outputs." + i + ".name", "=" + t); } }
+                                    Switch { y: 6px; on: o.enabled; toggled(v) => { SettingsData.change("outputs." + i + ".enabled", v ? "true" : "false"); } }
+                                    Btn { ghost: true; danger: true; on: SettingsData.confirm == "out" + i; icon: "delete"; label: SettingsData.confirm == "out" + i ? "Remove?" : ""; clicked => { SettingsData.remove-output(i); } }
+                                }
+                                Row {
+                                    label: "Color";
+                                    help: "Shown as a dot next to presentations that go to this screen. Red and green are kept for on and off.";
+                                    Swatches { current: o.color; current-color: o.color-value; picked(c) => { SettingsData.change("outputs." + i + ".color", "=" + c); } custom(x, y) => { root.open-color("outputs." + i + ".color", o.color-value, x, y); } }
+                                }
+                                Row { shown: o.kind != "ndi"; 
+                                    label: "Display";
+                                    help: "Opens when you press Present.";
+                                    ComboBox { width: 220px; model: o.displays; current-index: o.display; selected => { if (self.current-index < SettingsData.displays.length) { SettingsData.change("outputs." + i + ".display", self.current-index == 0 ? "null" : "" + (self.current-index - 1)); } } }
+                                }
+                                Row { shown: o.kind == "ndi"; 
+                                    label: "NDI source name";
+                                    help: "Shows up in OBS, vMix, Wirecast… as “Church Show " + o.name + "”. " + (SettingsData.ndi-ok ? "NDI is installed." : SettingsData.ndi-error != "" ? SettingsData.ndi-error : "NDI Tools (free) isn't installed on this Mac yet.") + "\nNDI® is a registered trademark of Vizrt NDI AB.";
+                                    if !SettingsData.ndi-ok: Btn { primary: true; label: "Install NDI Tools…"; clicked => { SettingsData.get-ndi(); } }
+                                }
+                                Row {
+                                    label: "Shows";
+                                    help: "Screen assignments are set on presentations and playlist items.";
+                                    ComboBox { width: 160px; model: ["Show Main", "Own slides"]; current-index: o.own ? 1 : 0; selected => { SettingsData.change("outputs." + i + ".own", self.current-index == 1 ? "true" : "false"); } }
+                                }
+                                Row { shown: o.kind == "ndi"; 
+                                    label: "Transparent background";
+                                    help: "Send only the text, with transparency, to lay it over your camera (lower thirds).";
+                                    Switch { on: o.transparent; toggled(v) => { SettingsData.change("outputs." + i + ".transparent", v ? "true" : "false"); } }
+                                }
+                                Row {
+                                    label: "Live stream";
+                                    help: "Shows everything in the template below, Main's slides too. A lane with its own template keeps it.";
+                                    Switch { on: o.live-stream; toggled(v) => { SettingsData.change("outputs." + i + ".live_stream", v ? "true" : "false"); } }
+                                }
+                                Row { shown: o.live-stream;
+                                    label: "Template";
+                                    ComboBox { width: 220px; model: SettingsData.styles; current-index: o.style; selected => { SettingsData.change("outputs." + i + ".look.template", "#style" + self.current-index); } }
+                                }
+                                Row { label: "Pictures & video"; help: "Off: pictures and videos, background ones too, don't show on this screen."; Switch { on: o.media; toggled(v) => { SettingsData.change("outputs." + i + ".look.media", v ? "true" : "false"); } } }
+                                Row { label: "Slide backgrounds"; help: "Background colors and shapes behind the text."; Switch { on: o.backgrounds; toggled(v) => { SettingsData.change("outputs." + i + ".look.backgrounds", v ? "true" : "false"); } } }
+                                Row { label: "Text"; Switch { on: o.text; toggled(v) => { SettingsData.change("outputs." + i + ".look.text", v ? "true" : "false"); } } }
+                            }
+                            Group { text: "Startup"; }
+                            Box {
+                                Row { first: true; label: "Turn on output at launch"; help: "Start presenting as soon as Church Show opens."; Switch { on: SettingsData.output-at-launch; toggled(v) => { SettingsData.change("output_at_launch", v ? "true" : "false"); } } }
+                                Row { label: "Ignore background colors everywhere"; help: "Overrides every screen."; Switch { on: SettingsData.ignore-backgrounds; toggled(v) => { SettingsData.change("ignore_backgrounds", v ? "true" : "false"); } } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Audio
+                        // ---------------------------------------------------------- Templates
+                        if SettingsData.section == 12: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Templates"; }
+                            Text { text: "A template restyles slides: where the words go, their font, size and color, and the background. A screen can use one (Screens, Template), and so can Bible passages. Edit opens it in the slide editor with sample words; changes save as you go."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for t[i] in SettingsData.tpl-rows: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Field { value: t.name; placeholder: "Template name"; finished(v) => { if (v != t.name) { SettingsData.tpl-rename(t.path, v); } } }
+                                            if t.used != "": Text { text: t.used; font-size: 11.5px; color: Theme.dim; }
+                                        }
+                                        Btn { icon: "edit"; label: "Edit"; clicked => { SettingsData.tpl-edit(t.path); } }
+                                        Btn { ghost: true; icon: "content_copy"; accessible-role: button; accessible-label: "Duplicate"; clicked => { SettingsData.tpl-duplicate(t.path); } }
+                                        Btn { ghost: true; danger: true; icon: "delete"; accessible-role: button; accessible-label: "Remove"; clicked => { SettingsData.tpl-remove(t.path); } }
+                                    }
+                                }
+                                if SettingsData.tpl-rows.length == 0: VerticalLayout {
+                                    padding: 14px;
+                                    Text { text: "No templates yet. Make one below."; font-size: 12px; color: Theme.dim; }
+                                }
+                            }
+                            Group { text: "New template"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Field { horizontal-stretch: 1; value: SettingsData.tpl-new-name; placeholder: "Name, like Lower Third Bold"; done(v) => { SettingsData.tpl-new-name = v; } }
+                                Text { text: "Start from"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                ComboBox { width: 200px; model: SettingsData.tpl-starts; current-index: SettingsData.tpl-start; selected => { SettingsData.tpl-start = self.current-index; } }
+                                Btn { icon: "add"; label: "New Template"; clicked => { SettingsData.tpl-new(); } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Lanes
+                        if SettingsData.section == 11: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Lanes"; }
+                            Text { text: "A lane is a group of screens that can show its own items in a service section while the other screens show Main. Tick the screens each lane covers on this computer. A screen can be in one lane. Changes here save with Save, like the rest of Settings. Lane names, order and templates are the same on all your computers; screen choices are for this computer. A service's lane can also pick its own template on the lane's bar."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                VerticalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 2px;
+                                    Text { text: "Main"; font-size: 13px; font-weight: 700; color: Theme.text; }
+                                    Text { text: "All screens. Every screen shows Main unless a lane it is in is playing."; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
+                                    HorizontalLayout {
+                                        padding-top: 4px;
+                                        spacing: 8px;
+                                        Text { text: "Template"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                        ComboBox { width: 220px; model: SettingsData.styles; current-index: SettingsData.main-template; selected => { SettingsData.change("main_template", "#style" + self.current-index); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                                for k[i] in SettingsData.lane-rows: VerticalLayout {
+                                    Rectangle { height: 1px; background: Theme.line; }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { horizontal-stretch: 1; value: k.name; placeholder: "Lane name"; finished(t) => { if (t != k.name) { SettingsData.lane-rename(k.id, t); } } }
+                                            Btn { ghost: true; icon: "arrow_upward"; enabled: i > 0; clicked => { SettingsData.lane-move(k.id, true); } }
+                                            Btn { ghost: true; icon: "arrow_downward"; enabled: i < SettingsData.lane-rows.length - 1; clicked => { SettingsData.lane-move(k.id, false); } }
+                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.lane-remove(k.id); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Screens"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                            for s in k.screens: HorizontalLayout {
+                                                spacing: 5px;
+                                                Switch { on: s.on; toggled(v) => { SettingsData.lane-tick(k.id, s.id); } }
+                                                Text { text: s.name; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+                                            }
+                                            if k.screens.length == 0: Text { text: "No screens yet. Add them in Screens."; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Template"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                            ComboBox { width: 220px; model: SettingsData.styles; current-index: k.style; selected => { SettingsData.lane-template(k.id, self.current-index); } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Btn { icon: "add"; label: "Add a Lane"; clicked => { SettingsData.lane-add(); } }
+                            }
+                        }
+
+                        if SettingsData.section == 2: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Playback"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Level";
+                                    help: "Volume for video sound and audio files.";
+                                    Slider { width: 180px; minimum: 0; maximum: 100; value: SettingsData.volume; changed(v) => { SettingsData.change("volume", round(v)); } }
+                                    Text { width: 44px; text: SettingsData.volume + "%"; color: Theme.dim; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                                Row { label: "Output device"; help: "Uses the Mac's sound output (System Settings → Sound)."; }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Network
+                        if SettingsData.section == 3: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Phone app"; }
+                            Box {
+                                Row { first: true; label: "Share on local network"; help: "Lets the phone app find this Mac on your network."; Switch { on: SettingsData.share; toggled(v) => { SettingsData.change("network_share", v ? "true" : "false"); } } }
+                                Row { shown: SettingsData.share; label: "      The mobile app"; help: "The Church Show phone app can find this Mac by itself. Turns on the phone remote; the PIN still protects it." + (SettingsData.mobile-now ? " Visible now." : ""); Switch { on: SettingsData.mobile-visible; toggled(v) => { SettingsData.change("mobile_visible", v ? "true" : "false"); } } }
+                                Row { label: "Computer name"; help: "How this Mac appears in the phone app."; Field { width: 180px; value: SettingsData.computer-name; placeholder: SettingsData.mac-name; done(t) => { SettingsData.change("computer_name", t == "" ? "null" : "=" + t); } } }
+                            }
+                            Group { text: "Phone remote & stage display"; }
+                            Box {
+                                Row { first: true; label: "Start remote at launch"; help: "Turn on the phone remote whenever Church Show opens."; Switch { on: SettingsData.remote-at-launch; toggled(v) => { SettingsData.change("remote_at_launch", v ? "true" : "false"); } } }
+                                Row { label: "Port"; help: "If it's taken by another program, the next free one is used."; Field { width: 100px; value: SettingsData.remote-port; done(t) => { SettingsData.change("remote_port", t == "" ? "#bad" : t); } } }
+                                Row { label: "PIN"; help: "Phones enter it before they can control the show. Leave it empty for a new random PIN each time."; Field { width: 120px; value: SettingsData.remote-pin; placeholder: "Random"; done(t) => { SettingsData.change("remote_pin", t == "" ? "null" : "=" + t); } } }
+                            }
+                            Group { text: "Allowed phones"; }
+                            Box {
+                                if SettingsData.remote-phones.length == 0: Row { first: true; label: "No phones yet"; help: "A phone that enters the PIN asks this computer first. Allowed phones stay allowed until you remove them."; }
+                                for p[i] in SettingsData.remote-phones: Row {
+                                    first: i == 0;
+                                    label: p.name;
+                                    help: p.detail;
+                                    Btn { height: 30px; ghost: true; label: "Remove"; clicked => { SettingsData.remote-phone-remove(p.id); } }
+                                }
+                                if SettingsData.remote-phones.length > 1: Row { label: ""; help: "Every phone has to be allowed again."; Btn { height: 30px; ghost: true; label: "Remove All"; clicked => { SettingsData.remote-phones-remove-all(); } } }
+                            }
+                            if SettingsData.remote-running != "": Group { text: "Running now"; }
+                            if SettingsData.remote-running != "": Box { Mono { first: true; text: SettingsData.remote-running; } }
+                        }
+
+                        // ---------------------------------------------------------- Media
+                        if SettingsData.section == 4: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Library"; }
+                            Box {
+                                Row { first: true; label: "Where your library is kept"; help: "Songs and the pictures, videos and audio you import are kept by Church Show on this computer, so they keep working wherever the originals were."; Btn { label: "Show in Finder"; clicked => { SettingsData.show-library(); } } }
+                                Mono { text: SettingsData.store-dir; }
+                                Row { label: "Keep a copy in the library"; help: "When you import or drop a picture, video or audio file, a copy goes in the library (once, even if you import it again). Off: use files where they are."; Switch { on: SettingsData.copy-media; toggled(v) => { SettingsData.change("copy_media", v ? "true" : "false"); } } }
+                            }
+                            Group { text: "Cloud files"; }
+                            Box {
+                                Row { first: true; label: "Download cloud media automatically"; help: "OneDrive/iCloud files that are only in the cloud are downloaded when a presentation opens, so videos don't stall."; Switch { on: SettingsData.auto-download; toggled(v) => { SettingsData.change("auto_download", v ? "true" : "false"); } } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Services
+                        if SettingsData.section == 7: VerticalLayout {
+                            spacing: 10px;
+                            if SettingsData.template-teams.length > 0: Group { text: "Team Library templates"; }
+                            if SettingsData.template-teams.length > 0: Box {
+                                Row {
+                                    first: true;
+                                    label: "Team";
+                                    ComboBox {
+                                        width: 220px;
+                                        enabled: !SettingsData.template-editing && !SettingsData.template-busy;
+                                        model: SettingsData.template-teams;
+                                        current-index: SettingsData.template-team-index;
+                                        selected => { SettingsData.template-pick-team(self.current-index); }
+                                    }
+                                }
+                                if !SettingsData.templates-available && SettingsData.sync-feature: Row { label: "Templates are unavailable"; help: "Connect to SuiteSpot to load Team Library templates."; }
+                                if SettingsData.templates-available && !SettingsData.template-editing: Row {
+                                    label: "Template";
+                                    ComboBox {
+                                        width: 220px;
+                                        enabled: !SettingsData.template-busy && SettingsData.template-names.length > 0;
+                                        model: SettingsData.template-names;
+                                        current-index: SettingsData.template-index;
+                                        selected => { SettingsData.template-pick(self.current-index); }
+                                    }
+                                }
+                                if SettingsData.template-editing: Row {
+                                    label: "Name";
+                                    Field { width: 220px; read-only: SettingsData.template-busy; value: SettingsData.template-name; done(text) => { SettingsData.template-name = text; } }
+                                }
+                                if SettingsData.template-index >= 0 || SettingsData.template-editing: Row {
+                                    label: "Repeats";
+                                    ComboBox {
+                                        width: 150px;
+                                        enabled: SettingsData.template-editing && !SettingsData.template-busy;
+                                        model: ["One-off", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+                                        current-index: SettingsData.template-weekday;
+                                        selected => { SettingsData.template-weekday = self.current-index; }
+                                    }
+                                    if SettingsData.template-weekday > 0: Field {
+                                        width: 80px;
+                                        read-only: !SettingsData.template-editing || SettingsData.template-busy;
+                                        value: SettingsData.template-time;
+                                        done(text) => { SettingsData.template-time = text; }
+                                    }
+                                }
+                                for section[i] in SettingsData.template-sections: Row {
+                                    label: SettingsData.template-editing ? "" : section.name;
+                                    if SettingsData.template-editing: Field {
+                                        width: 150px;
+                                        read-only: SettingsData.template-busy;
+                                        value: section.name;
+                                        done(text) => { SettingsData.template-section-change(i, text); }
+                                    }
+                                    if !SettingsData.template-editing: Text { text: section.kind; color: Theme.dim; vertical-alignment: center; }
+                                    if SettingsData.template-editing: Btn {
+                                        width: 128px;
+                                        ghost: true;
+                                        icon: section.icon;
+                                        label: section.kind;
+                                        enabled: !SettingsData.template-busy;
+                                        clicked => { SettingsData.template-section-kind(i); }
+                                    }
+                                    if SettingsData.template-editing: Btn { ghost: true; icon: "arrow_upward"; enabled: !SettingsData.template-busy && i > 0; clicked => { SettingsData.template-section-move(i, -1); } }
+                                    if SettingsData.template-editing: Btn { ghost: true; icon: "arrow_downward"; enabled: !SettingsData.template-busy && i < SettingsData.template-sections.length - 1; clicked => { SettingsData.template-section-move(i, 1); } }
+                                    if SettingsData.template-editing: Btn { ghost: true; danger: true; icon: "delete"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-section-remove(i); } }
+                                }
+                                if SettingsData.template-editing: Row {
+                                    label: "Add a section";
+                                    help: "Type a name and press Return.";
+                                    Field { width: 180px; placeholder: "Offering"; read-only: SettingsData.template-busy; accepted(text) => { SettingsData.template-section-add(text); } }
+                                }
+                                if SettingsData.templates-available: Row {
+                                    label: "";
+                                    if SettingsData.templates-manage && !SettingsData.template-editing: Btn { label: "New template"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-edit(true); } }
+                                    if SettingsData.templates-manage && !SettingsData.template-editing && SettingsData.template-index >= 0: Btn { ghost: true; label: "Edit"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-edit(false); } }
+                                    if SettingsData.templates-manage && !SettingsData.template-editing && SettingsData.template-index >= 0: Btn { ghost: true; danger: true; label: "Delete"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-remove(); } }
+                                    if SettingsData.template-editing: Btn { ghost: true; label: "Cancel"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-cancel(); } }
+                                    if SettingsData.template-editing: Btn { label: SettingsData.template-busy ? "Saving…" : "Save template"; enabled: SettingsData.templates-manage && !SettingsData.template-busy; clicked => { SettingsData.template-save(); } }
+                                }
+                            }
+                            Group { text: "My Library starting sections"; }
+                            Text { text: "Changes save automatically and sync to your other computers. Existing services keep their own sections. Click a type to change it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for r[i] in SettingsData.svc-sections: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 8px;
+                                        Field { horizontal-stretch: 1; value: r.name; accepted(t) => { SettingsData.svc-rename(i, t); } }
+                                        Btn {
+                                            width: 160px;
+                                            ghost: true;
+                                            icon: r.icon;
+                                            label: r.kind;
+                                            clicked => { SettingsData.svc-kind(i); }
+                                        }
+                                        Btn { ghost: true; icon: "view_carousel"; label: "Lanes…"; clicked => { SettingsData.svc-lanes(i); } }
+                                        Btn { ghost: true; icon: "arrow_upward"; enabled: i > 0; clicked => { SettingsData.svc-move(i, -1); } }
+                                        Btn { ghost: true; icon: "arrow_downward"; enabled: i < SettingsData.svc-sections.length - 1; clicked => { SettingsData.svc-move(i, 1); } }
+                                        Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.svc-remove(i); } }
+                                    }
+                                    if r.lanes != "": HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        Text { text: "Starting lanes: " + r.lanes; font-size: 11.5px; color: Theme.dim; wrap: word-wrap; }
+                                    }
+                                }
+                                Row {
+                                    first: SettingsData.svc-sections.length == 0;
+                                    label: "Add a section";
+                                    help: "Type a name and press Return. Church Show picks the type from the name. Click the type to change it.";
+                                    svc-add-field := Field { width: 180px; placeholder: "Offering"; accepted(t) => { SettingsData.svc-add(t); } }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Btn { ghost: true; icon: "restart_alt"; label: "Restore Defaults"; clicked => { SettingsData.svc-reset(); } }
+                            }
+                            Group { text: "Your trivia questions"; }
+                            Text { text: "Bible Trivia uses these when Questions from is set to Mine or Both. They save as you type and sync to your other computers. Add three wrong answers to use a question as multiple choice."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for q[i] in SettingsData.triv: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { horizontal-stretch: 1; value: q.question; placeholder: "Question"; done(t) => { SettingsData.triv-edit(i, "question", t); } }
+                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.triv-remove(i); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { width: 200px; value: q.answer; placeholder: "Answer"; done(t) => { SettingsData.triv-edit(i, "answer", t); } }
+                                            Field { horizontal-stretch: 1; value: q.wrong; placeholder: "Wrong answers, separated by commas (optional)"; done(t) => { SettingsData.triv-edit(i, "wrong", t); } }
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 6px;
+                                    Rectangle { height: SettingsData.triv.length == 0 ? 0 : 1px; background: Theme.line; }
+                                    Text { text: "Add a question"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                    Field { value: SettingsData.triv-q; placeholder: "Who built the ark?"; done(t) => { SettingsData.triv-q = t; } accepted(t) => { SettingsData.triv-q = t; SettingsData.triv-add(); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field { width: 200px; value: SettingsData.triv-a; placeholder: "Noah"; done(t) => { SettingsData.triv-a = t; } accepted(t) => { SettingsData.triv-a = t; SettingsData.triv-add(); } }
+                                        Field { horizontal-stretch: 1; value: SettingsData.triv-w; placeholder: "Moses, Abraham, David"; done(t) => { SettingsData.triv-w = t; } accepted(t) => { SettingsData.triv-w = t; SettingsData.triv-add(); } }
+                                        Btn { label: "Add"; clicked => { SettingsData.triv-add(); } }
+                                    }
+                                    if SettingsData.triv-note != "": Text { text: SettingsData.triv-note; color: #ff9aa8; font-size: 11.5px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Account
+                        // ---------------------------------------------------------- Alerts
+                        if SettingsData.section == 8: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Alert kinds"; }
+                            Text { text: "An alert is a bar along the bottom of the screens you tick, over whatever they show. Write ___ (three underscores) where the blank goes: you fill it in when you show the alert. Changes save as you go. The stream is not ticked unless you tick it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for k[i] in SettingsData.alert-kinds: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { width: 190px; value: k.name; placeholder: "Name"; done(t) => { SettingsData.alert-edit(i, "name", t); } }
+                                            Field { horizontal-stretch: 1; value: k.text; placeholder: "Parent of #___ please come to Children's Church"; done(t) => { SettingsData.alert-edit(i, "text", t); } }
+                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.alert-remove(i); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Screens"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                            for s in k.screens: HorizontalLayout {
+                                                spacing: 5px;
+                                                Switch { on: s.on; toggled(v) => { SettingsData.alert-screen(i, s.id); } }
+                                                Text { text: s.name; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text { text: "Seconds (0 = until cleared)"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                            Field { width: 60px; value: k.seconds; done(t) => { SettingsData.alert-edit(i, "seconds", t); } }
+                                        }
+                                    }
+                                }
+                                if SettingsData.alert-kinds.length == 0: VerticalLayout {
+                                    padding: 14px;
+                                    Text { text: "No alerts yet. Add one, such as a Children's Church pager number."; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Btn { icon: "add"; label: "Add an Alert"; clicked => { SettingsData.alert-add(); } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Quick Actions
+                        if SettingsData.section == 13: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Quick actions"; }
+                            Box {
+                                Row { first: true; label: "Show in the live pane"; help: "Off: the buttons are hidden and their shortcuts still work."; Switch { on: SettingsData.show-quick-actions; toggled(v) => { SettingsData.change("show_quick_actions", v ? "true" : "false"); } } }
+                            }
+                            Text { text: "Buttons under Black and Clear all in the live pane. A shortcut is Ctrl, Alt or Shift with a key, like Ctrl+Shift+5, or an F-key. Add a presentation or picture from the library too: right-click it, then Add to Quick Actions."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for a[i] in SettingsData.qa-rows: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Rectangle {
+                                                width: 30px;
+                                                border-radius: 7px;
+                                                background: Theme.raised;
+                                                border-width: a.clears ? 1.5px : 0;
+                                                border-color: #ff5d6e;
+                                                Icon { name: a.icon; font-size: 17px; color: Theme.text; }
+                                            }
+                                            Field { width: 170px; value: a.name; placeholder: "Name"; done(t) => { SettingsData.qa-edit(i, "name", t); } }
+                                            ComboBox { width: 190px; model: SettingsData.qa-kinds; current-index: a.kind; selected => { SettingsData.qa-edit(i, "kind", "" + self.current-index); } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Btn { ghost: true; icon: "arrow_upward"; enabled: i > 0; clicked => { SettingsData.qa-move(i, -1); } }
+                                            Btn { ghost: true; icon: "arrow_downward"; enabled: i < SettingsData.qa-rows.length - 1; clicked => { SettingsData.qa-move(i, 1); } }
+                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.qa-remove(i); } }
+                                        }
+                                        if a.needs == 1: HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Shows"; font-size: 12px; color: Theme.dim; vertical-alignment: center; width: 70px; }
+                                            if a.item >= 0: ComboBox { horizontal-stretch: 1; model: SettingsData.qa-items; current-index: a.item; selected => { SettingsData.qa-edit(i, "item", "" + self.current-index); } }
+                                            if a.item < 0: Text { text: a.item-name; font-size: 12.5px; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                            if a.item < 0: ComboBox { width: 190px; model: SettingsData.qa-items; current-index: -1; selected => { SettingsData.qa-edit(i, "item", "" + self.current-index); } }
+                                        }
+                                        if a.needs == 2: HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Words"; font-size: 12px; color: Theme.dim; vertical-alignment: center; width: 70px; }
+                                            Field { horizontal-stretch: 1; value: a.value; placeholder: "Please wrap up"; done(t) => { SettingsData.qa-edit(i, "value", t); } }
+                                        }
+                                        if a.needs == 3: HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Screen"; font-size: 12px; color: Theme.dim; vertical-alignment: center; width: 70px; }
+                                            ComboBox { width: 220px; model: SettingsData.qa-screens; current-index: a.screen; selected => { SettingsData.qa-edit(i, "screen", "" + self.current-index); } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "Shortcut"; font-size: 12px; color: Theme.dim; vertical-alignment: center; width: 70px; }
+                                            Field { width: 140px; value: a.shortcut; placeholder: "Ctrl+Shift+5"; done(t) => { SettingsData.qa-edit(i, "shortcut", t); } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            for ic[n] in ["", "bolt", "star", "favorite", "campaign", "timer", "music_note", "menu_book", "child_care", "celebration", "info", "volunteer_activism"]: Rectangle {
+                                                width: 24px;
+                                                height: 24px;
+                                                y: 3px;
+                                                border-radius: 6px;
+                                                background: n == a.own-icon ? Theme.selected : it.has-hover ? Theme.raised : transparent;
+                                                Icon { name: n == 0 ? "block" : ic; font-size: 15px; color: n == a.own-icon ? Theme.text : Theme.dim; }
+                                                it := TouchArea { clicked => { SettingsData.qa-edit(i, "icon", "" + n); } }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: "Color"; font-size: 12px; color: Theme.dim; vertical-alignment: center; width: 70px; }
+                                            for c in [{ hex: "", col: #ffffff14 }, { hex: "#4f8dff", col: #4f8dff }, { hex: "#a46bff", col: #a46bff }, { hex: "#ff8a1f", col: #ff8a1f }, { hex: "#ffd23f", col: #ffd23f }, { hex: "#2ec4d6", col: #2ec4d6 }, { hex: "#ff5fb7", col: #ff5fb7 }, { hex: "#8f7a5a", col: #8f7a5a }]: Rectangle {
+                                                width: 22px;
+                                                height: 22px;
+                                                y: 4px;
+                                                border-radius: 11px;
+                                                border-width: 2px;
+                                                border-color: c.hex == a.color ? #ffffff : transparent;
+                                                Rectangle { x: 3px; y: 3px; width: 16px; height: 16px; border-radius: 8px; background: c.col; }
+                                                TouchArea { clicked => { SettingsData.qa-edit(i, "color", c.hex); } }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+                                if SettingsData.qa-rows.length == 0: VerticalLayout {
+                                    padding: 14px;
+                                    Text { text: "No quick actions yet. Add one, such as Show the welcome slide or Clear all."; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Btn { icon: "add"; label: "Add a Quick Action"; clicked => { SettingsData.qa-add(); } }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Stage
+                        if SettingsData.section == 9: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Stage messages"; }
+                            Text { text: "A stage message shows large across the top of the Stage screen, and only there. Pick one from the Alerts button in the top bar, or type one there. Changes save as you go."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for m[i] in SettingsData.stage-msgs: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 8px;
+                                        Text { text: m; font-size: 13px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.stage-remove(i); } }
+                                    }
+                                }
+                                Row {
+                                    first: SettingsData.stage-msgs.length == 0;
+                                    label: "Add a message";
+                                    help: "Type it and press Return, such as 5 minutes or Wrap up.";
+                                    Field { width: 220px; placeholder: "Wrap up"; accepted(t) => { SettingsData.stage-add(t); } }
+                                }
+                                Row {
+                                    label: "Take a message down after";
+                                    help: "Seconds. 0 keeps it up until you clear it.";
+                                    Field { width: 80px; value: SettingsData.stage-secs; done(t) => { SettingsData.stage-secs-edit(t); } }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- vMix
+                        if SettingsData.section == 10: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Streaming software"; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Streaming software";
+                                    help: SettingsData.vm-off ? "Church Show doesn't control a stream. Pick one to show the Go live button." : "What makes the live stream. Church Show controls it from the Go live button.";
+                                    Btn { width: 260px; ghost: true; icon: "sensors"; label: SettingsData.vm-software; clicked => { SettingsData.vm-software-pick(self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                }
+                            }
+                            if !SettingsData.vm-obs && !SettingsData.vm-off: VerticalLayout {
+                                spacing: 10px;
+                            Group { text: "vMix"; }
+                            Text { text: "Church Show tells vMix to go live, to record and what to show. vMix runs on the computer that makes the stream; turn on its web controller in vMix's Settings → Web Controller. Changes save as you go."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                Row {
+                                    first: true;
+                                    label: "Address";
+                                    help: SettingsData.vm-mac ? "The PC running vMix, for example 192.168.1.20. vMix doesn't run on a Mac." : "Leave empty when vMix is on this computer.";
+                                    Field { width: 180px; value: SettingsData.vm-host; placeholder: SettingsData.vm-mac ? "192.168.1.20" : "this computer"; done(t) => { SettingsData.vm-host-edit(t); } }
+                                }
+                                Row {
+                                    label: "Port";
+                                    help: "vMix's web controller port (8088 unless you changed it).";
+                                    Field { width: 80px; value: SettingsData.vm-port; done(t) => { SettingsData.vm-port-edit(t); } }
+                                }
+                                Row {
+                                    label: "Test connection";
+                                    help: SettingsData.vm-test != "" ? SettingsData.vm-test : "Checks that vMix answers and reads its inputs for the lists below.";
+                                    Btn { icon: "sensors"; label: "Test"; clicked => { SettingsData.vm-test-now(); } }
+                                }
+                                Row {
+                                    label: "Camera";
+                                    help: "The input that shows the pulpit camera.";
+                                    Btn { width: 260px; ghost: true; icon: "videocam"; label: SettingsData.vm-camera; clicked => { SettingsData.vm-pick("camera", self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                }
+                                Row {
+                                    label: "Church Show's input";
+                                    help: "The NDI input that receives Church Show's Stream screen.";
+                                    Btn { width: 260px; ghost: true; icon: "present_to_all"; label: SettingsData.vm-slides; clicked => { SettingsData.vm-pick("slides", self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                }
+                                Row {
+                                    label: "Sound board's input";
+                                    help: "Muted in vMix when a row below says stream sound off. The room still hears it.";
+                                    Btn { width: 260px; ghost: true; icon: "volume_up"; label: SettingsData.vm-sound; clicked => { SettingsData.vm-pick("sound", self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                }
+                                Row {
+                                    label: "Hold screen input";
+                                    help: "A picture for rows that show the hold screen (optional).";
+                                    Btn { width: 260px; ghost: true; icon: "pause_circle_outline"; label: SettingsData.vm-hold; clicked => { SettingsData.vm-pick("hold", self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                }
+                            }
+                            Group { text: "What vMix shows in each section"; }
+                            Text { text: "While a section is on screen, vMix follows this table (by the section's name). A service can use its own choice: right-click a section, vMix. The stream is only started and stopped by you, with the Go live button."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for r[i] in SettingsData.vm-rows: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 8px;
+                                        Text { width: 130px; text: r.section; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                                        Btn { horizontal-stretch: 1; ghost: true; label: r.shows; clicked => { SettingsData.vm-row-shows(i, self.absolute-position.x, self.absolute-position.y + self.height); } }
+                                        Text { text: "Stream sound"; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
+                                        Switch { on: r.sound; toggled(v) => { SettingsData.vm-row-sound(i); } }
+                                        Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.vm-row-remove(i); } }
+                                    }
+                                }
+                                Row {
+                                    first: SettingsData.vm-rows.length == 0;
+                                    label: "Add a section";
+                                    help: "Type its name and press Return.";
+                                    Field { width: 180px; placeholder: "Offering"; accepted(t) => { SettingsData.vm-row-add(t); } }
+                                }
+                            }
+                            }
+                            if SettingsData.vm-obs: VerticalLayout {
+                                spacing: 10px;
+                                Group { text: "OBS Studio"; }
+                                Text { text: "OBS control is coming in a later version. Nothing is sent to OBS, and these settings can't be changed yet. The Go live button stays gray and Church Show leaves the stream alone."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                                Box {
+                                    opacity: 0.5;
+                                    Row { first: true; label: "OBS WebSocket address"; help: "Leave empty when OBS is on this computer."; Text { text: "this computer"; color: Theme.faint; font-size: 13px; vertical-alignment: center; } }
+                                    Row { label: "Port"; help: "OBS's WebSocket port."; Text { text: "4455"; color: Theme.faint; font-size: 13px; vertical-alignment: center; } }
+                                    Row { label: "Password"; help: "Not saved yet."; Text { text: "not saved"; color: Theme.faint; font-size: 13px; vertical-alignment: center; } }
+                                    Row { label: "A scene for each section"; help: "Each section will pick an OBS scene, like the vMix table."; Btn { width: 260px; ghost: true; enabled: false; label: "Not available yet"; } }
+                                }
+                            }
+                        }
+
+                        if SettingsData.section == 5: VerticalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            if SettingsData.acct-busy != "" || SettingsData.acct-error != "" || SettingsData.acct-notice != "": Text {
+                                text: SettingsData.acct-busy != "" ? SettingsData.acct-busy : SettingsData.acct-error != "" ? SettingsData.acct-error : SettingsData.acct-notice;
+                                color: SettingsData.acct-error != "" && SettingsData.acct-busy == "" ? #ff9aa8 : SettingsData.acct-busy != "" ? Theme.dim : Theme.accent2;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            // Signed out: sign in.
+                            if !SettingsData.acct-signed-in: VerticalLayout {
+                                spacing: 10px;
+                                Text { text: SettingsData.sync-feature ? "Sign in to use your Church Show account on this computer. If you don't have one, ask the person who runs the server." : "Church Show works on its own. To keep your library the same on several computers and share it with your team, add your sync server."; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                                Box {
+                                    Row {
+                                        first: true;
+                                        label: "Sync server";
+                                        help: SettingsData.sync-feature ? SettingsData.acct-server : "None. Church Show is working without sync.";
+                                        if SettingsData.sync-feature: Btn { height: 32px; ghost: true; label: "Remove"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.remove(); } }
+                                        if SettingsData.sync-feature: Btn { height: 32px; label: "Change…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }
+                                        if !SettingsData.sync-feature: Btn { height: 32px; primary: true; label: "Add Server…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }
+                                    }
+                                }
+                                if SettingsData.sync-feature: VerticalLayout {
+                                    spacing: 10px;
+                                    Group { text: "Sign in"; }
+                                    Box {
+                                        Row { first: true; label: "Email"; Field { width: 260px; value: SettingsData.acct-in-email; done(t) => { SettingsData.acct-in-email = t; } } }
+                                        Row { label: "Password"; Field { width: 260px; secret: true; value: SettingsData.acct-in-pw; done(t) => { SettingsData.acct-in-pw = t; } accepted => { SettingsData.acct-sign-in(); } } }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: end;
+                                        Btn { height: 34px; primary: true; label: "Sign In"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-sign-in(); } }
+                                    }
+                                }
+                            }
+                            // Signed in.
+                            if SettingsData.acct-signed-in: VerticalLayout {
+                                spacing: 10px;
+                                Group { text: "Your account"; }
+                                Box {
+                                    Row {
+                                        first: true;
+                                        label: SettingsData.acct-name;
+                                        help: SettingsData.acct-email;
+                                        if SettingsData.acct-admin: Pill { text: "ADMIN"; }
+                                        Btn { height: 32px; label: "Sign Out"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-sign-out(); } }
+                                    }
+                                    Row { label: "Sync server"; help: "The server this computer syncs with. To use another one, sign out first."; Text { text: SettingsData.acct-server; color: Theme.dim; font-size: 13px; vertical-alignment: center; } }
+                                    Row { label: "Storage"; help: "Files you've synced, and items in folders you own."; Text { text: SettingsData.acct-storage; color: Theme.dim; vertical-alignment: center; } }
+                                    Row {
+                                        label: "Library sync";
+                                        help: SettingsData.acct-sync;
+                                        if SettingsData.acct-sync-problem: Btn { height: 32px; ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.acct-sync-copy(); } }
+                                        Btn { height: 32px; label: SettingsData.acct-syncing ? "Syncing…" : "Sync Now"; enabled: !SettingsData.acct-syncing; clicked => { SettingsData.acct-sync-now(); } }
+                                    }
+                                }
+                                Group { text: "Church Show Planner"; }
+                                Box {
+                                    Row {
+                                        first: true;
+                                        label: "Use as a presenting computer";
+                                        help: "Share this computer’s screen names with your account and report when services and media are ready.";
+                                        Switch {
+                                            enabled: SettingsData.planner-available && !SettingsData.acct-working;
+                                            on: SettingsData.planner-enabled;
+                                            toggled(v) => { SettingsData.planner-share(v, ""); }
+                                        }
+                                    }
+                                    if SettingsData.planner-status != "": Row { label: SettingsData.planner-status; }
+                                    if SettingsData.planner-enabled: VerticalLayout {
+                                        for t in SettingsData.planner-teams: Row {
+                                            label: "Share with " + t.name;
+                                            Switch {
+                                                enabled: !SettingsData.acct-working;
+                                                on: t.shared;
+                                                toggled(v) => { SettingsData.planner-share(v, t.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                                Group { text: "Change password"; }
+                                Box {
+                                    Row { first: true; label: "Current password"; Field { width: 220px; secret: true; value: SettingsData.acct-pw-old; done(t) => { SettingsData.acct-pw-old = t; } } }
+                                    Row { label: "New password"; help: "At least 10 characters."; Field { width: 220px; secret: true; value: SettingsData.acct-pw-new; done(t) => { SettingsData.acct-pw-new = t; } } }
+                                    Row { label: "New password again"; Field { width: 220px; secret: true; value: SettingsData.acct-pw-rep; done(t) => { SettingsData.acct-pw-rep = t; } accepted => { SettingsData.acct-change-password(); } } }
+                                    Row { label: ""; help: "Your other computers are signed out when you change it."; Btn { height: 32px; label: "Change Password"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-change-password(); } } }
+                                }
+                                Group { text: "Signed-in computers"; }
+                                Box {
+                                    for d[i] in SettingsData.acct-devices: Row {
+                                        first: i == 0;
+                                        label: d.name;
+                                        help: d.detail;
+                                        if d.this: Pill { text: "THIS COMPUTER"; }
+                                        if !d.this: Btn { height: 30px; ghost: true; label: "Sign Out"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-remove-device(d.id); } }
+                                    }
+                                }
+                                // Admins: everyone's accounts.
+                                if SettingsData.acct-admin: VerticalLayout {
+                                    spacing: 10px;
+                                    Group { text: "Accounts"; }
+                                    if SettingsData.acct-made-up-pw != "": Box {
+                                        Row {
+                                            first: true;
+                                            label: "Password for " + SettingsData.acct-made-up-who;
+                                            help: "Give this to them. It isn't shown again; they can change it in Settings → Account.";
+                                            Field { width: 200px; read-only: true; value: SettingsData.acct-made-up-pw; }
+                                            Btn { height: 32px; label: "Done"; clicked => { SettingsData.acct-made-up-done(); } }
+                                        }
+                                    }
+                                    Box {
+                                        for u[i] in SettingsData.acct-users: Row {
+                                            first: i == 0;
+                                            label: u.name;
+                                            help: u.email + " · " + u.detail;
+                                            if u.admin: Pill { text: "ADMIN"; }
+                                            if u.disabled: Pill { text: "OFF"; }
+                                            if !u.me: Btn { height: 30px; ghost: true; label: "Reset Password"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-user(u.id, AcctUserAct.reset); } }
+                                            if !u.me: Btn { height: 30px; ghost: true; label: u.disabled ? "Turn On" : "Turn Off"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-user(u.id, u.disabled ? AcctUserAct.turn-on : AcctUserAct.turn-off); } }
+                                            if !u.me: Btn { height: 30px; ghost: true; label: u.admin ? "Remove Admin" : "Make Admin"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-user(u.id, u.admin ? AcctUserAct.remove-admin : AcctUserAct.make-admin); } }
+                                        }
+                                    }
+                                    Group { text: "Add an account"; }
+                                    Box {
+                                        Row { first: true; label: "Name"; Field { width: 240px; value: SettingsData.acct-new-name; done(t) => { SettingsData.acct-new-name = t; } } }
+                                        Row { label: "Email"; Field { width: 240px; value: SettingsData.acct-new-email; done(t) => { SettingsData.acct-new-email = t; } } }
+                                        Row { label: "Password"; help: "Leave empty and Church Show makes one up for you to pass on."; Field { width: 240px; secret: true; value: SettingsData.acct-new-pw; done(t) => { SettingsData.acct-new-pw = t; } } }
+                                        Row { label: "Admin"; help: "Admins can add accounts and reset passwords. Use the SuiteSpot Admin page to manage teams and publish updates."; Switch { on: SettingsData.acct-new-admin; toggled(v) => { SettingsData.acct-new-admin = v; } } }
+                                        Row { label: ""; Btn { height: 32px; primary: true; label: "Add Account"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-add(); } } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- About
+                        if SettingsData.section == 6: VerticalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Church Show"; font-size: 22px; font-weight: 700; color: Theme.text; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text { text: "Version " + SettingsData.version; color: Theme.dim; vertical-alignment: center; }
+                                    if SettingsData.stage != "": Pill { y: 1px; text: SettingsData.stage; }
+                                }
+                                Text { text: "Presentation software for churches and events. Free software under the GNU General Public License, version 3 or later, with no warranty.\nNoto Sans and League Spartan (SIL Open Font License). Material Icons by Google (Apache 2.0)."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    padding-top: 6px;
+                                    if SettingsData.updates-feature: Btn { height: 32px; label: "Check for Updates…"; clicked => { SettingsData.check-updates(); } }
+                                }
+                            }
+                            Group { text: "Changelog"; }
+                            Box {
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 6px;
+                                    // Each row is as tall as its words once wrapped: the text has a set width, so the box
+                                    // grows with long lines instead of the last release spilling out under it.
+                                    for c in SettingsData.changelog: Rectangle {
+                                        property <length> top: c.kind == 0 ? 6px : 0px;
+                                        property <length> lead: c.kind == 0 ? 26px : c.kind == 2 ? 18px : 0px;
+                                        property <length> date-width: c.kind == 0 ? 90px : 0px;
+                                        height: self.top + ct.preferred-height;
+                                        // A release: click to open or close it.
+                                        if c.kind == 0: Icon { x: 0; y: parent.top; name: c.open ? "expand_more" : "chevron_right"; font-size: 18px; color: Theme.faint; width: 18px; }
+                                        if c.kind == 2: Text { x: 0; y: 0; text: "•"; color: Theme.faint; width: 10px; }
+                                        ct := Text {
+                                            x: parent.lead;
+                                            y: parent.top;
+                                            width: parent.width - parent.lead - parent.date-width;
+                                            text: c.text;
+                                            wrap: word-wrap;
+                                            font-size: c.kind == 0 ? 14px : c.kind == 1 ? 11px : 12.5px;
+                                            font-weight: c.kind == 0 ? 700 : c.kind == 1 ? 800 : 400;
+                                            color: c.kind == 4 ? Theme.accent2 : c.kind == 1 ? Theme.faint : c.kind == 0 ? Theme.text : Theme.dim;
+                                        }
+                                        if c.kind == 0: Text { x: parent.width - parent.date-width; y: parent.top; width: parent.date-width; text: c.date; color: Theme.faint; font-size: 12px; horizontal-alignment: right; }
+                                        if c.kind == 0 || c.kind == 4: TouchArea { clicked => { SettingsData.cl-toggle(c.rel); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Close / Save, on every page: Save saves every change in Settings.
+                Rectangle {
+                    height: 63px;
+                    background: (Theme.brenton ? #050d182e : #0b0b0f2e);
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 8px;
+                        Text {
+                            text: SettingsData.note != "" ? SettingsData.note : SettingsData.dirty ? "You have changes that aren't saved." : SettingsData.just-saved ? "All changes saved." : "";
+                            color: SettingsData.note != "" ? #ff9b9b : Theme.dim;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Btn { height: 34px; label: "Close"; clicked => { SettingsData.cancel(); } }
+                        Btn { height: 34px; primary: true; enabled: SettingsData.dirty; label: "Save"; clicked => { SettingsData.save(); } }
+                    }
+                }
+            }
+        }
+    }
+    // Closing with unsaved changes.
+    if SettingsData.ask-close: Rectangle {
+        background: (Theme.brenton ? #050a12b3 : #09090db3);
+        TouchArea { }
+        Rectangle {
+            width: 420px;
+            height: askl.preferred-height;
+            background: Theme.dialog;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line2;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: #00000073;
+            askl := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Save your changes?"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                Text { text: "You changed settings that aren't saved yet. Don't Save leaves them as they were."; font-size: 12.5px; color: Theme.dim; wrap: word-wrap; }
+                HorizontalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Btn { height: 34px; label: "Keep Editing"; clicked => { SettingsData.ask-close = false; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { height: 34px; label: "Don't Save"; clicked => { SettingsData.discard(); } }
+                    Btn { height: 34px; primary: true; label: "Save"; clicked => { SettingsData.save-and-close(); } }
+                }
+            }
+        }
+    }
+    ColorPop {
+        open <=> SettingsData.color-open;
+        h <=> root.color-h;
+        s <=> root.color-s;
+        v <=> root.color-v;
+        px: root.color-x;
+        py: root.color-y;
+        done(h, s, v) => { SettingsData.custom-color(root.color-key, h, s, v); }
+    }
+}

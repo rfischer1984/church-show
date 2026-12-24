@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="@PRODUCT_CODE@" Name="Church Show alpha" Language="1033" Version="@VERSION@" Manufacturer="Raymond Fischer" UpgradeCode="@UPGRADE_CODE@">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Description="Church Show @VERSION@ alpha Setup" />
+    <Upgrade Id="@UPGRADE_CODE@">
+      <UpgradeVersion Maximum="@VERSION@" IncludeMaximum="no" MigrateFeatures="yes" Property="CHURCHSHOW_UPGRADE" />
+      <UpgradeVersion Minimum="@VERSION@" IncludeMinimum="no" OnlyDetect="yes" Property="CHURCHSHOW_NEWER" />
+    </Upgrade>
+    <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /></InstallExecuteSequence>
+    <Condition Message="A newer Church Show version is already installed.">NOT CHURCHSHOW_NEWER</Condition>
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPPRODUCTICON" Value="ChurchShowIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="LIMITUI" Value="1" />
+    <Icon Id="ChurchShowIcon" SourceFile="@PAYLOAD@/Church Show.ico" />
+    <Property Id="WEBVIEW2_USER">
+      <RegistrySearch Id="WebView2UserSearch" Root="HKCU" Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="WEBVIEW2_MACHINE">
+      <RegistrySearch Id="WebView2MachineSearch" Root="HKLM" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Win64="no" />
+    </Property>
+    <Condition Message="Church Show requires 64-bit Windows 10 or later.">Installed OR (VersionNT64 AND VersionNT &gt;= 603)</Condition>
+    <Condition Message="Microsoft Edge WebView2 Runtime is required. Run Church Show Setup.exe to install it automatically, or get it from https://developer.microsoft.com/microsoft-edge/webview2/ .">Installed OR ((WEBVIEW2_USER AND WEBVIEW2_USER &lt;&gt; "0.0.0.0") OR (WEBVIEW2_MACHINE AND WEBVIEW2_MACHINE &lt;&gt; "0.0.0.0"))</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="Church Show">
+@FILE_COMPONENTS@
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <!-- One shortcut straight in the Start menu (no folder); uninstalling is in Settings > Apps. -->
+        <Component Id="StartMenuShortcuts" Guid="@START_GUID@" Win64="yes">
+          <Shortcut Id="StartMenuShortcut" Name="Church Show" Target="[INSTALLDIR]Church Show.exe" WorkingDirectory="INSTALLDIR" Icon="ChurchShowIcon" />
+          <RegistryValue Root="HKCU" Key="Software\Church Show\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="@DESKTOP_GUID@" Win64="yes">
+          <Shortcut Id="DesktopAppShortcut" Name="Church Show" Target="[INSTALLDIR]Church Show.exe" WorkingDirectory="INSTALLDIR" Icon="ChurchShowIcon" />
+          <RegistryValue Root="HKCU" Key="Software\Church Show\Installer" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="FileAssociations" Guid="@ASSOCIATIONS_GUID@" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Project" Type="string" Value="Church Show project" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Project\DefaultIcon" Type="string" Value="[INSTALLDIR]Church Show.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Project\shell\open\command" Type="string" Value="&quot;[INSTALLDIR]Church Show.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.finn\OpenWithProgids" Name="ChurchShow.Project" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Presentation" Type="string" Value="Church Show presentation" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Presentation\DefaultIcon" Type="string" Value="[INSTALLDIR]Church Show.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\ChurchShow.Presentation\shell\open\command" Type="string" Value="&quot;[INSTALLDIR]Church Show.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.bcog\OpenWithProgids" Name="ChurchShow.Presentation" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Church Show\Installer" Name="Associations" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+    <Feature Id="Complete" Title="Church Show" Level="1">
+@COMPONENT_REFS@
+      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="FileAssociations" />
+    </Feature>
+  </Product>
+</Wix>

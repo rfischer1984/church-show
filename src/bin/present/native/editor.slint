@@ -1,0 +1,775 @@
+// The native editor, laid out like the regular workspace's Edit mode: the slides
+// (by group) and the slide's objects on the left, the slide in the middle with
+// an Add bar above and the box's place below, and Text / Box / Slide on the right.
+// Click a box to select it, drag to move, drag a handle to resize, double-click
+// to type its words.
+
+import { ScrollView, ListView, ComboBox, CheckBox, TextEdit, LineEdit } from "std-widgets.slint";
+import { Theme, Icon, Pane, Btn, Heading, Splitter, ColorPop, DragState, DragArea } from "theme.slint";
+
+export struct EditSlide {
+    cue: string,
+    label: string,
+    thumb: image,
+    // The first slide of a group shows the group's name and color.
+    group-start: bool,
+    group: string,
+    group-color: color,
+    // The group has its own color (a bar on the card).
+    has-bar: bool,
+    // Picked with ⌘ or Shift (to duplicate or delete several).
+    picked: bool,
+}
+
+// A box on the slide, in slide points.
+export struct EditBox {
+    element: int,
+    name: string,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    picture: bool,
+    // Its words' first line (up to 18 letters), for the Objects list.
+    first-line: string,
+}
+
+// A small field (number or text) that reports when it's done.
+component SmallField inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback done(string);
+    height: 32px;
+    border-radius: 8px;
+    opacity: root.enabled ? 1 : 0.42;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.value;
+        enabled: root.enabled;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.done(self.text); }
+        changed has-focus => { if (!self.has-focus && self.text != root.value) { root.done(self.text); } }
+    }
+}
+
+// A row of choices, one picked ("Left | Center | Right").
+component Seg inherits Rectangle {
+    in property <[string]> labels;
+    in property <[string]> values;
+    in property <string> current;
+    callback picked(string);
+    height: 32px;
+    border-radius: self.height / 2;
+    background: (Theme.brenton ? #050c1761 : #0a0a0e61);
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for l[i] in root.labels: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: self.height / 2;
+            background: root.values[i] == root.current ? Theme.accent-fill : st.has-hover ? Theme.raised : transparent;
+            Text { text: l; font-size: 12.5px; font-weight: root.values[i] == root.current ? 700 : 500; color: root.values[i] == root.current ? Theme.accent-ink : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+            st := TouchArea { clicked => { root.picked(root.values[i]); } }
+        }
+    }
+}
+
+// A color: its swatch and hex code (type a new code to change it).
+component ColorField inherits HorizontalLayout {
+    in property <string> value;
+    in property <color> swatch;
+    callback done(string);
+    // The swatch was clicked (window position for the picker).
+    callback pick(length, length);
+    spacing: 6px;
+    Rectangle {
+        width: 30px; height: 26px; y: 3px; border-radius: 6px; border-width: 1px; border-color: Theme.line2; background: root.swatch;
+        TouchArea { clicked => { root.pick(self.absolute-position.x, self.absolute-position.y + self.height + 6px); } }
+    }
+    SmallField { horizontal-stretch: 1; value: root.value; done(t) => { root.done(t); } }
+}
+
+// "Fill" for a text box: on/off, and its color.
+component FillRow inherits HorizontalLayout {
+    in property <bool> on;
+    in property <color> swatch;
+    callback toggled(bool);
+    callback pick(length, length);
+    height: 32px;
+    spacing: 12px;
+    CheckBox { text: "Fill"; property <bool> want: root.on; checked: root.on; changed want => { self.checked = self.want; } toggled => { root.toggled(self.checked); } }
+    Rectangle { horizontal-stretch: 1; }
+    Rectangle {
+        width: 44px; height: 26px; y: 3px; border-radius: 6px; border-width: 1px; border-color: Theme.line2; background: root.swatch;
+        TouchArea { clicked => { root.pick(self.absolute-position.x, self.absolute-position.y + self.height + 6px); } }
+    }
+}
+
+// Apply to all slides (with how many other slides there are).
+component ApplyAll inherits VerticalLayout {
+    in property <int> others;
+    callback clicked();
+    spacing: 6px;
+    Btn { primary: true; icon: "content_copy"; label: "Apply to all slides"; enabled: root.others > 0; clicked => { root.clicked(); } }
+    Text { text: "Copies this slide's look — background, text box position and size, font, size, color and alignment — to the other " + root.others + " slide" + (root.others == 1 ? "" : "s") + ". Each slide keeps its own words and pictures."; color: Theme.faint; font-size: 11.5px; wrap: word-wrap; }
+}
+
+// One of a box's eight handles (nw, n, ne, e, se, s, sw, w).
+component Handle inherits Rectangle {
+    in property <string> kind;
+    callback press(string, length, length);
+    callback drag(length, length);
+    callback release();
+    width: 10px;
+    height: 10px;
+    background: #ffffff;
+    border-width: 1.5px;
+    border-color: Theme.accent;
+    border-radius: 2px;
+    TouchArea {
+        mouse-cursor: root.kind == "nw" || root.kind == "se" ? MouseCursor.nwse-resize : root.kind == "ne" || root.kind == "sw" ? MouseCursor.nesw-resize : root.kind == "n" || root.kind == "s" ? MouseCursor.ns-resize : MouseCursor.ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.press(root.kind, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            if (e.kind == PointerEventKind.up) { root.release(); }
+        }
+        moved => { if (self.pressed) { root.drag(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+    }
+}
+
+component Label inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    color: Theme.faint;
+}
+
+export component Editor inherits Rectangle {
+    // Editing a template (from Settings → Templates): its name and Save sit in the Add bar.
+    in property <bool> template-mode;
+    in-out property <string> template-name;
+    callback template-save();
+    in property <[EditSlide]> slides;
+    in property <string> cue;
+    in property <image> picture;
+    // How wide the slide is shown (logical px). Its picture is made at that width times the
+    // display scale; `canvas-resized` fires when it changes (the code waits for it to settle).
+    out property <length> canvas-w: canvas.width;
+    callback canvas-resized();
+    in property <float> slide-w: 1920;
+    in property <float> slide-h: 1080;
+    in property <[EditBox]> boxes;
+    in-out property <int> selected: -1;
+    in property <string> box-text;
+    in property <bool> box-is-picture;
+    in property <[string]> fonts;
+    in property <string> font;
+    in property <float> font-size: 60;
+    in property <string> text-color: "#ffffff";
+    in property <color> swatch: #ffffff;
+    in property <bool> bold;
+    in property <bool> italic;
+    in property <string> align: "center";
+    in property <string> valign: "middle";
+    in property <bool> autosize;
+    in property <string> box-fill;
+    in property <color> fill-swatch: transparent;
+    in property <string> role;
+    in property <string> slide-fill;
+    in property <color> background-swatch: #000000;
+    in property <string> notes;
+    in property <string> doc-name;
+    in property <bool> dirty;
+    in-out property <int> itab: 0;
+    // A picture box: its file's name and how it's scaled.
+    in property <string> pic-name;
+    in property <string> pic-scale: "fit";
+    // The color a box's Fill starts with (the last one used for it, else the workspace's).
+    in property <color> fill-default: (Theme.brenton ? #202c3c : #2a2a2e);
+    // The color picker: what it's for ("color", "fill", "background"), where, and the color (hue, saturation, value).
+    in-out property <bool> picker-open;
+    in-out property <string> picker-target;
+    in-out property <length> picker-x;
+    in-out property <length> picker-y;
+    in-out property <float> picker-h;
+    in-out property <float> picker-s;
+    in-out property <float> picker-v;
+    callback picked-color(string, float, float, float);
+    function open-picker(target: string, c: color, x: length, y: length) {
+        root.picker-target = target;
+        root.picker-h = c.to-hsv().hue;
+        root.picker-s = c.to-hsv().saturation;
+        root.picker-v = c.to-hsv().value;
+        root.picker-x = x - self.absolute-position.x;
+        root.picker-y = y - self.absolute-position.y;
+        root.picker-open = true;
+    }
+    // Speaker notes typed (sent after a short pause).
+    callback notes-edited(string);
+
+    callback pick-slide(string);
+    // ⌘ / Shift on a slide: picks several. Right-click: its menu (cue, x, y).
+    callback pick-slides(string, bool, bool);
+    callback slide-menu(string, length, length);
+    // Dragging a slide to a new place: starts (its cue) and lets go.
+    callback slide-drag(string);
+    callback slide-drop();
+    // Right-click on the slide: a box's menu (element, or -1 for the empty slide).
+    callback box-menu(int, length, length);
+    callback select-box(int);
+    // A box's new place and size (slide points).
+    callback box-frame(int, float, float, float, float);
+    callback text-edited(string);
+    callback set-size(float);
+    callback set-color(string);
+    callback toggle-bold();
+    callback toggle-italic();
+    callback set-align(string);
+    // Other look changes: (what, value) — "font", "valign", "autosize".
+    callback set-look(string, string);
+    // Everything else: (what, value) — fill, role, order, place, x, y, w, h,
+    // apply_all, background, notes, move, rename, addpicture.
+    callback action(string, string);
+    callback add-text();
+    callback remove-box();
+    callback new-slide();
+    callback duplicate-slide();
+    callback delete-slide();
+    callback save();
+    callback done();
+
+    // Which box is being typed into on the slide (-1: none).
+    in-out property <int> typing: -1;
+    callback typing-changed(int);
+    changed typing => { root.typing-changed(self.typing); }
+    // The selected box's margins (slide points: left, top, right, bottom) and its frame.
+    in property <float> m-left;
+    in property <float> m-top;
+    in property <float> m-right;
+    in property <float> m-bottom;
+    in property <float> sel-x: -1;
+    in property <float> sel-y: -1;
+    in property <float> sel-w: -1;
+    in property <float> sel-h: -1;
+    // Moving or resizing a box: its frame so far (slide points), for the box and the readout.
+    property <int> lf-el: -1;
+    property <float> lf-x;
+    property <float> lf-y;
+    property <float> lf-w;
+    property <float> lf-h;
+    property <string> d-kind;
+    property <length> d-x0;
+    property <length> d-y0;
+    property <bool> d-moved;
+    // Points → pixels on the canvas.
+    property <float> k: 1;
+    function drag-begin(el: int, kind: string, ax: length, ay: length) {
+        root.d-kind = kind;
+        root.d-x0 = ax;
+        root.d-y0 = ay;
+        root.d-moved = false;
+        root.lf-el = el;
+        root.lf-x = root.sel-x;
+        root.lf-y = root.sel-y;
+        root.lf-w = root.sel-w;
+        root.lf-h = root.sel-h;
+    }
+    // Like the regular workspace: at least 20 points; moving snaps to the slide's center and its top/left edges.
+    function drag-to(ax: length, ay: length) {
+        if (root.lf-el < 0) { return; }
+        root.d-moved = root.d-moved || (abs((ax - root.d-x0) / 1px) + abs((ay - root.d-y0) / 1px)) / root.k > 1;
+        root.lf-x = root.sel-x;
+        root.lf-y = root.sel-y;
+        root.lf-w = root.sel-w;
+        root.lf-h = root.sel-h;
+        if (root.d-kind == "") {
+            root.lf-x = root.sel-x + (ax - root.d-x0) / 1px / root.k;
+            root.lf-y = root.sel-y + (ay - root.d-y0) / 1px / root.k;
+            if (abs(root.lf-x + root.lf-w / 2 - root.slide-w / 2) < 8 / root.k) { root.lf-x = root.slide-w / 2 - root.lf-w / 2; }
+            if (abs(root.lf-y + root.lf-h / 2 - root.slide-h / 2) < 8 / root.k) { root.lf-y = root.slide-h / 2 - root.lf-h / 2; }
+            if (abs(root.lf-x) < 8 / root.k) { root.lf-x = 0; }
+            if (abs(root.lf-y) < 8 / root.k) { root.lf-y = 0; }
+        }
+        if (root.d-kind == "nw" || root.d-kind == "w" || root.d-kind == "sw") {
+            root.lf-x = root.sel-x + min((ax - root.d-x0) / 1px / root.k, root.sel-w - 20);
+            root.lf-w = root.sel-w - min((ax - root.d-x0) / 1px / root.k, root.sel-w - 20);
+        }
+        if (root.d-kind == "ne" || root.d-kind == "e" || root.d-kind == "se") {
+            root.lf-w = max(20, root.sel-w + (ax - root.d-x0) / 1px / root.k);
+        }
+        if (root.d-kind == "nw" || root.d-kind == "n" || root.d-kind == "ne") {
+            root.lf-y = root.sel-y + min((ay - root.d-y0) / 1px / root.k, root.sel-h - 20);
+            root.lf-h = root.sel-h - min((ay - root.d-y0) / 1px / root.k, root.sel-h - 20);
+        }
+        if (root.d-kind == "sw" || root.d-kind == "s" || root.d-kind == "se") {
+            root.lf-h = max(20, root.sel-h + (ay - root.d-y0) / 1px / root.k);
+        }
+    }
+    function drag-end() {
+        if (root.lf-el >= 0 && root.d-moved) {
+            root.box-frame(root.lf-el, round(root.lf-x), round(root.lf-y), max(1, round(root.lf-w)), max(1, round(root.lf-h)));
+        }
+        root.lf-el = -1;
+    }
+
+    // Panel sizes (like the workspace's dividers); negative = the default for this window size.
+    in-out property <length> layout-left: -1px;
+    in-out property <length> layout-right: -1px;
+    // The window's width (set by the workspace).
+    in property <length> full: 1360px;
+    property <bool> compact: root.full <= 1180px;
+    property <length> want-l: max(160px, root.layout-left < 0 ? (root.compact ? 190px : 230px) : root.layout-left);
+    property <length> want-r: max(250px, root.layout-right < 0 ? (root.compact ? 280px : 320px) : root.layout-right);
+    property <length> room: max(410px, root.full - 36px - 300px);
+    out property <length> eff-l: root.want-l + root.want-r <= root.room ? root.want-l : 160px + (root.want-l - 160px) * (max(0px, root.room - 410px) / max(1px, root.want-l + root.want-r - 410px));
+    out property <length> eff-r: root.want-l + root.want-r <= root.room ? root.want-r : 250px + (root.want-r - 250px) * (max(0px, root.room - 410px) / max(1px, root.want-l + root.want-r - 410px));
+    callback panels-changed();
+    // The sizes when a divider drag began; a drag sets them from there, so they follow the mouse.
+    property <length> start-l;
+    property <length> start-r;
+    function panels-drag-start() {
+        root.start-l = root.eff-l;
+        root.start-r = root.eff-r;
+        root.layout-left = root.eff-l;
+        root.layout-right = root.eff-r;
+    }
+    function drag-left(d: length) {
+        root.layout-left = clamp(root.start-l + d, 160px, max(160px, root.full - 36px - 300px - root.eff-r));
+    }
+    function drag-right(d: length) {
+        root.layout-right = clamp(root.start-r - d, 250px, max(250px, root.full - 36px - 300px - root.eff-l));
+    }
+    public function reset-panels() {
+        root.layout-left = -1px;
+        root.layout-right = -1px;
+        root.panels-changed();
+    }
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Slides and objects
+        VerticalLayout {
+            width: root.eff-l;
+            spacing: 8px;
+            Pane {
+                side: true;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    Text { text: root.doc-name == "" ? "Slides" : root.doc-name; color: Theme.text; font-weight: 700; overflow: elide; }
+                    edl := ListView {
+                        vertical-stretch: 1;
+                        for s[i] in root.slides: sl := VerticalLayout {
+                            spacing: 4px;
+                            padding-bottom: 8px;
+                            if s.group-start: HorizontalLayout {
+                                height: 22px;
+                                spacing: 6px;
+                                Rectangle { y: 6px; width: 10px; height: 10px; border-radius: 3px; background: s.group-color; }
+                                Heading { text: s.group == "" ? "SLIDES" : s.group; }
+                            }
+                            edcard := Rectangle {
+                                height: self.width * 9 / 16 + 24px;
+                                // Picked up: it stays behind faded (all the picked ones, when several are in hand).
+                                opacity: DragState.active && DragState.from == "edit" && (i == DragState.from-index || (s.picked && DragState.count > 1)) ? 0.3 : 1;
+                                // A slide in hand is over this one (or the gap above it): before it, or after it in the lower half.
+                                property <bool> over: DragState.active && DragState.from == "edit" && DragState.ptr-x >= sl.absolute-position.x && DragState.ptr-x < sl.absolute-position.x + sl.width && DragState.ptr-y >= sl.absolute-position.y && DragState.ptr-y < sl.absolute-position.y + sl.height;
+                                property <bool> after: DragState.ptr-y >= self.absolute-position.y + self.height / 2;
+                                changed over => {
+                                    if (self.over) { DragState.drop-src = "edcard:" + s.cue; DragState.drop-after = self.after; DragState.drop-name = (self.after ? "after slide " : "before slide ") + (i + 1); }
+                                    else if (DragState.drop-src == "edcard:" + s.cue) { DragState.drop-src = ""; }
+                                }
+                                changed after => { if (self.over) { DragState.drop-after = self.after; DragState.drop-name = (self.after ? "after slide " : "before slide ") + (i + 1); } }
+                                Rectangle {
+                                    y: 0;
+                                    height: parent.height;
+                                    border-radius: 11px;
+                                    clip: true;
+                                    background: #000000;
+                                    Image { y: 0; width: parent.width; height: parent.width * 9 / 16; source: s.thumb; image-fit: cover; }
+                                    if s.has-bar: Rectangle { x: 0; y: 0; width: 4px; height: parent.width * 9 / 16; background: s.group-color; }
+                                    Rectangle {
+                                        y: parent.width * 9 / 16;
+                                        height: 24px;
+                                        background: (Theme.brenton ? #162131e6 : #1f1f23e6);
+                                        HorizontalLayout {
+                                            padding-left: 7px;
+                                            padding-right: 7px;
+                                            spacing: 6px;
+                                            Text { text: i + 1; color: Theme.faint; font-size: 11.5px; vertical-alignment: center; }
+                                            Text { text: s.label; color: #ffffffd9; font-size: 11.5px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                                // Picked or shown: an accent ring; else a faint edge.
+                                Rectangle {
+                                    property <length> ring: s.cue == root.cue || s.picked ? 3px : 1px;
+                                    x: -self.ring;
+                                    y: -self.ring;
+                                    width: parent.width + 2 * self.ring;
+                                    height: parent.height + 2 * self.ring;
+                                    border-radius: 11px + self.ring;
+                                    border-width: self.ring;
+                                    border-color: s.cue == root.cue || s.picked ? Theme.accent : sa.has-hover ? Theme.line2 : Theme.line;
+                                }
+                                sa := DragArea {
+                                    property <bool> picking: false;
+                                    threshold: 12px;
+                                    down(e) => {
+                                        if (e.button == PointerEventButton.left) {
+                                            self.picking = e.modifiers.control || e.modifiers.meta || e.modifiers.shift;
+                                            if (self.picking) { root.pick-slides(s.cue, e.modifiers.control || e.modifiers.meta, e.modifiers.shift); }
+                                        }
+                                        if (e.button == PointerEventButton.right) { root.slide-menu(s.cue, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                    }
+                                    clicked => { if (self.picking) { self.picking = false; } else if (!self.just-dragged) { root.typing = -1; root.pick-slide(s.cue); } }
+                                    started => { root.slide-drag(s.cue); }
+                                    drag-moved(x, y) => { DragState.ptr-x = x; DragState.ptr-y = y; }
+                                    dropped => { root.slide-drop(); }
+                                }
+                                // Where a slide in hand would land: a line before or after this one.
+                                if edcard.over: Rectangle {
+                                    x: 0;
+                                    y: edcard.after ? parent.height + 4.5px : -7.5px;
+                                    width: parent.width;
+                                    height: 3px;
+                                    border-radius: 2px;
+                                    background: Theme.accent;
+                                    drop-shadow-blur: 6px;
+                                    drop-shadow-color: Theme.focus-shadow;
+                                }
+                            }
+                        }
+                    }
+                    // Dragging a slide near the top or bottom edge scrolls the list.
+                    Timer {
+                        interval: 16ms;
+                        running: DragState.active && DragState.from == "edit";
+                        triggered => {
+                            edl.content-y = min(0px, max(edl.visible-height - edl.content-height, edl.content-y - DragState.edge(edl.absolute-position.y, edl.visible-height, DragState.ptr-y, false)));
+                        }
+                    }
+                }
+            }
+            Pane {
+                side: true;
+                height: 140px;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+                    Text { text: "Objects"; color: Theme.text; font-weight: 700; }
+                    if root.boxes.length == 0: Text { text: "Nothing on this slide yet"; color: Theme.faint; font-size: 12.5px; horizontal-alignment: center; }
+                    ListView {
+                        vertical-stretch: 1;
+                        for b in root.boxes: Rectangle {
+                            height: 30px;
+                            border-radius: 8px;
+                            background: b.element == root.selected ? Theme.selected : ob.has-hover ? Theme.raised : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                Icon { name: b.picture ? "image" : "title"; font-size: 16px; width: 18px; }
+                                Text { text: b.name != "" ? b.name : b.picture ? "Picture" : "Text"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                Text { text: b.picture ? "" : b.first-line; color: Theme.faint; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 120px; }
+                            }
+                            ob := TouchArea { clicked => { root.select-box(b.element); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        Splitter { width: 8px; started => { root.panels-drag-start(); } dragged(d) => { root.drag-left(d); } done => { root.panels-changed(); } reset => { root.reset-panels(); } }
+
+        // The slide
+        Pane {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                // Add bar
+                HorizontalLayout {
+                    height: 42px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    Text { text: "Add"; color: Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                    Btn { ghost: true; icon: "title"; label: "Text box"; clicked => { root.add-text(); } }
+                    Btn { ghost: true; icon: "image"; label: "Picture"; clicked => { root.action("addpicture", ""); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.template-mode: Text { text: "Name"; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+                    if root.template-mode: LineEdit { width: 150px; text <=> root.template-name; placeholder-text: "Name"; accepted => { root.template-save(); } }
+                    if root.template-mode: Btn { primary: true; icon: "check"; label: "Save"; clicked => { root.template-save(); } }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: (Theme.brenton ? #03091185 : #07070b85);
+                    canvas := Rectangle {
+                        property <length> room-w: parent.width - 44px;
+                        property <length> room-h: parent.height - 44px;
+                        property <float> kk: min(self.room-w / 1px / root.slide-w, self.room-h / 1px / root.slide-h);
+                        init => { root.k = self.kk; }
+                        changed kk => { root.k = self.kk; root.canvas-resized(); }
+                        width: root.slide-w * self.kk * 1px;
+                        height: root.slide-h * self.kk * 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #000000;
+                        drop-shadow-blur: 38px;
+                        drop-shadow-color: #00000066;
+                        border-width: 1px;
+                        border-color: Theme.line2;
+                        Image { width: parent.width; height: parent.height; source: root.picture; image-fit: fill; }
+                        // The empty slide: nothing selected (right-click: Paste / Add).
+                        TouchArea {
+                            clicked => { root.typing = -1; root.select-box(-1); }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { root.typing = -1; root.select-box(-1); root.box-menu(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                            }
+                        }
+                        for b in root.boxes: Rectangle {
+                            property <bool> sel: b.element == root.selected;
+                            property <bool> live: b.element == root.lf-el;
+                            property <bool> typing-here: root.typing == b.element;
+                            x: (self.live ? root.lf-x : b.x) * canvas.kk * 1px;
+                            y: (self.live ? root.lf-y : b.y) * canvas.kk * 1px;
+                            width: max(4px, (self.live ? root.lf-w : b.w) * canvas.kk * 1px);
+                            height: max(4px, (self.live ? root.lf-h : b.h) * canvas.kk * 1px);
+                            border-width: self.sel ? 1.5px : 1px;
+                            border-color: self.sel ? Theme.accent : body.has-hover ? (Theme.brenton ? #3bbbe8cc : #3b6fe8cc) : #ffffff59;
+                            background: self.sel && !self.typing-here ? (Theme.brenton ? #00a4dc0d : #0042dc0d) : transparent;
+                            if self.sel: Rectangle {
+                                x: -1px; y: -20px; width: tag.preferred-width + 12px; height: 19px; border-top-left-radius: 4px; border-top-right-radius: 4px; background: Theme.accent;
+                                tag := Text { text: b.name != "" ? b.name : b.picture ? "Picture" : "Text"; font-size: 10.5px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; horizontal-alignment: center; }
+                            }
+                            body := TouchArea {
+                                mouse-cursor: parent.typing-here ? MouseCursor.text : MouseCursor.move;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && !parent.typing-here) {
+                                        root.typing = -1;
+                                        root.select-box(b.element);
+                                        root.drag-begin(b.element, "", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                        if (!parent.sel) { root.typing = -1; root.select-box(b.element); }
+                                        root.box-menu(b.element, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { root.drag-end(); }
+                                }
+                                moved => { if (self.pressed && !parent.typing-here) { root.drag-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                                double-clicked => { if (!b.picture) { root.lf-el = -1; root.typing = b.element; words.text = root.box-text; words.focus(); } }
+                            }
+                            // Typing on the slide, in the box's own look (the slide hides its words meanwhile).
+                            words := TextInput {
+                                visible: parent.typing-here;
+                                enabled: parent.typing-here;
+                                x: root.m-left * canvas.kk * 1px;
+                                y: root.m-top * canvas.kk * 1px;
+                                width: max(1px, parent.width - (root.m-left + root.m-right) * canvas.kk * 1px);
+                                height: max(1px, parent.height - (root.m-top + root.m-bottom) * canvas.kk * 1px);
+                                color: root.swatch;
+                                font-family: root.font;
+                                // Auto-size: the size that about fills the box (text height grows with the square of its size).
+                                font-size: root.autosize ? clamp(root.font-size * canvas.kk * 1px * sqrt(max(0.0001, self.height / max(1px, fit.preferred-height))), 4px * canvas.kk, max(4px * canvas.kk, self.height)) : max(4px, root.font-size * canvas.kk * 1px);
+                                font-weight: root.bold ? 700 : 400;
+                                font-italic: root.italic;
+                                wrap: word-wrap;
+                                single-line: false;
+                                horizontal-alignment: root.align == "right" ? right : root.align == "center" ? center : left;
+                                vertical-alignment: root.valign == "top" ? top : root.valign == "bottom" ? bottom : center;
+                                edited => { root.text-edited(self.text); }
+                                key-pressed(e) => { if (e.text == Key.Escape) { root.typing = -1; return accept; } reject }
+                                changed has-focus => { if (!self.has-focus && parent.typing-here) { root.typing = -1; } }
+                            }
+                            // Measures the words at the box's own size (for Auto-size above).
+                            fit := Text {
+                                visible: false;
+                                width: words.width;
+                                text: words.text == "" ? " " : words.text;
+                                font-family: root.font;
+                                font-size: max(4px, root.font-size * canvas.kk * 1px);
+                                font-weight: root.bold ? 700 : 400;
+                                font-italic: root.italic;
+                                wrap: word-wrap;
+                            }
+                            for h in [{k: "nw", x: 0, y: 0}, {k: "n", x: 0.5, y: 0}, {k: "ne", x: 1, y: 0}, {k: "e", x: 1, y: 0.5}, {k: "se", x: 1, y: 1}, {k: "s", x: 0.5, y: 1}, {k: "sw", x: 0, y: 1}, {k: "w", x: 0, y: 0.5}]: Handle {
+                                visible: parent.sel && !parent.typing-here;
+                                kind: h.k;
+                                x: parent.width * h.x - 6px + (h.x == 0.5 ? 1px : 0px);
+                                y: parent.height * h.y - 6px + (h.y == 0.5 ? 1px : 0px);
+                                press(kind, ax, ay) => { root.drag-begin(b.element, kind, ax, ay); }
+                                drag(ax, ay) => { root.drag-to(ax, ay); }
+                                release => { root.drag-end(); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                // The box's place (following a drag), and the slide's size and zoom.
+                cbar := HorizontalLayout {
+                    height: 38px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 14px;
+                    property <bool> has: root.selected >= 0 && root.sel-w >= 0;
+                    property <bool> live: root.lf-el >= 0;
+                    for f[i] in ["X", "Y", "W", "H"]: HorizontalLayout {
+                        spacing: 3px;
+                        property <float> v: i == 0 ? (cbar.live ? root.lf-x : root.sel-x) : i == 1 ? (cbar.live ? root.lf-y : root.sel-y) : i == 2 ? (cbar.live ? root.lf-w : root.sel-w) : (cbar.live ? root.lf-h : root.sel-h);
+                        Text { text: f; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: cbar.has ? round(parent.v) : "–"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: round(root.slide-w) + " × " + round(root.slide-h) + " · " + round(root.k * 100) + "%"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                }
+            }
+        }
+
+        Splitter { width: 8px; started => { root.panels-drag-start(); } dragged(d) => { root.drag-right(d); } done => { root.panels-changed(); } reset => { root.reset-panels(); } }
+
+        // Inspector: Text (or Picture) / Box / Slide
+        Pane {
+            width: root.eff-r;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Seg { height: 36px; labels: [root.selected >= 0 && root.box-is-picture ? "Picture" : "Text", "Box", "Slide"]; values: ["0", "1", "2"]; current: root.itab; picked(v) => { root.itab = v.to-float(); } }
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        padding-right: 6px;
+                        alignment: start;
+
+                        // Text (nothing selected)
+                        if root.itab == 0 && root.selected < 0: VerticalLayout {
+                            padding-top: 40px;
+                            spacing: 6px;
+                            Text { text: "No text box selected"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "Click a box on the slide, or pick one under Objects."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                        }
+                        // Picture
+                        if root.itab == 0 && root.selected >= 0 && root.box-is-picture: VerticalLayout {
+                            spacing: 8px;
+                            Label { text: "Picture"; }
+                            Text { text: root.pic-name; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                            Label { text: "Scale"; }
+                            Seg { labels: ["Fit", "Fill", "Stretch"]; values: ["fit", "fill", "stretch"]; current: root.pic-scale; picked(v) => { root.action("picscale", v); } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "image"; label: "Replace…"; clicked => { root.action("replacepicture", ""); } } Btn { horizontal-stretch: 1; icon: "delete"; label: "Remove"; danger: true; clicked => { root.action("removebox", ""); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "fullscreen"; label: "Fill screen"; clicked => { root.action("place", "full"); } } Btn { horizontal-stretch: 1; label: "Center"; clicked => { root.action("place", "center"); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; label: "Bring to front"; clicked => { root.action("order", "front"); } } Btn { horizontal-stretch: 1; label: "Send to back"; clicked => { root.action("order", "back"); } } }
+                        }
+                        // Text
+                        if root.itab == 0 && root.selected >= 0 && !root.box-is-picture: VerticalLayout {
+                            spacing: 8px;
+                            Label { text: "Font"; }
+                            ComboBox { model: root.fonts; current-value: root.font; selected(v) => { root.set-look("font", v); } }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { spacing: 4px; width: 90px; Label { text: "Size"; } SmallField { enabled: !root.autosize; value: round(root.font-size); done(t) => { root.set-size(t.to-float()); } } }
+                                VerticalLayout { spacing: 4px; Label { text: "Color"; } ColorField { value: root.text-color; swatch: root.swatch; done(t) => { root.set-color(t); } pick(x, y) => { root.open-picker("color", root.swatch, x, y); } } }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Btn { horizontal-stretch: 1; label: "B"; on: root.bold; clicked => { root.toggle-bold(); } }
+                                Btn { horizontal-stretch: 1; label: "I"; on: root.italic; clicked => { root.toggle-italic(); } }
+                            }
+                            Label { text: "Align"; }
+                            Seg { labels: ["Left", "Center", "Right", "Justify"]; values: ["left", "center", "right", "justify"]; current: root.align; picked(v) => { root.set-align(v); } }
+                            Label { text: "Vertical"; }
+                            Seg { labels: ["Top", "Middle", "Bottom"]; values: ["top", "middle", "bottom"]; current: root.valign; picked(v) => { root.set-look("valign", v); } }
+                            FillRow { on: root.box-fill != ""; swatch: root.box-fill != "" ? root.fill-swatch : root.fill-default; toggled(on) => { root.action("fill", on ? "on" : ""); } pick(x, y) => { root.open-picker("fill", root.box-fill != "" ? root.fill-swatch : root.fill-default, x, y); } }
+                            Label { text: "As a template"; }
+                            Seg { labels: ["Auto", "Words", "Reference"]; values: ["", "body", "reference"]; current: root.role; picked(v) => { root.action("role", v); } }
+                            // Follows the box picked (a click would otherwise leave it on its own value).
+                            CheckBox { text: "Auto-size text"; property <bool> want: root.autosize; checked: root.autosize; changed want => { self.checked = self.want; } toggled => { root.set-look("autosize", self.checked ? "1" : "0"); } }
+                            Text { text: "Grows or shrinks the text to fill its box — pair with Fill screen for the biggest text."; color: Theme.faint; font-size: 11.5px; wrap: word-wrap; }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "fullscreen"; label: "Fill screen"; clicked => { root.action("fillscreen", ""); } } Btn { horizontal-stretch: 1; icon: "delete"; label: "Remove box"; danger: true; clicked => { root.action("removebox", ""); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; label: "Bring to front"; clicked => { root.action("order", "front"); } } Btn { horizontal-stretch: 1; label: "Send to back"; clicked => { root.action("order", "back"); } } }
+                            Rectangle { height: 1px; background: Theme.line; }
+                            ApplyAll { others: root.slides.length - 1; clicked => { root.action("apply_all", ""); } }
+                        }
+
+                        // Box
+                        if root.itab == 1 && root.selected < 0: VerticalLayout {
+                            padding-top: 40px;
+                            spacing: 6px;
+                            Text { text: "No text box selected"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "Click a box on the slide to move or resize it."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                        }
+                        if root.itab == 1 && root.selected >= 0: VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { spacing: 4px; Label { text: "X"; } SmallField { value: round(root.sel-x); done(t) => { root.action("x", t); } } }
+                                VerticalLayout { spacing: 4px; Label { text: "Y"; } SmallField { value: round(root.sel-y); done(t) => { root.action("y", t); } } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout { spacing: 4px; Label { text: "Width"; } SmallField { value: round(root.sel-w); done(t) => { root.action("w", t); } } }
+                                VerticalLayout { spacing: 4px; Label { text: "Height"; } SmallField { value: round(root.sel-h); done(t) => { root.action("h", t); } } }
+                            }
+                            if !root.box-is-picture: FillRow { on: root.box-fill != ""; swatch: root.box-fill != "" ? root.fill-swatch : root.fill-default; toggled(on) => { root.action("fill", on ? "on" : ""); } pick(x, y) => { root.open-picker("fill", root.box-fill != "" ? root.fill-swatch : root.fill-default, x, y); } }
+                            Label { text: "Quick placement"; }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "fullscreen"; label: "Fill screen"; clicked => { root.action("place", "full"); } } Btn { horizontal-stretch: 1; label: "Center"; clicked => { root.action("place", "center"); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; label: "Lower third"; clicked => { root.action("place", "lower"); } } Btn { horizontal-stretch: 1; label: "Top half"; clicked => { root.action("place", "upper"); } } }
+                            Text { text: "Drag the box on the slide to move it, or its handles to resize. Arrow keys nudge (Shift = 10)."; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+                            Rectangle { height: 1px; background: Theme.line; }
+                            ApplyAll { others: root.slides.length - 1; clicked => { root.action("apply_all", ""); } }
+                        }
+
+                        // Slide
+                        if root.itab == 2: VerticalLayout {
+                            spacing: 8px;
+                            CheckBox { text: "Fill"; property <bool> want: root.slide-fill != ""; checked: root.slide-fill != ""; changed want => { self.checked = self.want; } toggled => { root.action("background", self.checked ? "on" : ""); } }
+                            Label { text: "Color"; }
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: 44px; height: 28px; border-radius: 6px; border-width: 1px; border-color: Theme.line2;
+                                    background: root.slide-fill != "" ? root.background-swatch : #000000;
+                                    opacity: root.slide-fill != "" ? 1 : 0.4;
+                                    TouchArea { enabled: root.slide-fill != ""; clicked => { root.open-picker("background", root.background-swatch, self.absolute-position.x, self.absolute-position.y + self.height + 6px); } }
+                                }
+                            }
+                            Label { text: "Speaker notes"; }
+                            TextEdit { height: 90px; font-size: 13px; text: root.notes; edited(t) => { root.notes-edited(t); } }
+                            Label { text: "Slide"; }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "add"; label: "New slide"; clicked => { root.new-slide(); } } Btn { horizontal-stretch: 1; icon: "title"; label: "Add text box"; clicked => { root.add-text(); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "content_copy"; label: "Duplicate"; clicked => { root.duplicate-slide(); } } Btn { horizontal-stretch: 1; icon: "delete"; label: "Delete"; danger: true; clicked => { root.delete-slide(); } } }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "arrow_upward"; label: "Move up"; clicked => { root.action("move", "-1"); } } Btn { horizontal-stretch: 1; icon: "arrow_downward"; label: "Move down"; clicked => { root.action("move", "1"); } } }
+                            Label { text: "Presentation"; }
+                            HorizontalLayout { spacing: 6px; Btn { horizontal-stretch: 1; icon: "edit"; label: "Rename…"; clicked => { root.action("rename-ask", ""); } } Btn { horizontal-stretch: 1; icon: "auto_fix_high"; label: "Apply template…"; clicked => { root.action("applytheme", ""); } } }
+                            Label { text: "Theme"; }
+                            Btn { icon: "content_copy"; label: "Save this slide as a template…"; clicked => { root.action("savetheme", ""); } }
+                            Rectangle { height: 1px; background: Theme.line; }
+                            ApplyAll { others: root.slides.length - 1; clicked => { root.action("apply_all", ""); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Choosing a color.
+    ColorPop {
+        open <=> root.picker-open;
+        h <=> root.picker-h;
+        s <=> root.picker-s;
+        v <=> root.picker-v;
+        px: root.picker-x;
+        py: root.picker-y;
+        done(h, s, v) => { root.picked-color(root.picker-target, h, s, v); }
+    }
+}

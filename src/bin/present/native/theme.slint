@@ -1,0 +1,512 @@
+// The regular workspace's look (its CSS tokens), for the native window.
+
+import "fonts/NotoSans-400.ttf";
+import "fonts/NotoSans-700.ttf";
+import "fonts/MaterialIcons.ttf";
+import "fonts/LeagueSpartan-Regular.ttf";
+import "fonts/LeagueSpartan-Bold.ttf";
+
+export global Theme {
+    in property <bool> brenton;
+    in property <bool> picture-visible;
+    in property <image> picture;
+    out property <color> bg: self.brenton ? #061719 : #141518;
+    out property <brush> pane: self.brenton ? (self.picture-visible ? #17383dd9 : #17383d) : (self.picture-visible ? #1b1c20d9 : #1b1c20);
+    out property <brush> pane-side: self.brenton ? (self.picture-visible ? #102d32df : #102d32) : (self.picture-visible ? #17181bdf : #17181b);
+    out property <brush> pane-glow: transparent;
+    out property <color> line: self.brenton ? #99d3d82a : #ffffff14;
+    out property <color> line2: self.brenton ? #a5dadb45 : #ffffff26;
+    out property <color> field: self.brenton ? #081f23 : #0f1012;
+    out property <color> raised: self.brenton ? #c9eeef19 : #ffffff0f;
+    out property <color> raised-hover: self.brenton ? #c9eeef2d : #ffffff1a;
+    out property <color> text: self.brenton ? #fffdfa : #ececef;
+    out property <color> dim: self.brenton ? #d4e7e8 : #b4b7be;
+    out property <color> faint: self.brenton ? #a6c4c6 : #8a8e96;
+    out property <color> accent: self.brenton ? #ff9b5b : #5b8cff;
+    out property <color> accent2: self.brenton ? #ffc08e : #a3bcff;
+    out property <color> accent-ink: self.brenton ? #251309 : #0a1633;
+    out property <color> live: #ff6976;
+    out property <color> ok: #54d9ac;
+    out property <color> accent-hover: self.brenton ? #ffb27a : #7ba3ff;
+    out property <color> accent-edge: self.brenton ? #ffc49b87 : #a3bcff66;
+    out property <color> accent-ring: self.brenton ? #ff9b5b73 : #5b8cff80;
+    out property <color> accent-soft: self.brenton ? #ff9b5b35 : #5b8cff26;
+    out property <color> toolbar: self.brenton ? #061719eb : #141518e6;
+    out property <color> dialog: self.brenton ? #153438 : #202126f5;
+    out property <color> dialog-edge: self.brenton ? #a5dadb45 : #ffffff29;
+    out property <color> sidebar-wash: self.brenton ? #94d9d612 : #ffffff05;
+    out property <color> focus-shadow: self.brenton ? #ff9b5b66 : #5b8cff66;
+    pure public function screen-dot(tint: color, main: bool) -> color {
+        return self.brenton && main && tint == #4f8dff ? self.accent : tint;
+    }
+    out property <color> copper: #c68564;
+    out property <brush> accent-fill: self.brenton ? #ff9b5b : #5b8cff;
+    out property <brush> selected: self.brenton ? #ff9b5b3e : #5b8cff2e;
+    out property <length> radius: self.brenton ? 16px : 10px;
+    out property <length> radius-small: self.brenton ? 9px : 7px;
+    // Buttons and dividers (Church Show: neutral glass; Brenton keeps its blue-white glass).
+    out property <brush> btn-fill: self.brenton ? @linear-gradient(180deg, #dbedff1b 0%, #b1d2f80b 100%) : #ffffff0f;
+    out property <color> btn-hot: self.brenton ? #b1d5ff1b : #ffffff1a;
+    out property <color> btn-hot-ghost: self.brenton ? #d9ebff13 : #ffffff12;
+    out property <color> btn-edge: self.brenton ? #dcedff1a : #ffffff14;
+    out property <color> btn-edge-hot: self.brenton ? #d3eaff3d : #ffffff33;
+    out property <color> divider-hot: self.brenton ? #4ab2f72b : #5b8cff2b;
+    out property <color> divider-grip: self.brenton ? #c5ddfa47 : #ffffff3d;
+    out property <color> pane-shadow: self.brenton ? #00050f2b : #00000000;
+    out property <string> font: self.brenton ? "League Spartan" : "Noto Sans";
+    out property <length> size: self.brenton ? 14.5px : 13.5px;
+}
+
+// A Material icon (by its ligature name, as the regular workspace writes them).
+export component Icon inherits Text {
+    in property <string> name;
+    text: self.name;
+    font-family: "Material Icons";
+    font-size: 18px;
+    color: Theme.dim;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+}
+
+// A pane: the rounded glass panel the workspace is built from.
+export component Pane inherits Rectangle {
+    in property <bool> side: false;
+    background: self.side ? Theme.pane-side : Theme.pane;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-color: Theme.pane-shadow;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    Rectangle { background: Theme.pane-glow; border-radius: Theme.radius; }
+}
+
+// A small button: icon and/or label. Kinds: plain, ghost (no fill), primary, on, danger.
+export component Btn inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> ghost: false;
+    in property <bool> primary: false;
+    in property <bool> on: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> font-size: 12.5px;
+    callback clicked;
+    height: 30px;
+    min-width: max(self.label == "" ? 30px : 0px, hl.preferred-width);
+    // As wide as what's in it (stretching only where asked).
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-small;
+    opacity: self.enabled ? 1 : 0.42;
+    // Like the regular workspace's buttons: a light glass edge, brighter on hover, a nudge when pressed.
+    property <bool> hot: t.has-hover && self.enabled;
+    background: self.primary ? (self.hot ? Theme.accent-hover : Theme.accent-fill)
+        : self.on ? Theme.accent-soft
+        : self.danger && self.hot ? #ff4d4d33
+        : self.hot ? (self.ghost ? Theme.btn-hot-ghost : Theme.btn-hot)
+        : self.ghost ? transparent : Theme.btn-fill;
+    border-width: 1px;
+    border-color: self.primary ? Theme.accent-edge : self.on ? Theme.accent-ring : self.hot ? (self.ghost ? Theme.line : Theme.btn-edge-hot) : self.ghost ? transparent : Theme.btn-edge;
+    animate background, border-color { duration: 160ms; }
+    hl := HorizontalLayout {
+        y: t.pressed && root.enabled ? 1px : 0px;
+        padding-left: root.label == "" ? 6px : 10px;
+        padding-right: root.label == "" ? 6px : 10px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": Icon {
+            name: root.icon;
+            font-size: 17px;
+            color: root.primary ? Theme.accent-ink : root.on ? Theme.accent2 : root.danger && t.has-hover ? #ff8b8b : root.ghost && !t.has-hover ? Theme.dim : Theme.text;
+        }
+        if root.label != "": Text {
+            text: root.label;
+            font-size: root.font-size;
+            font-weight: root.primary ? 700 : 500;
+            color: root.primary ? Theme.accent-ink : root.on ? Theme.accent2 : root.danger && t.has-hover ? #ff8b8b : root.ghost && !t.has-hover ? Theme.dim : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// A section heading in a list ("PLAYLISTS").
+export component Heading inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    color: Theme.faint;
+    vertical-alignment: center;
+}
+
+/// A divider between panels: drag to resize them, double-click to reset (like the workspace's).
+export component Splitter inherits Rectangle {
+    // true: between side-by-side panels (drags left/right); false: above the bottom panels.
+    in property <bool> vertical: true;
+    // A drag begins: the panels note their sizes.
+    callback started();
+    // How far it has been dragged since `started`, so the divider stays under the mouse.
+    callback dragged(length);
+    callback done();
+    callback reset();
+    // Where the drag began, in window coordinates (they don't shift as the divider moves).
+    property <length> from;
+    border-radius: 6px;
+    // Hover or keyboard focus: lit (like the regular workspace).
+    background: ta.has-hover || fs.has-focus ? Theme.divider-hot : transparent;
+    ta := TouchArea {
+        mouse-cursor: root.vertical ? MouseCursor.col-resize : MouseCursor.row-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                fs.focus();
+                root.from = root.vertical ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y;
+                root.started();
+            }
+        }
+        moved => { root.dragged((root.vertical ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y) - root.from); }
+        changed pressed => { if (!self.pressed) { root.done(); } }
+        double-clicked => { root.reset(); }
+    }
+    // Arrow keys move it by 10 (Shift: 40); Enter puts the panels back to their usual sizes.
+    fs := FocusScope {
+        // It lies on top of the TouchArea: taking focus on click would swallow the first press of a drag.
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return) { root.reset(); return accept; }
+            if (root.vertical && (e.text == Key.LeftArrow || e.text == Key.RightArrow)) {
+                root.started();
+                root.dragged((e.text == Key.RightArrow ? 1 : -1) * (e.modifiers.shift ? 40px : 10px));
+                root.done();
+                return accept;
+            }
+            if (!root.vertical && (e.text == Key.UpArrow || e.text == Key.DownArrow)) {
+                root.started();
+                root.dragged((e.text == Key.DownArrow ? 1 : -1) * (e.modifiers.shift ? 40px : 10px));
+                root.done();
+                return accept;
+            }
+            reject
+        }
+    }
+    Rectangle {
+        width: root.vertical ? 2px : 48px;
+        height: root.vertical ? 36px : 2px;
+        border-radius: 4px;
+        background: ta.has-hover || fs.has-focus ? Theme.accent2 : Theme.divider-grip;
+    }
+}
+
+/// Choosing a color (like the system's color well): saturation/brightness, hue, then Done.
+/// Covers its parent while open; `px`/`py` place it (in the parent).
+export component ColorPop inherits Rectangle {
+    in-out property <bool> open;
+    in-out property <float> h;
+    in-out property <float> s;
+    in-out property <float> v;
+    in property <length> px;
+    in property <length> py;
+    callback done(float, float, float);
+    visible: root.open;
+    TouchArea { enabled: root.open; clicked => { root.open = false; } }
+    if root.open: Rectangle {
+        x: max(8px, min(root.px, root.width - self.width - 8px));
+        y: max(8px, min(root.py, root.height - self.height - 8px));
+        width: 236px;
+        height: 252px;
+        background: Theme.brenton ? Theme.dialog : (Theme.brenton ? #172436f8 : #222226f8);
+        border-radius: 13px;
+        border-width: 1px;
+        border-color: Theme.line2;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000073;
+        TouchArea { }
+        // Saturation (across) and brightness (down).
+        Rectangle {
+            x: 12px; y: 12px; width: 212px; height: 150px;
+            border-radius: 8px;
+            clip: true;
+            background: @linear-gradient(90deg, #ffffff 0%, hsv(root.h, 1, 1) 100%);
+            Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+            Rectangle {
+                x: root.s * parent.width - 7px; y: (1 - root.v) * parent.height - 7px; width: 14px; height: 14px;
+                border-radius: 7px; border-width: 2px; border-color: #ffffff; background: hsv(root.h, root.s, root.v);
+            }
+            TouchArea {
+                function at() {
+                    root.s = clamp(self.mouse-x / self.width, 0, 1);
+                    root.v = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                }
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.at(); } }
+                moved => { if (self.pressed) { self.at(); } }
+            }
+        }
+        // Hue.
+        Rectangle {
+            x: 12px; y: 172px; width: 212px; height: 14px;
+            border-radius: 7px;
+            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+            Rectangle { x: root.h / 360 * parent.width - 4px; y: -2px; width: 8px; height: 18px; border-radius: 3px; border-width: 2px; border-color: #ffffff; }
+            TouchArea {
+                function at() { root.h = clamp(self.mouse-x / self.width, 0, 0.999) * 360; }
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.at(); } }
+                moved => { if (self.pressed) { self.at(); } }
+            }
+        }
+        HorizontalLayout {
+            x: 12px; y: 200px; width: 212px; height: 38px;
+            spacing: 8px;
+            Rectangle { width: 38px; border-radius: 8px; border-width: 1px; border-color: Theme.line2; background: hsv(root.h, root.s, root.v); }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { ghost: true; label: "Cancel"; clicked => { root.open = false; } }
+            Btn { primary: true; label: "Done"; clicked => { root.open = false; root.done(root.h, root.s, root.v); } }
+        }
+    }
+}
+
+/// A Bible reference field that completes what's typed (like the regular workspace): the rest
+/// of a book name appears selected; Tab or → takes it (and looks it up), Escape takes it back.
+/// Asks for a completion with `suggest(text)`; the answer comes back in `suggestion` for `suggestion-for`.
+export component RefInput inherits FocusScope {
+    in-out property <string> text <=> input.text;
+    in property <length> font-size: 14px;
+    in property <string> suggestion-for;
+    in property <string> suggestion;
+    // Their lengths in bytes (the field selects by byte).
+    in property <int> suggestion-for-bytes;
+    in property <int> suggestion-bytes;
+    out property <bool> focused: input.has-focus;
+    // The added part is still there and still selected (like the regular workspace checks).
+    property <bool> completing: root.typed != "" && input.text == root.suggestion
+        && min(input.anchor-position-byte-offset, input.cursor-position-byte-offset) == root.suggestion-for-bytes
+        && max(input.anchor-position-byte-offset, input.cursor-position-byte-offset) == root.suggestion-bytes;
+    callback edited();
+    callback accepted();
+    callback suggest(string);
+    // What was typed before a completion was added ("" = none showing).
+    property <string> typed;
+    property <string> last;
+    forward-focus: input;
+    public function focus-select() { input.focus(); input.select-all(); }
+    // (Both together: the same completion can come back for longer typing.)
+    property <string> suggestion-key: root.suggestion-for + "\u{1}" + root.suggestion;
+    changed suggestion-key => {
+        if (root.suggestion-for == input.text && input.has-focus && root.suggestion.character-count > input.text.character-count) {
+            root.typed = input.text;
+            input.text = root.suggestion;
+            input.set-selection-offsets(root.suggestion-for-bytes, root.suggestion-bytes);
+        }
+    }
+    capture-key-pressed(e) => {
+        if (root.typed != "" && !root.completing) { root.typed = ""; }
+        if (root.completing && (e.text == Key.Tab || e.text == Key.RightArrow)) {
+            // Take the completion: caret to the end, then look it up.
+            input.set-selection-offsets(root.suggestion-bytes, root.suggestion-bytes);
+            root.typed = "";
+            root.last = input.text;
+            root.edited();
+            root.accepted();
+            return accept;
+        }
+        if (root.completing && e.text == Key.Escape) {
+            input.text = root.typed;
+            root.typed = "";
+            root.last = input.text;
+            root.edited();
+            return accept;
+        }
+        if (e.text == Key.Return) { root.typed = ""; }
+        reject
+    }
+    input := TextInput {
+        width: 100%;
+        height: 100%;
+        color: Theme.text;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            // Only while typing forward at the end (not deleting or pasting over).
+            root.typed = "";
+            if (self.text.character-count > root.last.character-count && self.text.character-count >= 2) {
+                root.suggest(self.text);
+            }
+            root.last = self.text;
+            root.edited();
+        }
+        accepted => { root.typed = ""; root.accepted(); }
+        changed has-focus => { if (!self.has-focus) { root.typed = ""; } }
+    }
+}
+
+// Dragging things around and drawing a selection box: what's in hand and where it would land.
+// (A global so every list, the editor and the card that follows the pointer see the same thing.)
+export global DragState {
+    in-out property <bool> active: false;
+    // The pointer, in window points.
+    in-out property <length> ptr-x;
+    in-out property <length> ptr-y;
+    // Where it started: "slides", "media", "audio", "lib", "words" or "edit", and which row.
+    in-out property <string> from;
+    in-out property <int> from-index: -1;
+    // How many are in hand (more than one shows as a stack).
+    in-out property <int> count: 1;
+    in-out property <image> thumb;
+    in-out property <string> icon;
+    in-out property <string> label;
+    // The place it would land ("" = nowhere: the card turns gray), its name, and the lower half of it.
+    in-out property <string> drop-src;
+    in-out property <string> drop-name;
+    in-out property <bool> drop-after;
+    // A selection box being drawn in "slides", "media" or "audio" (content coordinates of that list).
+    in-out property <string> box-list;
+    in-out property <length> box-x0;
+    in-out property <length> box-y0;
+    in-out property <length> box-x1;
+    in-out property <length> box-y1;
+    // Bumped when a drag or box has to be called off from inside a list (the pointer was cancelled, or a new
+    // press came while one was thought to be in hand): the window ends it like Esc does.
+    in-out property <int> cancel-seq: 0;
+    // Alt (⌥) is held: slides dropped in their own presentation are copied, not moved (the card shows a +).
+    in-out property <bool> copy: false;
+    // Scrolling by the edge: how far to scroll this tick (negative up) for a pointer at `p`
+    // over a list starting at `top` and `h` tall; faster the deeper it is in the edge.
+    pure public function edge(top: length, h: length, p: length, beyond: bool) -> length {
+        // A pointer past the list scrolls it only while drawing a box in it.
+        if (!beyond && (p < top || p > top + h)) { return 0px; }
+        if (p < top + 32px) { return -min(1.0, (top + 32px - p) / 32px) * 20px; }
+        if (p > top + h - 32px) { return min(1.0, (p - (top + h - 32px)) / 32px) * 20px; }
+        return 0px;
+    }
+    // Whether a box from (x0, y0) to (x1, y1) (either way round) touches this rectangle.
+    pure public function touches(list: string, x: length, y: length, w: length, h: length) -> bool {
+        return box-list == list && max(x, min(box-x0, box-x1)) < min(x + w, max(box-x0, box-x1)) && max(y, min(box-y0, box-y1)) < min(y + h, max(box-y0, box-y1));
+    }
+}
+
+// Ctrl+W (⌘W) anywhere inside closes the window around it, even from a text field in it (a text field keeps
+// the keys from the window's own handler).
+export component CloseKeys inherits FocusScope {
+    // What it draws behind its children (like a Rectangle's).
+    in property <brush> background;
+    callback close();
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(e) => {
+        if ((e.modifiers.control || e.modifiers.meta) && !e.modifiers.alt && (e.text == "w" || e.text == "W")) { root.close(); return accept; }
+        reject
+    }
+    Rectangle { background: root.background; }
+    @children
+}
+
+// A TouchArea that can also start a drag (after the pointer moves a little).
+export component DragArea inherits TouchArea {
+    callback down(PointerEvent);
+    callback started();
+    callback drag-moved(length, length);
+    callback dropped();
+    // A press here can only click (a list that can't be dragged from).
+    in property <bool> can-drag: true;
+    // How far the pointer moves (either way) before a press turns into a drag; less is still a plain click.
+    in property <length> threshold: 6px;
+    out property <bool> dragging: false;
+    // True while a drag is in hand and right after it ends, so the click that goes with the release is ignored
+    // (the click comes before the release is seen here, so a drag let go over its own card never shows it).
+    out property <bool> just-dragged: self.dragging || self.ended;
+    property <bool> ended: false;
+    // Esc: the drag was called off, so letting go doesn't drop (and moving again doesn't restart it).
+    property <bool> cancelled: false;
+    // Only the left button drags (the right one opens menus).
+    property <bool> left: true;
+    property <bool> in-hand: DragState.active;
+    changed in-hand => { if (!self.in-hand && self.dragging) { self.dragging = false; self.cancelled = true; self.ended = true; } }
+    pointer-event(e) => {
+        // Another button pressed while something is in hand: ignored (it must not end the drag or open a menu).
+        if (e.kind == PointerEventKind.down && e.button != PointerEventButton.left && (DragState.active || DragState.box-list != "")) { return; }
+        if (e.kind == PointerEventKind.down) {
+            // A new left press can't come while the button is still held: a drag or box still showing is stale
+            // (its row went away before it saw the button come up).
+            if (e.button == PointerEventButton.left && (DragState.active || DragState.box-list != "")) { DragState.cancel-seq += 1; }
+            DragState.copy = e.modifiers.alt;
+            self.ended = false; self.cancelled = false; self.left = e.button == PointerEventButton.left; root.down(e);
+        }
+        // Alt (⌥) is read from the pointer itself when a press starts and when it lets go, never from a remembered key-down (Alt+Tab away would leave it stuck).
+        if (e.kind == PointerEventKind.up && self.dragging) { DragState.copy = e.modifiers.alt; self.dragging = false; self.ended = true; root.dropped(); }
+        // The pointer was taken away (a touch cancelled): the drag is called off, like Esc.
+        if (e.kind == PointerEventKind.cancel && self.dragging) { self.dragging = false; self.cancelled = true; self.ended = true; DragState.cancel-seq += 1; }
+    }
+    moved => {
+        if (self.pressed && self.left && !self.cancelled) {
+            if (!self.dragging && self.can-drag && (abs(self.mouse-x - self.pressed-x) > root.threshold || abs(self.mouse-y - self.pressed-y) > root.threshold)) { self.dragging = true; root.started(); }
+            if (self.dragging) { root.drag-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        }
+    }
+}
+
+// Empty space behind a list's items: press and drag to draw a selection box.
+export component BoxArea inherits TouchArea {
+    // "slides", "media" or "audio".
+    in property <string> list;
+    // The box began (Ctrl or ⌘ was held: add to what's picked) and ended.
+    callback begin(bool);
+    callback finish();
+    property <length> px;
+    property <length> py;
+    property <bool> add: false;
+    property <bool> armed: false;
+    property <bool> began: false;
+    // Esc takes the box away: letting go (or moving) then does nothing.
+    property <bool> mine: DragState.box-list == self.list;
+    changed mine => { if (!self.mine && self.began) { self.began = false; self.armed = false; } }
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+            // A box or drag still showing at a new press is stale (see DragArea).
+            if (DragState.active || (DragState.box-list != "" && !self.began)) { DragState.cancel-seq += 1; }
+            self.px = self.mouse-x;
+            self.py = self.mouse-y;
+            self.add = e.modifiers.control || e.modifiers.meta;
+            self.armed = true;
+        }
+        if (e.kind == PointerEventKind.up) {
+            if (self.began) { self.began = false; root.finish(); DragState.box-list = ""; }
+            self.armed = false;
+        }
+        if (e.kind == PointerEventKind.cancel) {
+            if (self.began) { self.began = false; DragState.cancel-seq += 1; }
+            self.armed = false;
+        }
+    }
+    moved => {
+        if (self.pressed && self.armed) {
+            if (!self.began && (abs(self.mouse-x - self.px) > 5px || abs(self.mouse-y - self.py) > 5px)) {
+                self.began = true;
+                DragState.box-x0 = self.px;
+                DragState.box-y0 = self.py;
+                DragState.box-x1 = self.mouse-x;
+                DragState.box-y1 = self.mouse-y;
+                DragState.box-list = self.list;
+                root.begin(self.add);
+            }
+            if (self.began) {
+                DragState.box-x1 = self.mouse-x;
+                DragState.box-y1 = self.mouse-y;
+                DragState.ptr-x = self.absolute-position.x + self.mouse-x;
+                DragState.ptr-y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+    }
+}
+
+// The see-through box drawn while selecting (in a list's content coordinates).
+export component BoxRect inherits Rectangle {
+    in property <string> list;
+    visible: DragState.box-list == self.list;
+    x: min(DragState.box-x0, DragState.box-x1);
+    y: min(DragState.box-y0, DragState.box-y1);
+    width: abs(DragState.box-x1 - DragState.box-x0);
+    height: abs(DragState.box-y1 - DragState.box-y0);
+    background: (Theme.brenton ? #38b5ef24 : #386fef24);
+    border-width: 1px;
+    border-color: (Theme.brenton ? #38b5ef : #386fef);
+    border-radius: 3px;
+}

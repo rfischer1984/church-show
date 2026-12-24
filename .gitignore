@@ -1,0 +1,28 @@
+# Build output (target and .build-tools are links to the Caches folder on the Mac that builds releases)
+/target
+/.build-tools
+/dist
+
+# Libraries the packaging scripts bundle (libmpv, whisper). docs/THIRD_PARTY.md says where each comes from.
+/vendor
+
+# Design scratch files and local tool settings
+/.mockups
+/.impeccable
+/.claude
+.DS_Store
+*.swp
+
+# Stray scratch output
+/1
+
+# Server settings for official builds (see tools/release-servers.example.sh)
+/tools/release-servers.sh
+
+# Private notes and AI tool settings. These never belong in the public project.
+/CLAUDE.md
+/AGENTS.md
+/PRODUCT.md
+/DEVELOPMENT_PROGRESS.md
+/MASTER_DEVELOPMENT_PLAN.md
+/docs/internal/

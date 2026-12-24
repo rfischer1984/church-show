@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#09161c">
+<title>Church Show Remote</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #09161c; --panel: #0d2a2e; --panel2: #12363a; --line: rgba(212,231,232,.14);
+    --text: #fffdfa; --dim: #b9d0d1; --accent: #ff9b5b; --accent-ink: #2a1206;
+    --live: #eb3833; --ok: #3ccf8e; --radius: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.4 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 12px; min-height: 44px; cursor: pointer; }
+  button:active { filter: brightness(1.25); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  header { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px;
+    padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); background: rgba(9,22,28,.94);
+    border-bottom: 1px solid var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  header h1 { flex: 1; margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header .sub { display: block; font-size: 12px; font-weight: 400; color: var(--dim); }
+  .icon { width: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border-color: transparent; }
+  .icon svg { width: 22px; height: 22px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 5px; }
+  .dot.off { background: var(--live); }
+
+  main { padding: 12px 12px calc(24px + env(safe-area-inset-bottom)); max-width: 760px; margin: 0 auto; }
+  .thumb { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; flex: none; }
+  .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+  /* Home */
+  .onair { border: 2px solid var(--ok); border-radius: var(--radius); background: var(--panel); padding: 10px; margin-bottom: 18px; }
+  .onair h2, .group h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  .onair h2 { color: var(--ok); }
+  .onair .row { display: flex; gap: 12px; align-items: center; }
+  .onair .thumb { width: 46%; }
+  .onair .meta { flex: 1; min-width: 0; }
+  .onair .name { font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .onair .what { color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .onair .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .onair .btns button { flex: 1; }
+  .group { margin-bottom: 18px; }
+  .rowbtn { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 6px; margin-bottom: 6px;
+    background: transparent; border-color: transparent; border-radius: 12px; }
+  .rowbtn:hover { background: var(--panel); }
+  .rowbtn .thumb { width: 110px; }
+  .rowbtn .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rowbtn .d { color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rowbtn .live { color: var(--live); font-weight: 700; font-size: 12px; }
+  .empty { color: var(--dim); font-size: 14px; padding: 4px 6px; }
+  .foot { color: var(--dim); font-size: 12px; text-align: center; margin-top: 10px; }
+
+  /* Control */
+  .tools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .tools select { flex: 1; min-height: 44px; font: inherit; color: var(--text); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; }
+  .tag { font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 20px; white-space: nowrap; }
+  .tag.follow { background: rgba(212,231,232,.12); color: var(--dim); }
+  .tag.control { background: rgba(60,207,142,.18); color: var(--ok); }
+  .tag.onscreen { background: rgba(235,56,51,.2); color: #ff8f8b; }
+  .big { width: 100%; border-radius: 12px; touch-action: pan-y; }
+  .bigcap { display: flex; justify-content: space-between; gap: 8px; color: var(--dim); font-size: 13px; margin: 6px 2px 10px; }
+  .notes { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 12px; }
+  .notes h3 { margin: 0 0 4px; font-size: 16px; }
+  .notes h3 small { color: var(--dim); font-weight: 400; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin-left: 6px; }
+  .notes p { margin: 0; white-space: pre-wrap; color: var(--text); font-size: 15px; max-height: 9.5em; overflow: auto; }
+  .notes.big-text p { font-size: 20px; max-height: none; }
+  .strip-head { display: flex; justify-content: space-between; color: var(--dim); font-size: 13px; margin: 0 2px 6px; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 10px; scroll-snap-type: x proximity; }
+  .card { flex: none; width: 150px; padding: 0; background: transparent; border: 0; text-align: left; scroll-snap-align: start; min-height: 0; }
+  .card .thumb { width: 150px; border: 3px solid transparent; border-radius: 10px; }
+  .card.cur .thumb { border-color: var(--accent); }
+  .card.shown .thumb { border-color: var(--live); }
+  .card .cap { font-size: 12px; color: var(--dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .sec { font-size: 11px; color: var(--accent); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; height: 15px; }
+  .bar { position: sticky; bottom: 0; display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; padding: 10px 0;
+    padding-bottom: max(10px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 30%); }
+  .bar button { min-height: 58px; font-size: 18px; font-weight: 700; }
+
+  /* Menus and the PIN */
+  .sheet { position: fixed; inset: 0; z-index: 5; background: rgba(4,10,13,.7); display: flex; align-items: flex-end; justify-content: center; }
+  .sheet > div { width: 100%; max-width: 520px; background: var(--panel); border-radius: 18px 18px 0 0; padding: 14px;
+    padding-bottom: max(14px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
+  .sheet h2 { margin: 2px 4px 6px; font-size: 16px; }
+  #pin, #allow { align-items: center; }
+  #pin form, #allow form { width: 100%; max-width: 320px; background: var(--panel); border-radius: 18px; padding: 22px; text-align: center; }
+  #pin h2, #allow h2 { margin: 0 0 6px; font-size: 19px; }
+  #pin p, #allow p { margin: 0 0 14px; color: var(--dim); font-size: 14px; }
+  #pin input { width: 100%; font: 600 30px/1 ui-monospace, Menlo, monospace; letter-spacing: .3em; text-align: center;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 12px 8px; outline: none; }
+  #pin input:focus { border-color: var(--accent); }
+  #pin .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  #allow .btns { display: grid; gap: 8px; margin-top: 12px; }
+  #pin-err { color: #ff8f8b; min-height: 1.4em; margin-top: 10px; font-size: 14px; }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" class="icon" type="button" aria-label="Back" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
+  <h1 id="title">Church Show Remote<span class="sub" id="conn"><span class="dot"></span>Connecting…</span></h1>
+  <button id="menu" class="icon" type="button" aria-label="Clear, Black and PIN" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+</header>
+
+<main id="home">
+  <section class="onair" id="onair" hidden aria-label="On air">
+    <h2>On air</h2>
+    <div class="row">
+      <div class="thumb"><img id="onair-img" alt=""></div>
+      <div class="meta">
+        <div class="name" id="onair-name"></div>
+        <div class="what" id="onair-what"></div>
+        <div class="what" id="onair-status"></div>
+      </div>
+    </div>
+    <div class="btns">
+      <button type="button" id="follow">Follow</button>
+      <button type="button" id="control" class="primary">Control</button>
+    </div>
+  </section>
+  <div id="lists"></div>
+  <p class="foot">Opens in your browser · nothing to install. Control needs the PIN shown on the Church Show computer.</p>
+</main>
+
+<main id="view" hidden>
+  <div class="tools">
+    <select id="section" aria-label="Part of the service"></select>
+    <span class="tag follow" id="mode-tag">Following</span>
+  </div>
+  <div class="thumb big" id="big"><img id="big-img" alt=""></div>
+  <div class="bigcap"><span id="big-cap"></span><span id="big-hint"></span></div>
+  <div class="notes" id="notes"><h3 id="notes-title"></h3><p id="notes-text"></p></div>
+  <div class="strip-head"><span id="strip-title">Slides</span><span id="strip-count"></span></div>
+  <div class="strip" id="strip" role="list"></div>
+  <div class="bar" id="bar">
+    <button type="button" data-cmd="prev">Previous</button>
+    <button type="button" data-cmd="next" class="primary">Next</button>
+  </div>
+  <div class="bar" id="takeover" hidden>
+    <span></span>
+    <button type="button" id="take" class="primary">Control</button>
+  </div>
+</main>
+
+<div class="sheet" id="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div>
+    <h2 id="sheet-title">On screen</h2>
+    <button type="button" data-cmd="clear_slide">Clear slide</button>
+    <button type="button" data-cmd="clear_media">Clear media</button>
+    <button type="button" data-cmd="clear_all">Clear all</button>
+    <button type="button" data-cmd="black" id="b-black">Black</button>
+    <button type="button" id="b-text">Bigger notes</button>
+    <button type="button" id="b-lock">Forget the PIN on this phone</button>
+    <button type="button" id="sheet-close">Close</button>
+  </div>
+</div>
+
+<div class="sheet" id="pin" hidden role="dialog" aria-modal="true" aria-labelledby="pin-title">
+  <form id="pin-form" autocomplete="off">
+    <h2 id="pin-title">Enter the remote PIN</h2>
+    <p>It's shown on the Church Show computer, under Remote.</p>
+    <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" aria-label="PIN" required>
+    <div class="btns">
+      <button type="button" id="pin-cancel">Follow only</button>
+      <button type="submit" class="primary">Unlock</button>
+    </div>
+    <div id="pin-err" role="alert"></div>
+  </form>
+</div>
+
+<div class="sheet" id="allow" hidden role="dialog" aria-modal="true" aria-labelledby="allow-title">
+  <form>
+    <h2 id="allow-title">Waiting for the Church Show computer</h2>
+    <p id="allow-msg" role="status">Choose Allow on the Church Show computer. This phone then stays allowed until it's removed there.</p>
+    <div class="btns">
+      <button type="button" id="allow-cancel">Follow only</button>
+    </div>
+  </form>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+let live = null, version = 0;
+let services = [];
+// The deck open in the control view: { src, title, items, slides } and what's picked in it.
+let deck = null, viewSrc = "", picked = 0, controlling = false, section = "";
+let thumbRev = 0;
+
+// ── PIN (kept on this phone; the QR code puts it after "#", never sent to the server) ──
+const PIN_KEY = "openpresenter.pin";
+const store = { get() { try { return localStorage.getItem(PIN_KEY) || ""; } catch (e) { return ""; } },
+  set(p) { try { p ? localStorage.setItem(PIN_KEY, p) : localStorage.removeItem(PIN_KEY); } catch (e) {} } };
+let pin = store.get();
+{
+  const m = /(?:^#|&)pin=([^&]*)/.exec(location.hash);
+  if (m) { try { pin = decodeURIComponent(m[1]); store.set(pin); } catch (e) {} history.replaceState(null, "", location.pathname + location.search); }
+}
+let afterPin = null;
+function askPin(then, msg) {
+  afterPin = then || null;
+  $("pin-err").textContent = msg || "";
+  $("pin-input").value = "";
+  $("pin").hidden = false;
+  setTimeout(() => $("pin-input").focus(), 50);
+}
+async function pinError(r) {
+  if (r.status === 429) return "Too many wrong PINs. Try again in " + (r.headers.get("Retry-After") || "a few") + " seconds.";
+  return "That PIN isn't right. Check it on the Church Show computer.";
+}
+$("pin-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const tryPin = $("pin-input").value.trim();
+  if (!tryPin) return;
+  try {
+    const r = await fetch("/api/auth", { method: "POST", headers: { "X-PIN": tryPin } });
+    if (!r.ok) { $("pin-err").textContent = await pinError(r); $("pin-input").value = ""; return; }
+    pin = tryPin; store.set(pin); $("pin").hidden = true; askedForList = false;
+    const then = afterPin; afterPin = null; if (then) then();
+  } catch (err) { $("pin-err").textContent = "Can't reach the Church Show computer. Check this phone is on the church Wi-Fi."; }
+});
+$("pin-cancel").addEventListener("click", () => { $("pin").hidden = true; afterPin = null; });
+
+const needsPin = () => live && live.pin_required && !pin;
+
+// ── Allowing this phone ──
+// A phone that knows the PIN also has to be allowed on the Church Show computer, once.
+function phoneName() {
+  const u = navigator.userAgent;
+  if (/iPhone/.test(u)) return "iPhone";
+  if (/iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/Android/.test(u)) return /Mobile/.test(u) ? "Android phone" : "Android tablet";
+  if (/CrOS/.test(u)) return "Chromebook";
+  if (/Windows/.test(u)) return "Windows computer";
+  if (/Macintosh/.test(u)) return "Mac";
+  return "A phone";
+}
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+let allowing = null, allowStopped = false;
+// True once this phone is allowed (asks the computer first if it isn't).
+function allowPhone() {
+  if (!allowing) allowing = askToAllow().catch(() => { setConn(false); return false; }).finally(() => { allowing = null; });
+  return allowing;
+}
+function allowMessage(text) {
+  $("allow-title").textContent = "This phone isn't allowed";
+  $("allow-msg").textContent = text;
+  $("allow-cancel").textContent = "OK";
+}
+async function askToAllow() {
+  const r = await fetch("/api/phone", { method: "POST", headers: { "X-PIN": pin, "X-Phone-Name": phoneName() } });
+  if (r.status === 204) return true;
+  if (r.status === 401 || r.headers.get("Retry-After")) {
+    if (r.status === 401) { pin = ""; store.set(""); }
+    askPin(allowPhone, await pinError(r));
+    return false;
+  }
+  const body = await r.json().catch(() => ({}));
+  $("allow-title").textContent = "Waiting for the Church Show computer";
+  $("allow-msg").textContent = "Choose Allow on the Church Show computer. This phone then stays allowed until it's removed there.";
+  $("allow-cancel").textContent = "Follow only";
+  $("allow").hidden = false;
+  allowStopped = false;
+  if (r.status !== 202 || !body.wait) { allowMessage(body.error || "Can't ask the Church Show computer right now. Try again."); return false; }
+  while (!allowStopped) {
+    await sleep(1500);
+    if (allowStopped) return false;
+    // A dropped request (the Wi-Fi blinked) just tries again; the question waits 2 minutes.
+    const w = await fetch("/api/phone/wait?id=" + encodeURIComponent(body.wait), { cache: "no-store" }).catch(() => null);
+    if (!w) continue;
+    if (w.status === 202) continue;
+    if (w.status === 204) { $("allow").hidden = true; return true; }
+    const e = await w.json().catch(() => ({}));
+    allowMessage(e.error || "Can't ask the Church Show computer right now. Try again.");
+    return false;
+  }
+  return false;
+}
+$("allow-cancel").addEventListener("click", () => {
+  allowStopped = true;
+  $("allow").hidden = true;
+  controlling = false;
+  renderView(false);
+});
+
+async function post(path) {
+  const r = await fetch(path, { method: "POST", headers: pin ? { "X-PIN": pin } : {} });
+  if (r.status === 401 || r.status === 429) {
+    if (r.status === 401) { pin = ""; store.set(""); }
+    askPin(null, await pinError(r));
+    return false;
+  }
+  if (r.status === 403) {
+    const body = await r.json().catch(() => ({}));
+    // Not sent again once allowed: the operator may answer a minute later, when this tap is out of date.
+    if (body.allow) await allowPhone();
+    return false;
+  }
+  return r.ok;
+}
+async function cmd(name) {
+  if (!controlling) return;
+  if (needsPin()) return askPin(() => cmd(name));
+  try { await post("/api/cmd/" + name); } catch (e) { setConn(false); }
+}
+async function openSlide(src, i) {
+  if (needsPin()) return askPin(() => openSlide(src, i));
+  try { await post("/api/open?src=" + encodeURIComponent(src) + "&slide=" + i); } catch (e) { setConn(false); }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cmd]");
+  if (b) { cmd(b.dataset.cmd); if (b.closest("#sheet")) $("sheet").hidden = true; }
+});
+
+// ── Pictures ──
+const thumb = (src, i, w) => "/api/thumb?src=" + encodeURIComponent(src) + "&i=" + i + "&w=" + w + "&r=" + thumbRev;
+function setImg(img, src, i, w) { const u = thumb(src, i, w); if (img.dataset.u !== u) { img.dataset.u = u; img.src = u; } }
+
+function setConn(ok) {
+  const c = $("conn");
+  c.textContent = "";
+  c.append(el("span", "dot" + (ok ? "" : " off")), ok ? "Connected" : "Can't reach the Church Show computer");
+}
+
+// ── Home ──
+function fmtDate(d, t) {
+  if (!d) return "";
+  const dt = new Date(d + "T" + (t || "00:00"));
+  if (isNaN(dt)) return d;
+  const day = dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return t ? day + " · " + dt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : day;
+}
+function renderHome() {
+  const box = $("lists");
+  box.textContent = "";
+  // This phone's own date (a UTC date is already tomorrow on a US evening).
+  const now = new Date();
+  const today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+  const groups = [
+    ["Current", services.filter((s) => s.service && s.current)],
+    ["Upcoming", services.filter((s) => s.service && !s.current && s.date && s.date >= today)],
+    ["Playlists", services.filter((s) => !s.service)],
+    ["Earlier services", services.filter((s) => s.service && !s.current && (!s.date || s.date < today)).slice(0, 8)],
+  ];
+  for (const [name, list] of groups) {
+    if (!list.length) continue;
+    const g = el("section", "group");
+    g.append(el("h2", null, name));
+    for (const s of list) {
+      const b = el("button", "rowbtn");
+      b.type = "button";
+      const th = el("div", "thumb"); const img = el("img"); img.alt = ""; img.loading = "lazy";
+      if (s.items) setImg(img, s.src, 0, 240);
+      th.append(img);
+      const meta = el("div"); meta.style.minWidth = "0";
+      meta.append(el("div", "t", s.name));
+      const parts = [fmtDate(s.date, s.time), s.items + (s.items === 1 ? " item" : " items")].filter(Boolean);
+      meta.append(el("div", "d", parts.join(" · ")));
+      if (live && live.src === s.src) meta.append(el("div", "live", "ON SCREEN"));
+      b.append(th, meta);
+      b.addEventListener("click", () => openView(s.src, false));
+      g.append(b);
+    }
+    box.append(g);
+  }
+  if (!box.childElementCount) box.append(el("p", "empty", "No services or playlists yet. Make one in Church Show."));
+}
+function renderOnAir() {
+  const on = live && live.src;
+  $("onair").hidden = !on;
+  if (!on) return;
+  const showing = live.shown !== null && !live.slide_cleared && !live.black;
+  setImg($("onair-img"), live.src, showing ? live.shown : live.index, 480);
+  const svc = services.find((x) => x.src === live.src);
+  $("onair-name").textContent = svc ? svc.name : live.title;
+  const item = live.item !== null ? live.items[live.item] : "";
+  $("onair-what").textContent = live.black ? "Black" : !showing ? "Nothing showing" : item || "";
+  $("onair-status").textContent = live.status || "";
+}
+$("follow").addEventListener("click", () => live && openView(live.src, false));
+$("control").addEventListener("click", () => live && openView(live.src, true));
+
+// ── The control view ──
+async function loadDeck(src) {
+  const r = await fetch("/api/deck?src=" + encodeURIComponent(src), { cache: "no-store" });
+  if (!r.ok) throw new Error("deck");
+  const d = await r.json();
+  return { src, ...d };
+}
+function sections() {
+  const out = [];
+  for (const s of deck?.slides || []) if (s.section && !out.includes(s.section)) out.push(s.section);
+  return out;
+}
+function shownSlides() { return (deck?.slides || []).filter((s) => !section || s.section === section); }
+const isLive = () => live && deck && live.src === deck.src;
+
+async function openView(src, control) {
+  viewSrc = src;
+  controlling = control;
+  if (control && needsPin()) askPin(null);
+  try { deck = await loadDeck(src); } catch (e) { deck = { src, title: "", items: [], slides: [] }; }
+  section = "";
+  picked = isLive() ? live.index : 0;
+  // Following what's live: start in the part of the service on screen.
+  const cur = deck.slides[picked];
+  if (cur && cur.section) section = cur.section;
+  $("home").hidden = true; $("view").hidden = false; $("back").hidden = false; $("menu").hidden = false;
+  buildSections();
+  renderView(true);
+  history.pushState({ view: true }, "");
+}
+function closeView() {
+  $("view").hidden = true; $("home").hidden = false; $("back").hidden = true; $("menu").hidden = true;
+  deck = null; viewSrc = ""; renderTitle(); renderHome(); renderOnAir();
+}
+$("back").addEventListener("click", () => history.back());
+addEventListener("popstate", () => { if (!$("view").hidden) closeView(); });
+
+function buildSections() {
+  const sel = $("section");
+  sel.textContent = "";
+  const secs = sections();
+  sel.hidden = !secs.length;
+  const all = el("option", null, "Whole service"); all.value = ""; sel.append(all);
+  for (const s of secs) { const o = el("option", null, s); o.value = s; sel.append(o); }
+  sel.value = section;
+}
+$("section").addEventListener("change", (e) => {
+  section = e.target.value;
+  const first = shownSlides()[0];
+  if (first) picked = first.index;
+  renderView(true);
+});
+$("take").addEventListener("click", () => { controlling = true; if (needsPin()) askPin(allowPhone); else allowPhone(); renderView(false); });
+
+function renderTitle() {
+  const t = $("title");
+  const conn = $("conn");
+  // A service's own name ("Sunday Service"), not the long title with its date.
+  const svc = deck && services.find((x) => x.src === deck.src);
+  t.textContent = deck ? (svc ? svc.name : (deck.title || "Church Show")) : "Church Show Remote";
+  t.append(conn);
+}
+function renderView(scroll) {
+  if (!deck) return;
+  renderTitle();
+  const followingLive = isLive();
+  // Following: the big picture is what's on screen. Browsing another service: the slide picked.
+  const showing = followingLive && live.shown !== null && !live.slide_cleared && !live.black;
+  const at = followingLive && !controlling ? (showing ? live.shown : live.index) : picked;
+  const s = deck.slides[at];
+  $("mode-tag").className = "tag " + (controlling ? "control" : "follow");
+  $("mode-tag").textContent = controlling ? (followingLive ? "Controlling" : "Pick a slide to show it") : "Following";
+  $("bar").hidden = !controlling || !followingLive;
+  $("takeover").hidden = controlling;
+  if (s) setImg($("big-img"), deck.src, at, 960); else $("big-img").removeAttribute("src");
+  const inLive = followingLive && showing && live.shown === at;
+  $("big-cap").textContent = s ? ((s.section ? s.section + " · " : "") + (deck.items[s.item] || "")) : "Nothing here yet";
+  $("big-hint").textContent = inLive ? "On screen" : controlling && followingLive ? "Swipe to change slides" : "";
+  $("notes-title").textContent = s ? (deck.items[s.item] || "") : "";
+  if (s && s.group) $("notes-title").append(el("small", null, s.group));
+  $("notes-text").textContent = s ? (s.notes || s.text || "") : "";
+  $("notes").hidden = !s;
+  // The strip: the part of the service picked.
+  const list = shownSlides();
+  $("strip-title").textContent = section || "Slides";
+  $("strip-count").textContent = list.length + (list.length === 1 ? " slide" : " slides");
+  const strip = $("strip");
+  if (strip.dataset.key !== deck.src + "|" + section + "|" + thumbRev) {
+    strip.dataset.key = deck.src + "|" + section + "|" + thumbRev;
+    strip.textContent = "";
+    let lastItem = -1;
+    for (const sl of list) {
+      const b = el("button", "card");
+      b.type = "button"; b.id = "c" + sl.index; b.setAttribute("role", "listitem");
+      b.append(el("div", "sec", sl.item !== lastItem ? (deck.items[sl.item] || "") : ""));
+      lastItem = sl.item;
+      const th = el("div", "thumb"); const img = el("img"); img.alt = ""; img.loading = "lazy";
+      setImg(img, deck.src, sl.index, 300); th.append(img);
+      b.append(th, el("div", "cap", (sl.index + 1) + "  " + (sl.text || sl.group || "").split("\n")[0]));
+      b.setAttribute("aria-label", "Slide " + (sl.index + 1) + ": " + (sl.text || sl.group || ""));
+      b.addEventListener("click", () => tapSlide(sl.index));
+      strip.append(b);
+    }
+  }
+  strip.querySelectorAll(".cur, .shown").forEach((c) => c.classList.remove("cur", "shown"));
+  $("c" + at)?.classList.add("cur");
+  if (showing) $("c" + live.shown)?.classList.add("shown");
+  if (scroll) $("c" + at)?.scrollIntoView({ block: "nearest", inline: "center" });
+}
+function tapSlide(i) {
+  picked = i;
+  if (controlling) openSlide(deck.src, i);
+  renderView(false);
+}
+// Swipe on the big picture: left for Next, right for Previous (while controlling what's live).
+{
+  let x0 = null;
+  $("big").addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+  $("big").addEventListener("touchend", (e) => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) < 50 || !controlling || !isLive()) return;
+    cmd(dx < 0 ? "next" : "prev");
+  });
+}
+$("menu").addEventListener("click", () => { $("b-black").textContent = live && live.black ? "Black off" : "Black"; $("sheet").hidden = false; });
+$("sheet-close").addEventListener("click", () => { $("sheet").hidden = true; });
+$("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) $("sheet").hidden = true; });
+$("b-text").addEventListener("click", () => { $("notes").classList.toggle("big-text"); $("b-text").textContent = $("notes").classList.contains("big-text") ? "Smaller notes" : "Bigger notes"; $("sheet").hidden = true; });
+$("b-lock").addEventListener("click", () => { pin = ""; store.set(""); controlling = false; $("sheet").hidden = true; renderView(false); });
+
+// ── Live state (long poll) ──
+// Signs this phone in (a cookie that lasts 12 hours) with the saved PIN, so lists and pictures load.
+async function signIn() {
+  if (!pin) return false;
+  try {
+    const r = await fetch("/api/auth", { method: "POST", headers: { "X-PIN": pin } });
+    if (r.status === 401) { pin = ""; store.set(""); }
+    return r.ok;
+  } catch (e) { return false; }
+}
+let askedForList = false;
+async function refreshServices() {
+  try {
+    let r = await fetch("/api/services", { cache: "no-store" });
+    if (r.status === 401 && await signIn()) r = await fetch("/api/services", { cache: "no-store" });
+    if (r.ok) services = await r.json();
+    else if (r.status === 401 && !askedForList) {
+      // The services list needs the PIN; ask once (Follow only still shows what's on screen).
+      askedForList = true;
+      askPin(refreshServices, "Enter the PIN to see the services.");
+    }
+  } catch (e) {}
+  if ($("view").hidden) renderHome();
+}
+async function loop() {
+  let delay = 500;
+  await signIn();
+  await refreshServices();
+  setInterval(refreshServices, 30000);
+  for (;;) {
+    try {
+      const r = await fetch("/api/state?since=" + version, { cache: "no-store" });
+      const next = await r.json();
+      setConn(true);
+      delay = 500;
+      if (next.version === version) continue;
+      const prev = live;
+      live = next; version = next.version;
+      // The live slides changed (an edit, or something else went live): pictures and the deck again.
+      if (!prev || prev.slides_version !== live.slides_version || prev.src !== live.src) {
+        thumbRev = live.slides_version;
+        if (deck && deck.src === live.src) { try { deck = await loadDeck(deck.src); buildSections(); } catch (e) {} }
+        if ((!prev || prev.src !== live.src) && $("view").hidden) renderHome();
+      }
+      renderOnAir();
+      if (deck) {
+        // Following: the part of the service on screen comes along.
+        const cur = isLive() && deck.slides[live.index];
+        // Following, or controlling and the live slide moved on into another part: the picker comes along.
+        if (cur && cur.section && cur.section !== section && (!controlling || (prev && prev.index !== live.index))) { section = cur.section; $("section").value = section; }
+        if (isLive()) picked = live.index;
+        renderView(!prev || prev.index !== live.index);
+      }
+    } catch (e) {
+      setConn(false);
+      await new Promise((res) => setTimeout(res, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
+}
+loop();
+</script>
+</body>
+</html>

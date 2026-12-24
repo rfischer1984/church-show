@@ -1,0 +1,102 @@
+{
+  "items": [
+    {
+      "name": "Planner song",
+      "src": "song:{\"song\":{\"id\":\"32d3efc4-1979-42d8-a885-4905e52fcc75\",\"title\":\"Planner song\",\"lyrics\":\"Verse 1\\nWe sing together\",\"order\":\"V1\"}}",
+      "team_item_id": "4c3e5201-4daf-463c-a79b-f1c41beeb9bb"
+    },
+    {
+      "name": "John 3:16",
+      "src": "scripture:{\"bible\":\"KJV\",\"reference\":\"John 3:16\"}",
+      "team_item_id": "94be456b-cb21-4655-9181-f17e13c2a3d9"
+    },
+    {
+      "name": "QR code: Give online",
+      "src": "qr:{\"link\":\"https://example.org/give\",\"caption\":\"Give online\",\"background\":\"#0b1b33\"}",
+      "team_item_id": "739b1e89-c34d-4d74-936f-4b338e765ac6"
+    },
+    {
+      "name": "Countdown",
+      "src": "countdown:",
+      "team_item_id": "d1d12ebf-0d07-4182-b5af-0e56f31f5d3c"
+    }
+  ],
+  "announcement": {
+    "format": "bcog",
+    "version": 1,
+    "id": "82b89152-aa29-4205-bea7-d9c1b3afd7a0",
+    "name": "Welcome to Church",
+    "size": {
+      "w": 1920,
+      "h": 1080
+    },
+    "background": {
+      "type": "color",
+      "color": "#0b1b33"
+    },
+    "slides": [
+      {
+        "id": "615bac89-aa3e-4a9d-843e-ee82c4225e41",
+        "label": "Welcome to Church",
+        "boxes": [
+          {
+            "id": "fb5fa3aa-6998-41df-a835-91c97a94f1c7",
+            "x": 132,
+            "y": 120,
+            "w": 1656,
+            "h": 270,
+            "align": "center",
+            "fit": "shrink",
+            "style": {
+              "font": "Arial",
+              "size": 112,
+              "color": "#ffffff",
+              "bold": true
+            },
+            "paragraphs": [
+              {
+                "align": "center",
+                "runs": [
+                  {
+                    "text": "Welcome to Church",
+                    "font": "Arial",
+                    "size": 112,
+                    "color": "#ffffff",
+                    "bold": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "7e83e869-97bb-49eb-828e-1608554275e0",
+            "x": 132,
+            "y": 395,
+            "w": 1656,
+            "h": 515,
+            "align": "center",
+            "fit": "shrink",
+            "style": {
+              "font": "Arial",
+              "size": 76,
+              "color": "#ffffff"
+            },
+            "paragraphs": [
+              {
+                "align": "center",
+                "runs": [
+                  {
+                    "text": "Join us for coffee after the service.",
+                    "font": "Arial",
+                    "size": 76,
+                    "color": "#ffffff"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

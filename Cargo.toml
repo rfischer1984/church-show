@@ -1,0 +1,97 @@
+[package]
+name = "churchshow"
+version = "0.86.2"
+edition = "2024"
+description = "Presentation software for churches and events"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+slint = { version = "~1.19", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
+# Slint's winit backend itself (the same one slint uses): to turn off its own default macOS menu bar.
+i-slint-backend-winit = { version = "=1.19.1", optional = true, default-features = false, features = ["renderer-femtovg"] }
+sha2 = "0.10"
+anyhow = "1"
+winit = "0.30"
+softbuffer = "0.4"
+cosmic-text = "0.19"
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
+tiny_http = "0.12"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+chrono = "0.4"
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+muda = "0.21"
+flate2 = "1"
+quick-xml = "0.38"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+libloading = "0.8"
+# App updates: signature checks (Ed25519) and HTTPS downloads.
+ring = "0.17"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
+# The native workspace's copy and paste, on every system (already used by Slint itself; keeps Unicode, no console window on Windows).
+arboard = { version = "3.7", optional = true, default-features = false, features = ["image-data"] }
+if-addrs = "0.15.0"
+# Free disk space for Ready to present (statvfs on Mac; already in the build through other crates).
+libc = "0.2"
+# Listen: sound from a microphone or what the computer plays (WASAPI loopback on Windows, a Core Audio tap on macOS 14.6+).
+cpal = "0.18"
+
+[build-dependencies]
+anyhow = "1"
+slint-build = { version = "1.19", optional = true }
+
+[features]
+# The native workspace window (Slint), built alongside the web one until it's complete:
+# `cargo build --features native-workspace`, then run `present --native`.
+native-workspace = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:i-slint-backend-winit"]
+
+[target.'cfg(windows)'.dependencies]
+# The sync sign-in, kept in Windows Credential Manager; free disk space; the Windows version (registry) for the sync server.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+# Video playback (Media Foundation) and thumbnails on Windows; same version wry already uses.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D10",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    # The sound output for Ready to present? (its name, mute and volume).
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Variant",
+    # The file and folder pickers (Windows' own Open dialog).
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    # PDF pages as pictures (Windows' own PDF reader).
+    "Foundation",
+    "Data_Pdf",
+    "Storage",
+    "Storage_Streams",
+] }
+windows-core = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Hardware acceleration on a Mac: the graphics card through Metal (Apple's own), not OpenGL.
+i-slint-backend-winit = { version = "=1.19.1", optional = true, default-features = false, features = ["renderer-femtovg-wgpu"] }
+# The sync sign-in, kept in the Keychain.
+security-framework = "3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSSavePanel", "NSOpenPanel", "NSPanel", "NSWindow"] }
+objc2 = "0.6"
+block2 = "0.6"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-graphics", "objc2-core-media", "objc2-core-video"] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-foundation = "0.3"

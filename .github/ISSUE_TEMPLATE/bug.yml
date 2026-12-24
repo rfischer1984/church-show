@@ -1,0 +1,49 @@
+name: Report a bug
+description: Something doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Leave out passwords, people's names, email addresses and your server's address, in pictures too. Report security problems privately from the Security tab."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include any error message, word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open a service.
+        2. Click Present.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Church Show version
+      description: Settings → About shows it.
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      placeholder: Windows 11, or a MacBook Air M2 with macOS 15
+    validations:
+      required: true
+  - type: input
+    id: screens
+    attributes:
+      label: Screens
+      description: Include NDI and vMix if you use them.
+      placeholder: One projector and a lobby TV

@@ -1,0 +1,15 @@
+# Listen test tool: plays a recording through Whisper and prints what Listen would suggest.
+# Its own package so the app and the Windows build never need whisper.cpp or CMake.
+[package]
+name = "listentest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+churchshow = { path = "../..", default-features = false }
+whisper-rs = "0.16"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
