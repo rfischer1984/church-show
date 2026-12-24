@@ -91,7 +91,7 @@ fn refresh(store: &Store, publisher: &mut planner::Publisher) {
             data.workspace = None;
             data.unread.clear();
             data.error = None;
-            data.planner = key.and_then(|session| cache::read(&session.planner_path(&store.root)).ok().flatten());
+            data.planner = key.filter(|_| planner::FEATURE).and_then(|session| cache::read(&session.planner_path(&store.root)).ok().flatten());
             data.planner_status.clear();
             data.session = key.cloned();
             changed = true;

@@ -22,7 +22,6 @@ export global TeamsData {
     in property <[string]> libraries: ["My Library"];
     in-out property <int> selected;
     in property <bool> library-busy;
-    in property <bool> manage-members;
     in property <bool> default-to-team: true;
     in property <string> access;
     in property <bool> read-only;
@@ -35,11 +34,15 @@ export global TeamsData {
     in property <string> message;
     in property <bool> busy;
     in property <[TeamPanelRow]> rows;
+    // Settings → Account: the teams, the one shown (its members are in rows), and who can be added to it.
+    in property <[string]> teams;
+    in-out property <int> member-team;
+    in property <[TeamPanelRow]> candidates;
     in property <bool> can-comment;
     in property <string> replying-to;
     in-out property <string> draft;
     callback pick-library(int);
-    callback open-members();
+    callback show-members(int);
     callback lane-comments(int);
     callback choose-default(bool);
     callback apply-live();
@@ -51,23 +54,15 @@ export global TeamsData {
     callback post();
 }
 
-export component TeamSwitcher inherits HorizontalLayout {
-    spacing: 5px;
-    ComboBox {
-        accessible-label: "Library";
-        enabled: !TeamsData.library-busy;
-        horizontal-stretch: 1;
-        model: TeamsData.libraries;
-        current-index <=> TeamsData.selected;
-        selected => { TeamsData.pick-library(self.current-index); }
-    }
-    if TeamsData.manage-members: Btn {
-        ghost: true;
-        icon: "group";
-        label: "Members";
-        enabled: !TeamsData.library-busy;
-        clicked => { TeamsData.open-members(); }
-    }
+// As wide as the sidebar it's in.
+export component TeamSwitcher inherits ComboBox {
+    accessible-label: "Library";
+    enabled: !TeamsData.library-busy;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    model: TeamsData.libraries;
+    current-index <=> TeamsData.selected;
+    selected => { TeamsData.pick-library(self.current-index); }
 }
 
 export component TeamToolbar inherits HorizontalLayout {

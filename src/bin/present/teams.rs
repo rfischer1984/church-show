@@ -171,7 +171,9 @@ pub fn start(account: Arc<Account>, changed: impl Fn() + Send + Sync + 'static) 
         changed: Box::new(changed),
     });
     if STORE.set(store.clone()).is_ok() {
-        planner::start_rehearsal(Arc::downgrade(&store));
+        if planner::FEATURE {
+            planner::start_rehearsal(Arc::downgrade(&store));
+        }
         worker::start(store, jobs);
     }
 }
@@ -227,6 +229,9 @@ pub struct PlannerView {
 
 #[cfg(feature = "native-workspace")]
 pub fn planner_view() -> PlannerView {
+    if !planner::FEATURE {
+        return PlannerView::default();
+    }
     current(|data, workspace| PlannerView {
         available: true,
         enabled: data.planner.as_ref().is_some_and(|prefs| prefs.enabled),

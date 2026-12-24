@@ -239,7 +239,8 @@ fn open(ui: &Ui, ws: &Workspace, panel: Panel, subject: &str) {
             Panel::Comments(..) => "Comments",
             Panel::Versions(_) => "Version History",
             Panel::Move { .. } => "Move to Team",
-            Panel::Members(_) => "Manage Members",
+            // Shown in Settings → Account, not in this window.
+            Panel::Members(_) => "",
         }
         .into(),
     );
@@ -259,6 +260,7 @@ fn open(ui: &Ui, ws: &Workspace, panel: Panel, subject: &str) {
     };
     g.set_subject(subject.into());
     g.set_rows(ModelRc::default());
+    g.set_candidates(ModelRc::default());
     g.set_draft("".into());
     g.set_replying_to("".into());
     g.set_can_comment(false);
@@ -278,6 +280,7 @@ fn close(ws: &Workspace) {
     let g = ws.global::<TeamsData>();
     g.set_panel("".into());
     g.set_rows(ModelRc::default());
+    g.set_candidates(ModelRc::default());
     g.set_draft("".into());
 }
 
@@ -432,11 +435,16 @@ fn load(ui: &Ui, ws: &Workspace, panel: Panel) {
             show_rows(ws, rows, "No saved versions yet.");
         }
         (Panel::Members(team), Reply::Members(members)) => {
+            // Everyone in a team sees who's in it. Leads and admins change it.
+            if !can_manage(&team) {
+                show_members(ws, members, Vec::new(), false, false);
+                return;
+            }
             request(ui, ws, Command::Candidates { team }, move |_, ws, reply| {
                 let Reply::Members(candidates) = reply else {
                     return;
                 };
-                show_members(ws, members, candidates, teams::is_admin());
+                show_members(ws, members, candidates, true, teams::is_admin());
             });
         }
         _ => ws
@@ -465,7 +473,35 @@ fn show_rows(ws: &Workspace, rows: Vec<TeamPanelRow>, empty: &str) {
     g.set_rows(model(rows));
 }
 
-fn show_members(ws: &Workspace, members: Vec<Member>, candidates: Vec<Member>, admin: bool) {
+fn can_manage(team: &str) -> bool {
+    teams::is_admin()
+        || VIEW.with(|view| view.borrow().libraries.iter().any(|t| t.id == team && t.lead))
+}
+
+/// Settings → Account: the members of the team in the library drop-down, or of the first team.
+pub(super) fn show_account_team(ui: &Ui, ws: &Workspace) {
+    let index = VIEW.with(|view| {
+        let active = teams::active_team();
+        view.borrow().libraries.iter().position(|t| Some(&t.id) == active.as_ref())
+    });
+    show_team(ui, ws, index.unwrap_or(0));
+}
+
+fn show_team(ui: &Ui, ws: &Workspace, index: usize) {
+    let Some(team) = VIEW.with(|view| view.borrow().libraries.get(index).cloned()) else {
+        return;
+    };
+    ws.global::<TeamsData>().set_member_team(index as i32);
+    open(ui, ws, Panel::Members(team.id), &team.name);
+}
+
+fn show_members(
+    ws: &Workspace,
+    members: Vec<Member>,
+    candidates: Vec<Member>,
+    manage: bool,
+    admin: bool,
+) {
     let current: HashSet<_> = members.iter().map(|m| m.id.clone()).collect();
     VIEW.with(|view| {
         view.borrow_mut().member_leads = members.iter().map(|m| (m.id.clone(), m.lead)).collect()
@@ -477,7 +513,7 @@ fn show_members(ws: &Workspace, members: Vec<Member>, candidates: Vec<Member>, a
                 &m.id,
                 &m.name,
                 if m.lead { "Team Lead" } else { "Member" },
-                if m.lead && !admin { "" } else { "Remove" },
+                if !manage || (m.lead && !admin) { "" } else { "Remove" },
             );
             if admin {
                 row.options = model(vec!["Member".into(), "Team Lead".into()]);
@@ -485,14 +521,15 @@ fn show_members(ws: &Workspace, members: Vec<Member>, candidates: Vec<Member>, a
             }
             row
         })
-        .chain(
-            candidates
-                .into_iter()
-                .filter(|m| !current.contains(&m.id))
-                .map(|m| row(&m.id, &m.name, "", "Add")),
-        )
         .collect();
-    show_rows(ws, rows, "No team members or available accounts.");
+    ws.global::<TeamsData>().set_candidates(model(
+        candidates
+            .into_iter()
+            .filter(|m| !current.contains(&m.id))
+            .map(|m| row(&m.id, &m.name, "", "Add"))
+            .collect(),
+    ));
+    show_rows(ws, rows, "This team has no members yet.");
 }
 
 fn permission_index(permission: Permission) -> i32 {
@@ -687,7 +724,9 @@ fn act(ui: &Ui, ws: &Workspace, key: String) {
         return;
     }
     let Some(selected) =
-        slint::Model::iter(&g.get_rows()).find(|row| row.key == key && !row.action.is_empty())
+        slint::Model::iter(&g.get_rows())
+            .chain(slint::Model::iter(&g.get_candidates()))
+            .find(|row| row.key == key && !row.action.is_empty())
     else {
         return;
     };
@@ -938,17 +977,9 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     }
     {
         let (ui, weak) = (ui.clone(), ws.as_weak());
-        g.on_open_members(move || {
-            let Some(ws) = weak.upgrade() else { return };
-            let team = VIEW.with(|v| {
-                let v = v.borrow();
-                v.libraries
-                    .iter()
-                    .find(|t| Some(&t.id) == teams::active_team().as_ref())
-                    .cloned()
-            });
-            if let Some(team) = team.filter(|t| t.lead || teams::is_admin()) {
-                open(&ui, &ws, Panel::Members(team.id), &team.name);
+        g.on_show_members(move |index| {
+            if let Some(ws) = weak.upgrade() {
+                show_team(&ui, &ws, index.max(0) as usize);
             }
         });
     }
@@ -1109,15 +1140,13 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         Some(Panel::Versions(service) | Panel::Comments(service, _)) => {
             teams::team_of(&service.id).as_deref() == Some(service.team.as_str())
         }
-        Some(Panel::Members(id)) => libraries
-            .iter()
-            .any(|team| team.id == *id && (team.lead || directory.admin)),
+        Some(Panel::Members(id)) => libraries.iter().any(|team| team.id == *id),
         _ => true,
     });
     if scope_changed || !can_keep_panel {
         close(ws);
     }
-    let (changed, selected, manage) = VIEW.with(|view| {
+    let (changed, selected) = VIEW.with(|view| {
         let mut view = view.borrow_mut();
         let changed = view.libraries != libraries;
         if changed {
@@ -1130,7 +1159,6 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         (
             changed,
             index.map_or(0, |i| i as i32 + 1),
-            index.is_some_and(|i| view.libraries[i].lead || directory.admin),
         )
     });
     if changed {
@@ -1139,11 +1167,29 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
                 .chain(libraries.iter().map(|t| t.name.as_str().into()))
                 .collect(),
         ));
+        g.set_teams(model(
+            libraries.iter().map(|t| t.name.as_str().into()).collect(),
+        ));
+    }
+    if ws.get_settings_open()
+        && ws.global::<super::SettingsData>().get_section() == super::settings::page::ACCOUNT
+    {
+        let shown = VIEW.with(|view| {
+            let view = view.borrow();
+            match &view.panel {
+                Some(Panel::Members(id)) => view.libraries.iter().position(|t| t.id == *id),
+                _ => None,
+            }
+        });
+        match shown {
+            // The list may be in another order now.
+            Some(index) => g.set_member_team(index as i32),
+            None => show_account_team(ui, ws),
+        }
     }
     if !g.get_library_busy() {
         g.set_selected(selected);
     }
-    g.set_manage_members(manage);
     g.set_default_to_team(directory.default_to_team);
     let current = state.borrow().current.clone();
     let service = current.as_deref().and_then(service);
@@ -1251,7 +1297,8 @@ pub(super) fn smoke_step(ws: &Workspace, step: &str) -> bool {
                 g.invoke_pick_library(index as i32);
             }
         }
-        "members" => g.invoke_open_members(),
+        "members" => super::settings::open_at(ws, super::settings::page::ACCOUNT),
+        "team" => g.invoke_show_members(payload.parse().unwrap_or(0)),
         "close" => g.invoke_close_panel(),
         "refresh" => g.invoke_refresh_panel(),
         "lane" => {
@@ -1270,7 +1317,10 @@ pub(super) fn smoke_step(ws: &Workspace, step: &str) -> bool {
                 .rsplit_once(',')
                 .and_then(|(name, index)| Some((name, index.parse::<i32>().ok()?)))
                 .unwrap_or((payload, -1));
-            if let Some(row) = slint::Model::iter(&g.get_rows()).find(|r| r.title == title) {
+            let row = slint::Model::iter(&g.get_rows())
+                .chain(slint::Model::iter(&g.get_candidates()))
+                .find(|r| r.title == title);
+            if let Some(row) = row {
                 if action == "act" {
                     g.invoke_act(row.key);
                 } else {

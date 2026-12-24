@@ -147,10 +147,13 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
         g.on_acct_made_up_done(move || acct.clear_made_up());
     }
     {
-        let (acct, weak) = (a(), ws.as_weak());
+        let (ui, acct, weak) = (ui.clone(), a(), ws.as_weak());
         g.on_section_opened(move |n| {
             if n == ACCOUNT_SECTION {
                 acct.refresh();
+                if let Some(ws) = weak.upgrade() {
+                    super::teams::show_account_team(&ui, &ws);
+                }
             }
             if (n == super::settings::page::ALERTS || n == super::settings::page::STAGE)
                 && let Some(ws) = weak.upgrade()

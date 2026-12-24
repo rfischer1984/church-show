@@ -9,6 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
+/// Planner has been off since 0.87.0: no Settings part, no requests to the server, and a saved choice is left as it is.
+/// Set true to bring it all back.
+pub(super) const FEATURE: bool = false;
+
 const COMPUTER: &str = "/v1/planner/computer";
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

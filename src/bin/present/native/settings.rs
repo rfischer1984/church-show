@@ -421,6 +421,9 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, _mail: &Arc<Mailbox>) {
             fill_templates(&ui, &g);
             ws.set_settings_open(true);
             super::templates::open(&ws);
+            if g.get_section() == page::ACCOUNT {
+                super::teams::show_account_team(&ui, &ws);
+            }
         });
     }
     // Runs `f` on the draft, then shows the result (`refill`: redraw the lists too).

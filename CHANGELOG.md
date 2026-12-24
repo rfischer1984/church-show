@@ -4,6 +4,13 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.87.0 alpha — 2026-12-23
+
+- New: Settings → Account shows who's in each of your teams. Team leads and admins add and remove people there.
+- Improved: The library drop-down now fills the width of the sidebar, so longer team names fit. The Members button next to it has moved to Settings → Account.
+- Improved: Settings → Account no longer shows Church Show Planner, which isn't in use yet. Church Show also stops contacting it in the background. Library sync works as before.
+- Fixed an issue where About could be cut off at the bottom of the list in Settings.
+
 ## 0.86.2 alpha — 2026-12-23
 
 - Improved: The Remote now limits wrong PINs from all devices together, not only from each one. After 30 wrong PINs in 10 minutes, new devices have to wait. Phones you've allowed and devices that already gave the right PIN keep working.

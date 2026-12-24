@@ -4,6 +4,7 @@
 
 import { ScrollView, ComboBox, Slider, TextEdit } from "std-widgets.slint";
 import { Theme, Icon, Btn, ColorPop, CloseKeys } from "theme.slint";
+import { TeamsData } from "teams.slint";
 
 // Another screen (a display or an NDI stream).
 export struct OutRow {
@@ -390,6 +391,7 @@ export global SettingsData {
     in property <bool> acct-sync-problem;
     callback acct-sync-now();
     callback acct-sync-copy();
+    // False hides the Planner part of Account. Off since 0.87.0 (FEATURE in teams/planner.rs).
     in property <bool> planner-available;
     in property <bool> planner-enabled;
     in property <string> planner-status;
@@ -624,7 +626,7 @@ component Nav inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     callback clicked;
-    height: 38px;
+    height: 36px;
     border-radius: 10px;
     background: root.on ? (Theme.brenton ? Theme.selected : @linear-gradient(110deg, (Theme.brenton ? #3bacf045 : #3b71f045) 0%, (Theme.brenton ? #3d8bd914 : #3d6bd914) 100%)) : t.has-hover ? Theme.raised : transparent;
     border-width: 1px;
@@ -679,7 +681,8 @@ export component SettingsPanel inherits CloseKeys {
     }
     Rectangle {
         width: min(664px + 236px, parent.width - 40px);
-        height: min(640px, parent.height - 40px);
+        // Tall enough for the whole list of pages.
+        height: min(660px, parent.height - 40px);
         // Opens like the regular workspace's windows: fades in, rising 7 px (0.18 s).
         property <float> appear: 0;
         init => { self.appear = 1; }
@@ -1608,14 +1611,55 @@ export component SettingsPanel inherits CloseKeys {
                                         Btn { height: 32px; label: SettingsData.acct-syncing ? "Syncing…" : "Sync Now"; enabled: !SettingsData.acct-syncing; clicked => { SettingsData.acct-sync-now(); } }
                                     }
                                 }
-                                Group { text: "Church Show Planner"; }
-                                Box {
+                                // Who's in each team. Leads and admins change it, at once.
+                                if TeamsData.teams.length > 0: VerticalLayout {
+                                    spacing: 10px;
+                                    Group { text: "Team members"; }
+                                    Box {
+                                        Row {
+                                            first: true;
+                                            label: "Team";
+                                            if TeamsData.teams.length > 1: ComboBox {
+                                                accessible-label: "Team";
+                                                width: 260px;
+                                                model: TeamsData.teams;
+                                                current-index <=> TeamsData.member-team;
+                                                selected => { TeamsData.show-members(self.current-index); }
+                                            }
+                                            if TeamsData.teams.length == 1: Text { text: TeamsData.teams[0]; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+                                        }
+                                        for m in TeamsData.rows: Row {
+                                            label: m.title;
+                                            help: m.detail;
+                                            if m.options.length > 0: ComboBox {
+                                                accessible-label: m.title;
+                                                width: 130px;
+                                                model: m.options;
+                                                current-index: m.choice;
+                                                enabled: !TeamsData.busy;
+                                                selected => { TeamsData.choose(m.key, self.current-index); }
+                                            }
+                                            if m.action != "": Btn { height: 32px; ghost: true; label: m.action; enabled: !TeamsData.busy; clicked => { TeamsData.act(m.key); } }
+                                        }
+                                    }
+                                    if TeamsData.message != "": Text { text: TeamsData.message; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                                    if TeamsData.candidates.length > 0: Group { text: "Add to this team"; }
+                                    if TeamsData.candidates.length > 0: Box {
+                                        for m[i] in TeamsData.candidates: Row {
+                                            first: i == 0;
+                                            label: m.title;
+                                            Btn { height: 32px; label: m.action; enabled: !TeamsData.busy; clicked => { TeamsData.act(m.key); } }
+                                        }
+                                    }
+                                }
+                                if SettingsData.planner-available: Group { text: "Church Show Planner"; }
+                                if SettingsData.planner-available: Box {
                                     Row {
                                         first: true;
                                         label: "Use as a presenting computer";
                                         help: "Share this computer’s screen names with your account and report when services and media are ready.";
                                         Switch {
-                                            enabled: SettingsData.planner-available && !SettingsData.acct-working;
+                                            enabled: !SettingsData.acct-working;
                                             on: SettingsData.planner-enabled;
                                             toggled(v) => { SettingsData.planner-share(v, ""); }
                                         }
