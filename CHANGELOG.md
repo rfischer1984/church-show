@@ -4,6 +4,10 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.87.1 alpha — 2026-12-23
+
+- Improved: Settings → General no longer has Background picture. It only changed how the Church Show window looked on your computer, and never showed on your screens. Backgrounds for slides work as before.
+
 ## 0.87.0 alpha — 2026-12-23
 
 - New: Settings → Account shows who's in each of your teams. Team leads and admins add and remove people there.

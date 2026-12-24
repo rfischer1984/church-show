@@ -49,7 +49,6 @@ mod templates;
 mod trivia;
 mod gpu;
 mod settings;
-mod workspace_theme;
 mod shortcuts;
 mod slide_import;
 mod submenu;
@@ -1788,7 +1787,6 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         });
         t
     });
-    workspace_theme::wire(&ws);
     // Windows: a Menu button in the top bar instead of the menu bar.
     ws.set_app_menu_button(cfg!(windows));
     {

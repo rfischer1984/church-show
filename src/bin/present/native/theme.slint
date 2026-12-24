@@ -8,11 +8,9 @@ import "fonts/LeagueSpartan-Bold.ttf";
 
 export global Theme {
     in property <bool> brenton;
-    in property <bool> picture-visible;
-    in property <image> picture;
     out property <color> bg: self.brenton ? #061719 : #141518;
-    out property <brush> pane: self.brenton ? (self.picture-visible ? #17383dd9 : #17383d) : (self.picture-visible ? #1b1c20d9 : #1b1c20);
-    out property <brush> pane-side: self.brenton ? (self.picture-visible ? #102d32df : #102d32) : (self.picture-visible ? #17181bdf : #17181b);
+    out property <brush> pane: self.brenton ? #17383d : #1b1c20;
+    out property <brush> pane-side: self.brenton ? #102d32 : #17181b;
     out property <brush> pane-glow: transparent;
     out property <color> line: self.brenton ? #99d3d82a : #ffffff14;
     out property <color> line2: self.brenton ? #a5dadb45 : #ffffff26;

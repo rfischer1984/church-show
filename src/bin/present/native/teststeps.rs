@@ -666,9 +666,6 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         // The window counts as the one in front (a test run in the background never gets the keys otherwise).
         None if step == "active" => ws.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true)),
         // A pause.
-        Some(("theme", value)) => ws.global::<SettingsData>().invoke_pick_workspace_theme(value == "brenton"),
-        Some(("theme-photo", path)) => ws.global::<SettingsData>().invoke_choose_theme_photo(path.into()),
-        Some(("theme-picture", value)) => ws.global::<SettingsData>().invoke_toggle_theme_photo(value == "on"),
         None if step == "recheck-lanes" => { let _ = proxy.send_event(Ev::RecheckLanes); }
         None if step == "w" => {}
         _ => eprintln!("native test step not understood: {step}"),

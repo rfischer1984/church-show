@@ -263,13 +263,6 @@ export global SettingsData {
     in-out property <bool> color-open;
 
     // General
-    in-out property <bool> theme-photo-available;
-    in-out property <bool> theme-photo-on;
-    in-out property <string> theme-note;
-    callback pick-workspace-theme(bool);
-    callback toggle-theme-photo(bool);
-    in-out property <bool> theme-photo-busy;
-    callback choose-theme-photo(string);
     in-out property <string> presentations-folder;
     in-out property <string> library-dir;
     in-out property <string> settings-path;
@@ -771,24 +764,6 @@ export component SettingsPanel inherits CloseKeys {
                         // ---------------------------------------------------------- General
                         if SettingsData.section == 0: VerticalLayout {
                             spacing: 10px;
-                            Group { text: "Background"; }
-                            Box {
-                                Row {
-                                    first: true;
-                                    label: "Background picture";
-                                    Btn { label: "Choose picture…"; enabled: !SettingsData.theme-photo-busy; clicked => { SettingsData.choose-theme-photo(""); } }
-                                    Switch {
-                                        enabled: SettingsData.theme-photo-available && !SettingsData.theme-photo-busy;
-                                        on: SettingsData.theme-photo-on && SettingsData.theme-photo-available;
-                                        toggled(v) => { SettingsData.toggle-theme-photo(v); }
-                                    }
-                                }
-                                if SettingsData.theme-note != "": Text {
-                                    text: SettingsData.theme-note;
-                                    color: Theme.dim;
-                                    wrap: word-wrap;
-                                }
-                            }
                             Group { text: "Your presentations"; }
                             Box {
                                 Row {
