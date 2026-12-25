@@ -122,7 +122,7 @@ fn write_package(
             .zip
             .by_index(index)
             .context("Cannot open a PowerPoint scratch-copy part")?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         let path = name.strip_suffix('/').unwrap_or(&name);
         ensure!(
             resolve_part("", path).is_some()

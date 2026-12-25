@@ -509,6 +509,14 @@ fn rejects_directory_duplicates_escape_targets_dtd_and_oversized_xml() {
 }
 
 #[test]
+fn refuses_a_flood_of_namespace_declarations() {
+    let flood: String = (0..5_000).map(|i| format!(" xmlns:x{i}=\"u{i}\"")).collect();
+    let xml = |attrs: &str| format!("<a{attrs}><b/></a>").into_bytes();
+    assert!(super::package::parse_utf8_xml(&xml(" xmlns:x=\"u\"")).is_ok());
+    assert!(super::package::parse_utf8_xml(&xml(&flood)).is_err());
+}
+
+#[test]
 fn surfaces_callback_failures_from_the_public_reader() {
     let file = Fixture::new();
     let links = rels(&[("image", "image", "image.png")]);

@@ -42,7 +42,7 @@ fn check_pptx(path: &Path) -> Result<()> {
                 entry.central_header_start() == offset,
                 "Ambiguous PowerPoint package entries"
             );
-            (entry.name().to_ascii_lowercase(), entry.size())
+            (entry.name()?.to_ascii_lowercase(), entry.size())
         };
         central.seek(SeekFrom::Start(offset))?;
         let mut header = [0; 46];
@@ -93,13 +93,13 @@ fn check_relationships(input: impl std::io::BufRead) -> Result<()> {
         match reader.read_event_into(&mut buf)? {
             Event::Start(element) | Event::Empty(element) if !seen_root => {
                 ensure!(
-                    element.local_name().as_ref() == b"Relationships",
+                    element.local_name().as_ref() == "Relationships",
                     "Invalid PowerPoint relationships XML"
                 );
                 seen_root = true;
             }
             Event::Start(element) | Event::Empty(element)
-                if element.local_name().as_ref() == b"Relationship" =>
+                if element.local_name().as_ref() == "Relationship" =>
             {
                 let mut kind = None;
                 let mut mode = None;
@@ -107,13 +107,13 @@ fn check_relationships(input: impl std::io::BufRead) -> Result<()> {
                 for attr in element.attributes() {
                     let attr = attr?;
                     let slot = match attr.key.as_ref() {
-                        b"Type" => &mut kind,
-                        b"TargetMode" => &mut mode,
-                        b"Target" => &mut target,
+                        "Type" => &mut kind,
+                        "TargetMode" => &mut mode,
+                        "Target" => &mut target,
                         _ => continue,
                     };
                     *slot = Some(
-                        attr.decode_and_unescape_value(reader.decoder())?
+                        attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?
                             .into_owned(),
                     );
                 }

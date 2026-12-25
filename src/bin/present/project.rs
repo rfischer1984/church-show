@@ -610,10 +610,10 @@ pub fn extract(path: &Path, root: &Path, places: &Places) -> Result<Manifest> {
         let mut moved = HashMap::new();
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
-            ensure!(seen.insert(entry.name().to_ascii_lowercase()), "Duplicate filename in project");
-            if entry.name() == "manifest.json" { continue; }
+            let name = entry.name()?.into_owned();
+            ensure!(seen.insert(name.to_ascii_lowercase()), "Duplicate filename in project");
+            if name == "manifest.json" { continue; }
             ensure!(!entry.is_symlink(), "Links are not allowed in project files");
-            let name = entry.name().to_string();
             let dest = inside(root, &name)?;
             if entry.is_dir() { std::fs::create_dir_all(dest)?; continue; }
             total = total.checked_add(entry.size()).ok_or_else(|| anyhow::anyhow!("Project is too large"))?;
@@ -757,7 +757,7 @@ mod tests {
         let mut zip = ZipArchive::new(File::open(&project).unwrap()).unwrap();
         let evil = root.join("Evil.finn"); let mut out = ZipWriter::new(File::create(&evil).unwrap());
         for i in 0..zip.len() {
-            let mut e = zip.by_index(i).unwrap(); let name = e.name().to_string(); let mut bytes = Vec::new(); e.read_to_end(&mut bytes).unwrap();
+            let mut e = zip.by_index(i).unwrap(); let name = e.name().unwrap().into_owned(); let mut bytes = Vec::new(); e.read_to_end(&mut bytes).unwrap();
             if name == "manifest.json" {
                 let mut m: Value = serde_json::from_slice(&bytes).unwrap();
                 for l in m["links"].as_array_mut().unwrap() { *l = json!({"name":"gone.png","abs":r"\\evil\s\gone.png","size":9}); }
@@ -803,7 +803,7 @@ mod tests {
         // Small: no media inside, just links.
         assert!(std::fs::metadata(&project).unwrap().len() < 100_000);
         let mut zip = ZipArchive::new(File::open(&project).unwrap()).unwrap();
-        assert!(!zip.file_names().any(|n| n.starts_with("Media/")));
+        assert!(!zip.file_names().any(|n| n.unwrap().starts_with("Media/")));
         let mut bytes = Vec::new(); zip.by_name("manifest.json").unwrap().read_to_end(&mut bytes).unwrap();
         let man: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(man["mode"], "linked"); assert_eq!(man["links"].as_array().unwrap().len(), 2);
@@ -957,7 +957,7 @@ mod tests {
         save(&project,"project-a",input(&file,&asset),true,None).unwrap();
         assert!(file.exists()); assert!(!root.join("Sunday.finn.bcog").exists());
         let mut zip = ZipArchive::new(File::open(&project).unwrap()).unwrap();
-        let names: Vec<_> = zip.file_names().map(String::from).collect();
+        let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         assert_eq!(names.iter().filter(|p| p.starts_with("Media/")).count(),1);
         let mut bytes = Vec::new(); zip.by_name("manifest.json").unwrap().read_to_end(&mut bytes).unwrap();
         let manifest: Value = serde_json::from_slice(&bytes).unwrap();

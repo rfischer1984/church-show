@@ -256,10 +256,10 @@ fn from_xml(text: &str, fallback: &str) -> anyhow::Result<Bible> {
     let mut verse_counter = 0usize;
     let attr = |e: &quick_xml::events::BytesStart, keys: &[&str]| -> Option<String> {
         e.attributes().flatten().find_map(|a| {
-            let k = String::from_utf8_lossy(a.key.as_ref()).to_string();
+            let k = a.key.as_ref();
             keys.iter()
                 .any(|x| k.eq_ignore_ascii_case(x))
-                .then(|| a.unescape_value().map(|v| v.into_owned()).unwrap_or_default())
+                .then(|| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.into_owned()).unwrap_or_default())
         })
     };
     let osis_id = |id: &str| -> Option<(usize, usize, usize)> {
@@ -279,12 +279,12 @@ fn from_xml(text: &str, fallback: &str) -> anyhow::Result<Bible> {
     };
     loop {
         match r.read_event() {
-            Err(e) => anyhow::bail!("XML error: {e}"),
+            Err(e) => anyhow::bail!("XML error: {:#}", anyhow::Error::from(e)),
             Ok(Event::Eof) => break,
             Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
                 let is_empty = matches!(ev, Event::Empty(_));
                 let (Event::Start(e) | Event::Empty(e)) = ev else { unreachable!() };
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
+                let tag = e.local_name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
                     "xmlbible" | "bible" | "osistext" => {
                         if let Some(n) = attr(&e, &["biblename", "translation", "name", "osisidwork"]) {
@@ -328,7 +328,7 @@ fn from_xml(text: &str, fallback: &str) -> anyhow::Result<Bible> {
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
+                let tag = e.local_name().as_ref().to_ascii_lowercase();
                 match tag.as_str() {
                     "verse" | "vers" | "v" => {
                         if in_verse {
@@ -347,12 +347,11 @@ fn from_xml(text: &str, fallback: &str) -> anyhow::Result<Bible> {
                 }
             }
             Ok(Event::Text(t)) if skip == 0 && (in_verse || osis.is_some()) => {
-                buf.push_str(&t.decode().map(|s| s.into_owned()).unwrap_or_default());
+                buf.push_str(&t);
                 buf.push(' ');
             }
             Ok(Event::GeneralRef(rf)) if skip == 0 && (in_verse || osis.is_some()) => {
-                let name = String::from_utf8_lossy(&rf).to_string();
-                buf.push_str(match name.as_str() {
+                buf.push_str(match &*rf {
                     "amp" => "&",
                     "lt" => "<",
                     "gt" => ">",
@@ -422,7 +421,7 @@ pub fn import_bytes(bytes: &[u8], stem: &str) -> anyhow::Result<Vec<Bible>> {
             if f.is_dir() {
                 continue;
             }
-            let name = f.name().to_string();
+            let name = String::from_utf8_lossy(f.name_raw()).into_owned();
             let lower = name.to_ascii_lowercase();
             if lower.starts_with("__macosx/") || lower.rsplit('/').next().is_some_and(|n| n.starts_with('.')) {
                 continue;
@@ -885,6 +884,12 @@ mod tests {
 
     fn kjv() -> Bible {
         (*load("KJV").unwrap()).clone()
+    }
+
+    #[test]
+    fn a_broken_xml_bible_says_what_is_wrong() {
+        let e = import_bytes(b"<bible><b n=\"Genesis\"><c n=\"1\"><v n=\"1\">x</c></b></bible>", "x").unwrap_err();
+        assert!(format!("{e}").contains("expected `</v>`"), "{e}");
     }
 
     #[test]

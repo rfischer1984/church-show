@@ -272,7 +272,7 @@ pub fn parse_state(xml: &str) -> Result<State, String> {
     let mut seen_root = false;
     loop {
         match r.read_event() {
-            Err(e) => return Err(format!("vMix sent something Church Show can't read ({e})")),
+            Err(e) => return Err(format!("vMix sent something Church Show can't read ({:#})", anyhow::Error::from(e))),
             Ok(Event::Eof) => break,
             Ok(ev @ (Event::Start(_) | Event::Empty(_))) => {
                 let (e, empty) = match &ev {
@@ -280,7 +280,7 @@ pub fn parse_state(xml: &str) -> Result<State, String> {
                     Event::Empty(e) => (e, true),
                     _ => unreachable!(),
                 };
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if path.is_empty() {
                     if name != "vmix" {
                         return Err("That address answered, but it isn't vMix.".into());
@@ -290,12 +290,12 @@ pub fn parse_state(xml: &str) -> Result<State, String> {
                 if name == "input" && path.last().map(String::as_str) == Some("inputs") {
                     let mut i = InputInfo { key: String::new(), number: 0, title: String::new(), kind: String::new() };
                     for a in e.attributes().flatten() {
-                        let v = a.unescape_value().map(|v| v.to_string()).unwrap_or_default();
+                        let v = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default();
                         match a.key.as_ref() {
-                            b"key" => i.key = v,
-                            b"number" => i.number = v.parse().unwrap_or(0),
-                            b"title" => i.title = v,
-                            b"type" => i.kind = v,
+                            "key" => i.key = v,
+                            "number" => i.number = v.parse().unwrap_or(0),
+                            "title" => i.title = v,
+                            "type" => i.kind = v,
                             _ => {}
                         }
                     }
@@ -309,7 +309,7 @@ pub fn parse_state(xml: &str) -> Result<State, String> {
                 path.pop();
             }
             Ok(Event::Text(t)) => {
-                let text = t.decode().map(|t| t.trim().to_string()).unwrap_or_default();
+                let text = t.trim().to_string();
                 if path.len() == 2 && path[0] == "vmix" {
                     match path[1].as_str() {
                         "version" => st.version = text,

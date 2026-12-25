@@ -153,7 +153,7 @@ pub(super) fn part_range<R: Read>(
     central: u64,
 ) -> Result<std::ops::Range<u64>> {
     let start = entry.header_start();
-    let data = entry.data_start();
+    let data = entry.data_start().context("Invalid PowerPoint part range")?;
     let end = data
         .checked_add(entry.compressed_size())
         .context("Invalid PowerPoint part range")?;
@@ -373,25 +373,25 @@ impl Node {
     }
 }
 
-fn qualified(ns: ResolveResult<'_>, name: &[u8]) -> Result<String> {
+fn qualified(ns: ResolveResult<'_>, name: &str) -> Result<String> {
     let prefix = match ns {
         ResolveResult::Unbound => "",
         ResolveResult::Unknown(_) => bail!("Undeclared XML namespace prefix"),
         ResolveResult::Bound(uri) => match uri.as_ref() {
-            b"http://schemas.openxmlformats.org/presentationml/2006/main"
-            | b"http://purl.oclc.org/ooxml/presentationml/main" => "p:",
-            b"http://schemas.openxmlformats.org/drawingml/2006/main"
-            | b"http://purl.oclc.org/ooxml/drawingml/main" => "a:",
-            b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-            | b"http://purl.oclc.org/ooxml/officeDocument/relationships" => "r:",
-            b"http://schemas.openxmlformats.org/package/2006/relationships" => "pkg:",
-            b"http://schemas.openxmlformats.org/package/2006/content-types" => "opc:",
-            b"http://schemas.openxmlformats.org/markup-compatibility/2006" => "mc:",
-            b"http://schemas.microsoft.com/office/powerpoint/2010/main" => "p14:",
+            "http://schemas.openxmlformats.org/presentationml/2006/main"
+            | "http://purl.oclc.org/ooxml/presentationml/main" => "p:",
+            "http://schemas.openxmlformats.org/drawingml/2006/main"
+            | "http://purl.oclc.org/ooxml/drawingml/main" => "a:",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships" => "r:",
+            "http://schemas.openxmlformats.org/package/2006/relationships" => "pkg:",
+            "http://schemas.openxmlformats.org/package/2006/content-types" => "opc:",
+            "http://schemas.openxmlformats.org/markup-compatibility/2006" => "mc:",
+            "http://schemas.microsoft.com/office/powerpoint/2010/main" => "p14:",
             _ => "unknown:",
         },
     };
-    Ok(format!("{prefix}{}", std::str::from_utf8(name)?))
+    Ok(format!("{prefix}{name}"))
 }
 
 pub(super) fn decode_xml(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
@@ -430,7 +430,7 @@ pub(super) fn parse_utf8_xml(bytes: &[u8]) -> Result<Node> {
                     count <= 60_000 && nodes.len() <= 64,
                     "PowerPoint XML exceeds structure limits"
                 );
-                let (ns, local) = reader.resolve_element(element.name());
+                let (ns, local) = reader.resolver().resolve_element(element.name());
                 let mut node = Node {
                     name: qualified(ns, local.as_ref())?,
                     bytes: start..start,
@@ -438,17 +438,17 @@ pub(super) fn parse_utf8_xml(bytes: &[u8]) -> Result<Node> {
                 };
                 for attr in element.attributes() {
                     let attr = attr?;
-                    if attr.key.as_ref() == b"xmlns" || attr.key.as_ref().starts_with(b"xmlns:") {
+                    if attr.key.as_ref() == "xmlns" || attr.key.as_ref().starts_with("xmlns:") {
                         continue;
                     }
-                    let (ns, local) = reader.resolve_attribute(attr.key);
+                    let (ns, local) = reader.resolver().resolve_attribute(attr.key);
                     ensure!(
                         node.attrs.len() < 128,
                         "PowerPoint XML element has too many attributes"
                     );
                     node.attrs.push((
                         qualified(ns, local.as_ref())?,
-                        attr.decode_and_unescape_value(reader.decoder())?
+                        attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)?
                             .into_owned(),
                     ));
                 }
@@ -464,12 +464,12 @@ pub(super) fn parse_utf8_xml(bytes: &[u8]) -> Result<Node> {
                 .last_mut()
                 .unwrap()
                 .text
-                .push_str(&value.xml10_content()?),
+                .push_str(&value.xml10_content()),
             Event::CData(value) => nodes
                 .last_mut()
                 .unwrap()
                 .text
-                .push_str(&value.xml10_content()?),
+                .push_str(&value.xml10_content()),
             Event::GeneralRef(value) => {
                 let entity = if let Some(c) = value.resolve_char_ref()? {
                     ensure!(
@@ -479,7 +479,7 @@ pub(super) fn parse_utf8_xml(bytes: &[u8]) -> Result<Node> {
                     );
                     c
                 } else {
-                    match value.decode()?.as_ref() {
+                    match &*value {
                         "amp" => '&',
                         "lt" => '<',
                         "gt" => '>',
