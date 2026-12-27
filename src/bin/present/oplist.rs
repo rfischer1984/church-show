@@ -1243,12 +1243,17 @@ fn read_raw() -> Vec<List> {
 
 /// Recheck a running service by id. A read failure cannot confirm that it was removed.
 pub fn running_service(id: &str) -> anyhow::Result<Option<(List, LibraryScope)>> {
+    Ok(running_list(id)?.filter(|(list, _)| list.is_service()))
+}
+
+/// Recheck the service or playlist on Main by id, as `running_service` does.
+pub fn running_list(id: &str) -> anyhow::Result<Option<(List, LibraryScope)>> {
     let personal = read_personal_checked()?;
     let found = personal.into_iter().find(|list| list.id == id)
         .map(|list| (list, LibraryScope::Personal))
         .or_else(|| crate::teams::lists().into_iter().find(|list| list.id == id)
             .map(|list| (list, LibraryScope::Team)));
-    Ok(project_playback(found.filter(|(list, _)| list.is_service())))
+    Ok(project_playback(found))
 }
 
 /// Section and lane templates that point at a removed template go back to none

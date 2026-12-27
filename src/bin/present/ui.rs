@@ -1184,13 +1184,6 @@ impl Ui {
         self.sync.poke();
         Ok(())
     }
-    /// How far the video on Main is (seconds in, and its length), if one is playing.
-    #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_video_time(&self) -> Option<(f64, f64)> {
-        let g = self.state.lock().unwrap();
-        let v = &g.1["video"];
-        Some((v["pos"].as_f64()?, v["dur"].as_f64().filter(|d| *d > 0.0)?))
-    }
     /// The operator starts a service section's lanes by hand (one with nothing of its own on Main).
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_start_lanes(&self, list: &str, key: &str) {
@@ -1417,16 +1410,6 @@ impl Ui {
     pub(crate) fn native_live_place(&self) -> (String, usize) {
         let s = &self.state.lock().unwrap().1;
         (s["src"].as_str().unwrap_or_default().to_string(), s["index"].as_u64().unwrap_or(0) as usize)
-    }
-    /// Main was taken off the air by hand (see App::held), read without copying the whole state.
-    #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_held(&self) -> bool {
-        self.state.lock().unwrap().1["held"].as_bool() == Some(true)
-    }
-    /// Sends a show command, after whatever the workspace sent before it.
-    #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_cmd(&self, c: crate::Cmd) {
-        let _ = self.proxy.send_event(Ev::Cmd(c));
     }
     /// "Ready to present?" for what the workspace has open (docs/readiness.md).
     #[cfg(feature = "native-workspace")]

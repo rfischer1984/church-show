@@ -32,11 +32,13 @@ mod quickactions;
 mod livesession;
 mod safestart;
 mod applanes;
+mod apploops;
 mod vmix;
 mod appvmix;
 mod channel;
 mod deck;
 mod lanes;
+mod loops;
 mod layers;
 mod lanelist;
 mod ndi;
@@ -311,8 +313,6 @@ pub enum Cmd {
     ToggleAudioPause,
     /// Turns the audio playing down to nothing over a few seconds, then stops it.
     FadeOutAudio,
-    /// A section loop started over: a picture or video that's first doesn't keep the last round's words over it.
-    LoopStartedOver,
     ToggleBlack,
     TogglePause,
     RestartVideo,
@@ -366,7 +366,11 @@ pub struct App {
     channels: Vec<channel::Channel>,
     /// What each screen's lane is doing (see lanes.rs, applanes.rs).
     lanes: lanes::Lanes,
-    /// Where Main was when the lanes were last worked out: (live deck, its version, slide, presenting).
+    /// The service countdown was on Main at the last second.
+    countdown_up: bool,
+    /// The Loop section going round on Main (see loops.rs, apploops.rs).
+    looping: Option<loops::Loop>,
+    /// Where Main was when the lanes and the loop were last worked out: (live deck, its version, slide, presenting).
     lane_sig: Option<(String, u64, usize, bool)>,
     /// The lanes are worked out again on the next pass without Main having moved (a lane, the
     /// screens or the running section changed).
@@ -758,6 +762,18 @@ impl App {
         }
     }
 
+    /// A loop started over: a picture or video that's first doesn't keep the last round's words over it.
+    fn loop_started_over(&mut self) {
+        let picture = self.slides.get(self.index).is_some_and(|s| s.scene.is_none() && s.media.as_ref().is_some_and(|m| m.kind != MediaKind::Audio));
+        if picture && self.main_media && self.media.is_some() && self.shown.is_some() {
+            self.slide_effect = Default::default();
+            self.begin_slide_fade(self.default_transition);
+            self.shown = None;
+            self.slide_cleared = false;
+            self.changed();
+        }
+    }
+
     /// Time's up on a video-style trivia slide: on to the next one of the same trivia
     /// (only while presenting; past its last answer a Loop section takes over).
     fn trivia_tick(&mut self) {
@@ -858,16 +874,6 @@ impl App {
                     self.changed();
                 }
                 self.lane_slides_cleared(true);
-            }
-            Cmd::LoopStartedOver => {
-                let picture = self.slides.get(self.index).is_some_and(|s| s.scene.is_none() && s.media.as_ref().is_some_and(|m| m.kind != MediaKind::Audio));
-                if picture && self.main_media && self.media.is_some() && self.shown.is_some() {
-                    self.slide_effect = Default::default();
-                    self.begin_slide_fade(self.default_transition);
-                    self.shown = None;
-                    self.slide_cleared = false;
-                    self.changed();
-                }
             }
             Cmd::ToggleClearSlide => {
                 if self.shown_is_trivia() {
@@ -1136,7 +1142,6 @@ impl App {
             "main_excluded": self.main_excluded,
             "trivia_up": self.trivia_up(),
             "up": self.on_air(),
-            "held": self.held(),
             "main_label": self.main_label,
             "on_screens": self.on_screens(),
             "main_window": self.settings.lock().unwrap().main_window,
@@ -2816,6 +2821,10 @@ impl ApplicationHandler<Ev> for App {
         self.track_service_playback();
         self.alerts_tick();
         self.trivia_tick();
+        // After the trivia, which goes from a question to its answer by itself.
+        if self.loop_tick() {
+            self.lanes_update();
+        }
         let trivia_moving = self.trivia.is_some() && !self.slide_cleared && !self.black;
         if trivia_moving {
             self.redraw_main();
@@ -2834,7 +2843,9 @@ impl ApplicationHandler<Ev> for App {
                 st.window.request_redraw();
             }
             // The service countdown on the audience screen.
-            if crate::countdown::text().is_some() {
+            // Once more when it ends, so its last number doesn't stay up.
+            let countdown = crate::countdown::text().is_some();
+            if std::mem::replace(&mut self.countdown_up, countdown) || countdown {
                 self.redraw_main();
                 self.preview_dirty.set(true);
             }
@@ -2886,8 +2897,8 @@ impl ApplicationHandler<Ev> for App {
         } else {
             // Refresh connected displays and the stage clock once a second.
             let mut ms = 1000 - chrono::Local::now().timestamp_subsec_millis().min(999) as u64;
-            // Lanes and timed alerts are checked a few times a second.
-            if self.lanes.any() || self.alert.as_ref().is_some_and(|a| a.until.is_some()) || self.stage_msg.as_ref().is_some_and(|m| m.until.is_some()) {
+            // Lanes, loops and timed alerts are checked a few times a second.
+            if self.lanes.any() || self.looping.is_some() || self.alert.as_ref().is_some_and(|a| a.until.is_some()) || self.stage_msg.as_ref().is_some_and(|m| m.until.is_some()) {
                 ms = ms.min(250);
             }
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(ms)));
@@ -3219,6 +3230,8 @@ fn main() -> anyhow::Result<()> {
         bonjour: None,
         channels: Vec::new(),
         lanes: Default::default(),
+        countdown_up: false,
+        looping: None,
         lane_sig: None,
         lane_recheck: false,
         lane_section: None,

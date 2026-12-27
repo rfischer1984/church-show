@@ -4,6 +4,17 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.87.4 alpha — 2026-12-27
+
+- Fixed an issue where a Loop section and its countdown stopped when you opened another service or presentation while presenting.
+- Fixed an issue where the slides you had selected were deselected each time a Loop section moved on.
+- Fixed an issue where a black or cleared screen came back on its own when the service's start time arrived. It now stays that way until you bring it back, then goes to the next section.
+- Fixed an issue where items added to a running Loop section, or removed from it, weren't picked up until the section started again.
+- Fixed an issue where a Loop section with a video could get stuck on the video the second time around.
+- Fixed an issue where Shuffle in a Loop section could leave out some of the slides.
+- Fixed an issue where a slide with a repeating video could stay up for several rounds of the video in a Loop section. It now moves on after the first.
+- Fixed an issue where the service countdown could stay on the screen after it ended.
+
 ## 0.87.3 alpha — 2026-12-26
 
 - Fixed an issue on Mac where double-clicking a .bcog file, or dropping one on the Dock icon, didn't open it in Church Show.

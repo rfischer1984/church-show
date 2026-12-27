@@ -437,6 +437,7 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("entry", n)) => ws.invoke_entry_click(n.parse().unwrap_or(0)),
         Some(("audio", n)) => { if let Some(r) = ws.get_audio().row_data(n.parse().unwrap_or(0)) { ws.invoke_audio_click(r.path, r.live); } }
         // slidepick:i,cmd,shift / entrypick:i,cmd,shift
+        None if step == "picks" => eprintln!("picks: {:?}", ws.get_slides().iter().filter(|c| c.picked).map(|c| c.index).collect::<Vec<_>>()),
         Some(("slidepick", v)) => { let n: Vec<i32> = v.split(',').filter_map(|x| x.parse().ok()).collect(); if n.len() == 3 { ws.invoke_slide_pick(n[0], n[1] == 1, n[2] == 1); } }
         Some(("entrypick", v)) => { let n: Vec<i32> = v.split(',').filter_map(|x| x.parse().ok()).collect(); if n.len() == 3 { ws.invoke_entry_pick(n[0], n[1] == 1, n[2] == 1); } }
         Some(("press", "scripture")) => ws.invoke_open_scripture(false),

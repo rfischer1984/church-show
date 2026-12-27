@@ -469,8 +469,6 @@ impl Channel {
                 self.begin_fade();
                 self.cleared = !self.cleared;
             }
-            // A picture on another screen already replaces the words (see `go`).
-            Cmd::LoopStartedOver => {}
             Cmd::HideMedia => {
                 if self.media.is_some() && !self.media_off {
                     self.begin_fade();

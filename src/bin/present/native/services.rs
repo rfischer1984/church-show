@@ -1,8 +1,7 @@
 //! Services in the native workspace. A service opens in the sidebar to show its sections;
 //! picking one shows only its slides, opens what its kind needs in the bottom panel, and
 //! new things go into it. The section on screen gets a red dot, and the shown section
-//! follows it. While a Loop section is up its slides go round on a timer, with an optional
-//! countdown to the service on the audience screen and the Stage display.
+//! follows it. Loop sections go round in the show itself (loops.rs).
 
 use super::settings::pending;
 use super::{menus, Entry, SettingsData, State, SvcSection, Workspace};
@@ -19,12 +18,8 @@ thread_local! {
     static OPEN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     /// What's on screen: (service source, section key, slide).
     static LIVE: RefCell<Option<(String, String, usize)>> = const { RefCell::new(None) };
-    /// The slide Main went to last (a picture or video counts, words still up over it don't): a loop's own place.
-    static PLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Presenting now (the sidebar's LIVE marks show only then).
     static PRESENTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The Loop section going round: (service source, section key) and its timer.
-    static LOOP: RefCell<Option<LoopRun>> = const { RefCell::new(None) };
     /// The service layout: items listed in the sidebar (false, Items A) or as groups in the grid (true, Items B).
     static GRID_GROUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Grid groups closed up: (service source, item's place in the list).
@@ -309,11 +304,9 @@ fn section_of_slide(ws: &Workspace, state: &Rc<RefCell<State>>, slide: usize) ->
 }
 
 
-/// What's on screen changed: the red dot moves, the shown section follows, and Loop
-/// sections go round (with their countdown).
+/// What's on screen changed: the red dot moves and the shown section follows.
 pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, words: Option<usize>, index: usize, main_item: &(String, u64), presenting: bool) {
     let here = state.borrow().current.as_deref() == Some(src) && src.starts_with("op:");
-    PLACE.with(|p| p.set(index));
     // Main's place in the service. A picture or video leaves the words of an earlier slide up over it, so
     // those words (`words`) only say where Main is when the slide it went to is on other screens.
     let shown = {
@@ -321,8 +314,7 @@ pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State
         let on_main = st.current.as_deref() == Some(main_item.0.as_str()) && st.slide_items.get(index) == Some(&main_item.1);
         if on_main { Some(index) } else { words }
     };
-    // What's up on Main in the service shown; the sidebar marks it LIVE (and loops go
-    // round) only while presenting.
+    // What's up on Main in the service shown; the sidebar marks it LIVE only while presenting.
     let now = shown.filter(|_| here).and_then(|n| section_of_slide(ws, state, n).map(|k| (src.to_string(), k, n)));
     let moved = LIVE.with(|l| {
         let mut l = l.borrow_mut();
@@ -344,178 +336,6 @@ pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State
     if moved || was_presenting != presenting {
         // LIVE marks in the sidebar show only while presenting.
         menus::fill(ui, ws, state, false);
-    }
-    run_timer(ui, ws, state, src, list.as_ref().zip(section.as_ref()), presenting, false);
-}
-
-/// The section on screen's timer: a Loop section's slides go round, and a section with Countdown on (Loop or
-/// not) shows its countdown. Only while presenting. `again`: its settings changed, so it starts afresh.
-fn run_timer(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, live: Option<(&List, &Section)>, presenting: bool, again: bool) {
-    match live.filter(|(_, s)| presenting && (s.kind == SectionKind::Loop || s.countdown)) {
-        Some((l, s)) => {
-            let key = (src.to_string(), s.key());
-            let running = LOOP.with(|r| r.borrow().as_ref().is_some_and(|run| run.key == key));
-            if again || !running {
-                start_loop(ui, ws, state, l, s);
-            }
-        }
-        None => {
-            LOOP.with(|r| r.borrow_mut().take());
-        }
-    }
-}
-
-/// The timer of the section on screen: which one, how, and when the next slide is due.
-pub(super) struct LoopRun {
-    key: (String, String),
-    /// A Loop section: the slides go round. Otherwise the clicker moves them and only the countdown runs.
-    advance: bool,
-    /// The section's slides in order, each with how long it stays up (None: skipped).
-    slides: Vec<(usize, Option<u32>)>,
-    /// The first slide of the section after it (for "go to the next section").
-    after: Option<usize>,
-    opts: crate::oplist::LoopOpts,
-    /// When the service starts (Unix seconds), for "at the start time".
-    start: Option<i64>,
-    shown: usize,
-    /// The loop's own time (for slides without one).
-    every: u32,
-    due: std::time::Instant,
-    _timer: slint::Timer,
-}
-
-/// The countdown lasts as long as the loop.
-impl Drop for LoopRun {
-    fn drop(&mut self) {
-        crate::countdown::set(None, 0);
-    }
-}
-
-/// Starts a Loop section going round: a check twice a second moves on when the slide's
-/// time is up (a video plays to its end first, unless Loop Options says otherwise).
-fn start_loop(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: &List, s: &Section) {
-    let src = format!("op:{}", list.id);
-    let Ok((_, _, deck)) = ui.native_deck(&src) else { return };
-    let entries = crate::oplist::entries_for_slides(&list.items, deck.iter().map(|d| (d.source.as_str(), d.item)));
-    let key = s.key();
-    let mut slides = Vec::new();
-    let mut after = None;
-    for (i, e) in entries.iter().enumerate() {
-        let Some((k, _, entry)) = e else { continue };
-        if *k == key {
-            // Video-style trivia times itself: a loop waits for each question and answer.
-            let own = deck.get(i).and_then(crate::deck::trivia_secs);
-            slides.push((i, (!entry.loop_skip()).then(|| own.or(entry.loop_secs()).unwrap_or(s.every))));
-        } else if !slides.is_empty() && after.is_none() {
-            after = Some(i);
-        }
-    }
-    let start = list.start();
-    let shown = PLACE.with(|p| p.get());
-    let secs = slides.iter().find(|x| x.0 == shown).and_then(|x| x.1).unwrap_or(s.every);
-    let timer = slint::Timer::default();
-    let (ui, weak, state) = (ui.clone(), ws.as_weak(), state.clone());
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
-        if let Some(ws) = weak.upgrade() {
-            loop_tick(&ui, &ws, &state);
-        }
-    });
-    // The old run (if any) goes first, so its countdown clears before this one's is set.
-    LOOP.with(|r| r.borrow_mut().take());
-    crate::countdown::set(start.filter(|_| s.countdown), s.opts.countdown_at);
-    let run = LoopRun { key: (src, key), advance: s.kind == SectionKind::Loop, slides, after, opts: s.opts.clone(), start, shown, every: s.every, due: std::time::Instant::now() + std::time::Duration::from_secs(secs as u64), _timer: timer };
-    LOOP.with(|r| *r.borrow_mut() = Some(run));
-}
-
-fn loop_tick(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
-    use std::time::{Duration, Instant};
-    let Some(src) = LIVE.with(|l| l.borrow().as_ref().map(|x| x.0.clone())) else { return };
-    let shown = PLACE.with(|p| p.get());
-    let mut started_over = false;
-    let go = LOOP.with(|r| {
-        let mut r = r.borrow_mut();
-        let run = r.as_mut()?;
-        // Another list is showing: slides go round only in the service that's up.
-        if run.key.0 != src || state.borrow().current.as_deref() != Some(src.as_str()) {
-            return None;
-        }
-        let every = run.every;
-        let time_of = |i: usize| run.slides.iter().find(|x| x.0 == i).and_then(|x| x.1);
-        // A slide's full time, starting now.
-        let full_time = |i: usize| Instant::now() + Duration::from_secs(time_of(i).unwrap_or(every) as u64);
-        // Picked by hand: its full time starts now.
-        if shown != run.shown {
-            run.shown = shown;
-            run.due = full_time(shown);
-            return None;
-        }
-        // The service's start time came: on to the next section, if Loop Options says so.
-        if run.opts.at_start == 1 && run.start.is_some_and(|t| chrono::Local::now().timestamp() >= t) {
-            run.start = None;
-            return run.after;
-        }
-        // Loop off: the clicker moves the slides.
-        if !run.advance {
-            return None;
-        }
-        // Taken off the air by hand (Clear all, Clear Media, Black, or the slide cleared with nothing else up):
-        // the loop waits, or the next slide would come back up on its own. Clicking a slide starts it again
-        // (its full time from then). A video that ended or a missing picture doesn't stop it.
-        if ui.native_held() {
-            run.due = full_time(shown);
-            return None;
-        }
-        // A video plays to its end first.
-        if !run.opts.videos_timed
-            && let Some((pos, dur)) = ui.native_video_time()
-            && dur - pos > 0.4
-        {
-            run.due = Instant::now() + Duration::from_millis(400);
-            return None;
-        }
-        if Instant::now() < run.due {
-            return None;
-        }
-        let shown_list: Vec<usize> = run.slides.iter().filter(|x| x.1.is_some()).map(|x| x.0).collect();
-        if shown_list.is_empty() {
-            return None;
-        }
-        let next = if run.opts.shuffle && shown_list.len() > 1 {
-            let others: Vec<usize> = shown_list.iter().copied().filter(|i| *i != shown).collect();
-            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as usize).unwrap_or(0);
-            Some(others[n % others.len()])
-        } else {
-            let (next, over) = next_in_loop(&shown_list, shown, run.opts.at_end, run.after);
-            started_over = over;
-            next
-        };
-        match next {
-            Some(n) => {
-                run.shown = n;
-                run.due = Instant::now() + Duration::from_secs(time_of(n).unwrap_or(every) as u64);
-            }
-            // Staying on the last slide: nothing more to do.
-            None => run.due = Instant::now() + Duration::from_secs(3600),
-        }
-        next
-    });
-    if let Some(n) = go.filter(|n| *n != shown) {
-        ws.invoke_show_slide(n as i32);
-        if started_over {
-            ui.native_cmd(crate::Cmd::LoopStartedOver);
-        }
-    }
-}
-
-/// The slide after `shown` in a loop playing in order, and whether the loop starts over with it.
-/// `at_end`: 0 starts over, 1 stays on the last slide, 2 goes on to `after`.
-fn next_in_loop(slides: &[usize], shown: usize, at_end: u8, after: Option<usize>) -> (Option<usize>, bool) {
-    let Some(at) = slides.iter().position(|i| *i == shown) else { return (slides.first().copied(), false) };
-    match (slides.get(at + 1), at_end) {
-        (Some(n), _) => (Some(*n), false),
-        (None, 1) => (None, false),
-        (None, 2) => (after, false),
-        (None, _) => (slides.first().copied(), true),
     }
 }
 
@@ -543,12 +363,6 @@ pub(super) fn wire_loop(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>
             "loop" => l.set_looping(&key, value == "true"),
             _ => l.set_loop_opt(&key, &field, serde_json::from_str(&value).unwrap_or(serde_json::Value::Null)),
         });
-        // The section on screen picks up the change at once (Loop or Countdown turned on or off too).
-        let live = LIVE.with(|l| l.borrow().clone()).filter(|(s, k, _)| *s == src && *k == key);
-        if let Some(l) = live.and_then(|_| list_of(&src)) {
-            let presenting = PRESENTING.with(|p| p.get());
-            run_timer(&ui, &ws, &state, &src, l.section(&key).as_ref().map(|s| (&l, s)), presenting, true);
-        }
     });
 }
 
@@ -963,28 +777,4 @@ pub(super) fn convert_on_open(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<S
         swap(ui.clone(), state.clone(), id.to_string(), c.after.clone(), c.undone.clone()),
         swap(ui.clone(), state.clone(), id.to_string(), c.undone, c.after),
     );
-}
-
-#[cfg(test)]
-mod loop_tests {
-    use super::next_in_loop;
-
-    #[test]
-    fn a_loop_goes_in_order_and_says_when_it_starts_over() {
-        let slides = [4, 5, 7];
-        assert_eq!(next_in_loop(&slides, 4, 0, Some(9)), (Some(5), false));
-        assert_eq!(next_in_loop(&slides, 5, 0, Some(9)), (Some(7), false), "a skipped slide is passed over");
-        assert_eq!(next_in_loop(&slides, 7, 0, Some(9)), (Some(4), true));
-    }
-
-    #[test]
-    fn a_loop_that_stops_or_moves_on_does_not_start_over() {
-        assert_eq!(next_in_loop(&[4, 5], 5, 1, Some(9)), (None, false));
-        assert_eq!(next_in_loop(&[4, 5], 5, 2, Some(9)), (Some(9), false));
-    }
-
-    #[test]
-    fn a_slide_outside_the_loop_leads_to_its_first() {
-        assert_eq!(next_in_loop(&[4, 5], 1, 0, None), (Some(4), false));
-    }
 }

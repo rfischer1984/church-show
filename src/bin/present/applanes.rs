@@ -20,6 +20,7 @@ impl App {
         let main_moved = !last.as_ref().is_some_and(|s| s.0 == self.src && s.2 == self.index && s.3 == presenting);
         self.lane_sig = Some((self.src.clone(), self.deck_gen, self.index, presenting));
         self.lane_recheck = false;
+        self.loop_update(last.as_ref().is_some_and(|s| s.0 == self.src && s.1 != self.deck_gen));
         let live = self.src.strip_prefix("op:").map(str::to_string);
         // Opening another service or a playlist ends the lanes; showing a library presentation, Scripture
         // or media (anything outside the service) leaves them alone.
