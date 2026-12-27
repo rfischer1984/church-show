@@ -311,6 +311,8 @@ pub enum Cmd {
     ToggleAudioPause,
     /// Turns the audio playing down to nothing over a few seconds, then stops it.
     FadeOutAudio,
+    /// A section loop started over: a picture or video that's first doesn't keep the last round's words over it.
+    LoopStartedOver,
     ToggleBlack,
     TogglePause,
     RestartVideo,
@@ -856,6 +858,16 @@ impl App {
                     self.changed();
                 }
                 self.lane_slides_cleared(true);
+            }
+            Cmd::LoopStartedOver => {
+                let picture = self.slides.get(self.index).is_some_and(|s| s.scene.is_none() && s.media.as_ref().is_some_and(|m| m.kind != MediaKind::Audio));
+                if picture && self.main_media && self.media.is_some() && self.shown.is_some() {
+                    self.slide_effect = Default::default();
+                    self.begin_slide_fade(self.default_transition);
+                    self.shown = None;
+                    self.slide_cleared = false;
+                    self.changed();
+                }
             }
             Cmd::ToggleClearSlide => {
                 if self.shown_is_trivia() {
@@ -1825,7 +1837,7 @@ impl App {
         let url = format!("http://{host}:{port}/");
         remote::set_url(&url);
         println!("remote:  {url}        stage: {url}stage");
-        println!("         remote PIN: {pin}   (the Lyrics page and the live words need no PIN)");
+        println!("         the PIN is in Settings → Remote (the Lyrics page and the live words need none)");
         self.pin_required = true;
         // Scanning it opens the remote with the PIN filled in (after "#": it stays on the phone).
         self.remote_qr = qr::svg(&qr::remote_link(&url, Some(&pin)));
@@ -3172,6 +3184,7 @@ fn main() -> anyhow::Result<()> {
     let shared_settings = Arc::new(std::sync::Mutex::new(st));
     let ui = if with_control {
         let ui = ui::Ui::start(proxy.clone(), shared_settings.clone(), lan.clone())?;
+        #[cfg(feature = "sandbox")]
         println!("workspace: {}", ui.url);
         ui.start_update_checks();
         // Clips no service has used for 30 days go to Church Show's Trash (nothing is on the screens yet).
@@ -3191,6 +3204,11 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    // The native workspace makes its event loop later, and attaches these then.
+    if event_loop.is_some() {
+        terminate::attach();
+        open_files::attach();
+    }
     let mut app = App {
         output_on: !src.is_empty() || output_at_launch,
         src,

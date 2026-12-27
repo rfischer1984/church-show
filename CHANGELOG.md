@@ -4,6 +4,15 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.87.3 alpha — 2026-12-26
+
+- Fixed an issue on Mac where double-clicking a .bcog file, or dropping one on the Dock icon, didn't open it in Church Show.
+- Fixed an issue on Mac where quitting from the Dock, logging out or shutting down closed Church Show without asking, even while something was on your screens.
+- Fixed an issue where a Loop section with a picture or video between verses or songs got stuck and never showed the slides after it.
+- Fixed an issue where a verse stayed over the picture on Main when a Loop section started over.
+- Fixed a security issue where the Remote PIN was written to Church Show's log file. If you set your own PIN and have shared a log file, change the PIN in Settings → Remote.
+- Fixed a security issue where a setting meant for testing could save your sign-in in a plain file.
+
 ## 0.87.2 alpha — 2026-12-25
 
 - Improved: Updated the libraries Church Show is built with, including security fixes.

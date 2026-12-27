@@ -22,6 +22,10 @@ For a problem in the sync server, report it to [Church Show Sync](https://github
 
 The Remote, stage display and lyrics pages use plain HTTP on your own network. Someone on the same Wi-Fi with the right tools could read what's sent, including the PIN. Put the Church Show computer and the team's phones on a Wi-Fi network that guests don't use, and don't open the Remote to the internet.
 
+## Who can read your files
+
+A sync server keeps your library so your computers can share it. The connection to it is encrypted, but whoever runs the server can read the files on it. Sign in only to a server run by someone you trust.
+
 ## Versions
 
 Only the newest version gets security fixes.

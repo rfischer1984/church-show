@@ -1053,7 +1053,7 @@ impl Bridge {
         ws.set_presenting(key.presenting);
         mark_live(&ws, &self.state, &key);
         if let Some(ui) = &self.app.ui {
-            services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.cleared && !key.black), &key.main_item, key.presenting);
+            services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.cleared && !key.black), key.index, &key.main_item, key.presenting);
             menus::mark_live(ui, &ws);
             panels::fill_audio_with(ui, &ws, key.audio.as_deref().unwrap_or(""));
         }
@@ -1773,6 +1773,8 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         a.with_taskbar_icon(crate::web::app_icon())
     });
     slint::platform::set_platform(Box::new(builder.build()?)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    crate::terminate::attach();
+    crate::open_files::attach();
 
     let ws = Workspace::new()?;
     // OPENPRESENTER_STALLS=1 (for measuring): logs each time the window stopped answering for over 50 ms.

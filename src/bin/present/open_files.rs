@@ -1,7 +1,7 @@
 //! Files opened from Finder (double-clicking a .bcog, or dropping one on the Dock icon).
 //!
 //! macOS sends these to the app delegate's `application:openURLs:`. winit's delegate
-//! doesn't implement it, so it's added to winit's delegate class here, once the event
+//! doesn't implement it, so `attach` adds it to winit's delegate class, once the event
 //! loop (and with it the class) exists.
 
 use std::path::PathBuf;
@@ -10,8 +10,14 @@ use std::sync::OnceLock;
 type Handler = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
 static HANDLER: OnceLock<Handler> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
+/// What to do with the files. macOS sends none before `attach`.
 pub fn install(handler: Handler) {
+    let _ = HANDLER.set(handler);
+}
+
+/// Starts receiving files. Call it once the event loop exists.
+#[cfg(target_os = "macos")]
+pub fn attach() {
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::sel;
     use objc2_foundation::{NSArray, NSURL};
@@ -23,9 +29,6 @@ pub fn install(handler: Handler) {
         }
     }
 
-    if HANDLER.set(handler).is_err() {
-        return;
-    }
     let Some(cls) = AnyClass::get(c"WinitApplicationDelegate") else {
         return eprintln!("warning: can't receive files opened from Finder (no app delegate class)");
     };
@@ -39,6 +42,4 @@ pub fn install(handler: Handler) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install(handler: Handler) {
-    let _ = HANDLER.set(handler);
-}
+pub fn attach() {}

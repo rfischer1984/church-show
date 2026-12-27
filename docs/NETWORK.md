@@ -122,7 +122,7 @@ show has quit, `404` unknown.
 
 - Editing slides or playlists from another device. The editing API exists only
   on `127.0.0.1` for the app's own window; a networked version will need
-  pairing/auth beyond the 4-digit PIN.
+  pairing/auth beyond the 6-digit PIN.
 - Browsing another computer's presentations (only its Church Show playlists are shared).
 - Turning the remote server off without restarting the app (switching the
   mobile option off stops advertising, but the server stays up until quit).

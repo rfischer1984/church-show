@@ -1,6 +1,6 @@
 [package]
 name = "churchshow"
-version = "0.87.2"
+version = "0.87.3"
 edition = "2024"
 description = "Presentation software for churches and events"
 license = "GPL-3.0-or-later"
@@ -47,6 +47,9 @@ slint-build = { version = "1.19", optional = true }
 # The native workspace window (Slint), built alongside the web one until it's complete:
 # `cargo build --features native-workspace`, then run `present --native`.
 native-workspace = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:i-slint-backend-winit"]
+# Test copies of the app only, never a release: sign-ins may go in a file (OPENPRESENTER_TEST_KEYCHAIN), and the
+# log has the local API's address and code.
+sandbox = []
 
 [target.'cfg(windows)'.dependencies]
 # The sync sign-in, kept in Windows Credential Manager; free disk space; the Windows version (registry) for the sync server.

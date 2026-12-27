@@ -3,10 +3,26 @@
 
 const SERVICE: &str = "Church Show sync";
 
-/// Testing: OPENPRESENTER_TEST_KEYCHAIN keeps sign-ins in a file in the app folder
-/// instead of the real Keychain.
-fn test_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("OPENPRESENTER_TEST_KEYCHAIN").map(|_| churchshow::platform::app_dir().join("test-keychain.json"))
+/// Where sign-ins are kept.
+enum Place {
+    System,
+    /// Test copies (the `sandbox` build feature) with OPENPRESENTER_TEST_KEYCHAIN set.
+    File(std::path::PathBuf),
+    /// OPENPRESENTER_TEST_KEYCHAIN set in a normal build: nothing is saved in a file, and the
+    /// real sign-in stays out of the test.
+    Nowhere,
+}
+
+fn place() -> Place {
+    place_for(std::env::var_os("OPENPRESENTER_TEST_KEYCHAIN").is_some(), cfg!(feature = "sandbox"))
+}
+
+fn place_for(testing: bool, sandbox: bool) -> Place {
+    match (testing, sandbox) {
+        (false, _) => Place::System,
+        (true, true) => Place::File(churchshow::platform::app_dir().join("test-keychain.json")),
+        (true, false) => Place::Nowhere,
+    }
 }
 
 fn test_get(f: &std::path::Path, account: &str) -> Option<String> {
@@ -28,26 +44,29 @@ fn test_set(f: &std::path::Path, account: &str, secret: Option<&str>) {
 }
 
 pub fn get(account: &str) -> Option<String> {
-    match test_file() {
-        Some(f) => test_get(&f, account),
-        None => store::get(account),
+    match place() {
+        Place::System => store::get(account),
+        Place::File(f) => test_get(&f, account),
+        Place::Nowhere => None,
     }
 }
 
 pub fn set(account: &str, secret: &str) -> Result<(), String> {
-    match test_file() {
-        Some(f) => {
+    match place() {
+        Place::System => store::set(account, secret),
+        Place::File(f) => {
             test_set(&f, account, Some(secret));
             Ok(())
         }
-        None => store::set(account, secret),
+        Place::Nowhere => Err("OPENPRESENTER_TEST_KEYCHAIN is set, so this copy of Church Show can't save a sign-in. Start Church Show without it.".into()),
     }
 }
 
 pub fn delete(account: &str) {
-    match test_file() {
-        Some(f) => test_set(&f, account, None),
-        None => store::delete(account),
+    match place() {
+        Place::System => store::delete(account),
+        Place::File(f) => test_set(&f, account, None),
+        Place::Nowhere => {}
     }
 }
 
@@ -143,4 +162,17 @@ mod store {
         Err("Saving the sign-in isn't available on this system.".into())
     }
     pub fn delete(_account: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_test_build_puts_sign_ins_in_a_file() {
+        assert!(matches!(place_for(false, false), Place::System));
+        assert!(matches!(place_for(false, true), Place::System));
+        assert!(matches!(place_for(true, true), Place::File(_)));
+        assert!(matches!(place_for(true, false), Place::Nowhere));
+    }
 }

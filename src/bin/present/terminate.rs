@@ -29,6 +29,11 @@ mod mac {
     /// `handler` runs on the main thread when macOS wants to quit the app; it must not
     /// call into winit directly (send an event instead), then call `reply`.
     pub fn install(handler: Handler) {
+        HANDLER.set(Some(handler));
+    }
+
+    /// Starts answering macOS. Call it once the event loop (and with it winit's delegate class) exists.
+    pub fn attach() {
         use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
         use objc2::sel;
 
@@ -54,7 +59,6 @@ mod mac {
         let Some(cls) = AnyClass::get(c"WinitApplicationDelegate") else {
             return eprintln!("warning: Dock Quit and logout won't ask to save (no app delegate class)");
         };
-        HANDLER.set(Some(handler));
         let f: unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize = should_terminate;
         // SAFETY: the signature matches
         // `- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender`
@@ -65,7 +69,6 @@ mod mac {
             objc2::ffi::class_addMethod(cls as *const AnyClass as *mut AnyClass, sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr())
         };
         if !added.as_bool() {
-            HANDLER.set(None);
             eprintln!("warning: Dock Quit and logout won't ask to save (the app delegate already answers)");
         }
     }
@@ -101,10 +104,12 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{install, pending, reply};
+pub use mac::{attach, install, pending, reply};
 
 #[cfg(not(target_os = "macos"))]
 pub fn install(_handler: Box<dyn Fn()>) {}
+#[cfg(not(target_os = "macos"))]
+pub fn attach() {}
 #[cfg(not(target_os = "macos"))]
 pub fn pending() -> bool {
     false

@@ -1423,6 +1423,11 @@ impl Ui {
     pub(crate) fn native_held(&self) -> bool {
         self.state.lock().unwrap().1["held"].as_bool() == Some(true)
     }
+    /// Sends a show command, after whatever the workspace sent before it.
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_cmd(&self, c: crate::Cmd) {
+        let _ = self.proxy.send_event(Ev::Cmd(c));
+    }
     /// "Ready to present?" for what the workspace has open (docs/readiness.md).
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_readiness(&self, src: &str) -> crate::readiness::Report {

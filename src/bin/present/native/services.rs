@@ -19,6 +19,8 @@ thread_local! {
     static OPEN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     /// What's on screen: (service source, section key, slide).
     static LIVE: RefCell<Option<(String, String, usize)>> = const { RefCell::new(None) };
+    /// The slide Main went to last (a picture or video counts, words still up over it don't): a loop's own place.
+    static PLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Presenting now (the sidebar's LIVE marks show only then).
     static PRESENTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The Loop section going round: (service source, section key) and its timer.
@@ -309,14 +311,16 @@ fn section_of_slide(ws: &Workspace, state: &Rc<RefCell<State>>, slide: usize) ->
 
 /// What's on screen changed: the red dot moves, the shown section follows, and Loop
 /// sections go round (with their countdown).
-pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, shown: Option<usize>, main_item: &(String, u64), presenting: bool) {
+pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, words: Option<usize>, index: usize, main_item: &(String, u64), presenting: bool) {
     let here = state.borrow().current.as_deref() == Some(src) && src.starts_with("op:");
-    // A picture or video on Main is known by its item (it has no slide shown).
-    let shown = shown.or_else(|| {
-        let current = state.borrow().current.clone()?;
-        (main_item.0 == current).then_some(())?;
-        state.borrow().slide_items.iter().position(|i| *i == main_item.1)
-    });
+    PLACE.with(|p| p.set(index));
+    // Main's place in the service. A picture or video leaves the words of an earlier slide up over it, so
+    // those words (`words`) only say where Main is when the slide it went to is on other screens.
+    let shown = {
+        let st = state.borrow();
+        let on_main = st.current.as_deref() == Some(main_item.0.as_str()) && st.slide_items.get(index) == Some(&main_item.1);
+        if on_main { Some(index) } else { words }
+    };
     // What's up on Main in the service shown; the sidebar marks it LIVE (and loops go
     // round) only while presenting.
     let now = shown.filter(|_| here).and_then(|n| section_of_slide(ws, state, n).map(|k| (src.to_string(), k, n)));
@@ -407,7 +411,7 @@ fn start_loop(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: &L
         }
     }
     let start = list.start();
-    let shown = LIVE.with(|l| l.borrow().as_ref().map(|x| x.2)).unwrap_or(0);
+    let shown = PLACE.with(|p| p.get());
     let secs = slides.iter().find(|x| x.0 == shown).and_then(|x| x.1).unwrap_or(s.every);
     let timer = slint::Timer::default();
     let (ui, weak, state) = (ui.clone(), ws.as_weak(), state.clone());
@@ -425,7 +429,9 @@ fn start_loop(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: &L
 
 fn loop_tick(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
     use std::time::{Duration, Instant};
-    let Some((src, shown)) = LIVE.with(|l| l.borrow().as_ref().map(|x| (x.0.clone(), x.2))) else { return };
+    let Some(src) = LIVE.with(|l| l.borrow().as_ref().map(|x| x.0.clone())) else { return };
+    let shown = PLACE.with(|p| p.get());
+    let mut started_over = false;
     let go = LOOP.with(|r| {
         let mut r = r.borrow_mut();
         let run = r.as_mut()?;
@@ -474,21 +480,14 @@ fn loop_tick(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
         if shown_list.is_empty() {
             return None;
         }
-        let at = shown_list.iter().position(|i| *i == shown);
         let next = if run.opts.shuffle && shown_list.len() > 1 {
             let others: Vec<usize> = shown_list.iter().copied().filter(|i| *i != shown).collect();
             let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as usize).unwrap_or(0);
             Some(others[n % others.len()])
         } else {
-            match at.map(|a| a + 1) {
-                Some(n) if n < shown_list.len() => Some(shown_list[n]),
-                Some(_) => match run.opts.at_end {
-                    1 => None,
-                    2 => run.after,
-                    _ => Some(shown_list[0]),
-                },
-                None => Some(shown_list[0]),
-            }
+            let (next, over) = next_in_loop(&shown_list, shown, run.opts.at_end, run.after);
+            started_over = over;
+            next
         };
         match next {
             Some(n) => {
@@ -502,6 +501,21 @@ fn loop_tick(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
     });
     if let Some(n) = go.filter(|n| *n != shown) {
         ws.invoke_show_slide(n as i32);
+        if started_over {
+            ui.native_cmd(crate::Cmd::LoopStartedOver);
+        }
+    }
+}
+
+/// The slide after `shown` in a loop playing in order, and whether the loop starts over with it.
+/// `at_end`: 0 starts over, 1 stays on the last slide, 2 goes on to `after`.
+fn next_in_loop(slides: &[usize], shown: usize, at_end: u8, after: Option<usize>) -> (Option<usize>, bool) {
+    let Some(at) = slides.iter().position(|i| *i == shown) else { return (slides.first().copied(), false) };
+    match (slides.get(at + 1), at_end) {
+        (Some(n), _) => (Some(*n), false),
+        (None, 1) => (None, false),
+        (None, 2) => (after, false),
+        (None, _) => (slides.first().copied(), true),
     }
 }
 
@@ -949,4 +963,28 @@ pub(super) fn convert_on_open(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<S
         swap(ui.clone(), state.clone(), id.to_string(), c.after.clone(), c.undone.clone()),
         swap(ui.clone(), state.clone(), id.to_string(), c.undone, c.after),
     );
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::next_in_loop;
+
+    #[test]
+    fn a_loop_goes_in_order_and_says_when_it_starts_over() {
+        let slides = [4, 5, 7];
+        assert_eq!(next_in_loop(&slides, 4, 0, Some(9)), (Some(5), false));
+        assert_eq!(next_in_loop(&slides, 5, 0, Some(9)), (Some(7), false), "a skipped slide is passed over");
+        assert_eq!(next_in_loop(&slides, 7, 0, Some(9)), (Some(4), true));
+    }
+
+    #[test]
+    fn a_loop_that_stops_or_moves_on_does_not_start_over() {
+        assert_eq!(next_in_loop(&[4, 5], 5, 1, Some(9)), (None, false));
+        assert_eq!(next_in_loop(&[4, 5], 5, 2, Some(9)), (Some(9), false));
+    }
+
+    #[test]
+    fn a_slide_outside_the_loop_leads_to_its_first() {
+        assert_eq!(next_in_loop(&[4, 5], 1, 0, None), (Some(4), false));
+    }
 }
