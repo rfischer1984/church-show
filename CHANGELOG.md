@@ -10,6 +10,7 @@ Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0
 - New: When a new version comes out while Church Show is open, the Update button appears at the top within about a minute. No window opens by itself. This works when your sync server is also where Church Show gets its updates.
 - Improved: Renaming, moving or removing items in a service now syncs right away. So do new, imported and removed presentations, templates and imported songs.
 - Fixed an issue where Church Show kept offering an older update after a newer one came out.
+- Fixed an issue where AI assistants couldn't change a service while Present was off, if an NDI screen was turned on.
 
 ## 0.87.4 alpha — 2026-12-27
 

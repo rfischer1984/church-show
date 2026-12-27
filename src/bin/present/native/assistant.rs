@@ -198,15 +198,15 @@ fn can_edit(id: &str) -> bool {
     !team(id) || crate::teams::can_edit_service(id)
 }
 
-/// The service is on the screens: the main screen shows it while Present is on, or a screen plays one
-/// of its lanes.
+/// The service is on the screens: Present is on, and Main shows it or another screen shows it or one of
+/// its lanes. With Present off, an NDI output still runs on standby, so running alone says nothing.
 fn is_live(state: &Value, id: &str) -> bool {
     let src = format!("op:{id}");
     let lane = format!("lane:{id}#");
     let shows = |v: &Value| v["src"].as_str().is_some_and(|s| s == src || s.starts_with(&lane));
     // Another screen counts only while its output is running (as for updates in ui.rs).
     let running = |c: &Value| state["outputs"].as_array().is_some_and(|o| o.iter().any(|o| o["id"] == c["id"] && o["running"].as_bool() == Some(true)));
-    (state["output"].as_bool() == Some(true) && shows(state)) || state["channels"].as_array().is_some_and(|c| c.iter().any(|c| shows(c) && running(c)))
+    state["output"].as_bool() == Some(true) && (shows(state) || state["channels"].as_array().is_some_and(|c| c.iter().any(|c| shows(c) && running(c))))
 }
 
 /// A service that may be changed now, or why not.
@@ -792,6 +792,11 @@ mod tests {
         // A screen whose output is off still remembers the service: that isn't on the screens.
         let s = json!({ "src": "op:abc", "output": false, "channels": [{ "id": "stream", "src": "op:abc" }], "outputs": [{ "id": "stream", "running": false }] });
         assert!(!is_live(&s, "abc"));
+        // NDI stays connected on standby after Present is turned off.
+        let mut s = json!({ "src": "op:abc", "output": false, "channels": [{ "id": "stream", "src": "op:abc" }], "outputs": [{ "id": "stream", "running": true }] });
+        assert!(!is_live(&s, "abc"));
+        s["output"] = true.into();
+        assert!(is_live(&s, "abc"));
     }
 
     #[test]
