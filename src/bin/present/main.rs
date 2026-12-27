@@ -72,6 +72,7 @@ mod servicesections;
 mod triviagames;
 mod sharedsync;
 mod triviastore;
+mod signal;
 mod sync_client;
 mod versions;
 mod teams;

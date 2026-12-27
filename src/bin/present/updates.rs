@@ -29,6 +29,11 @@ pub fn available() -> bool {
     server().is_some() && key().is_some()
 }
 
+/// Whether this copy may check without being asked.
+fn automatic() -> bool {
+    available() && std::env::var_os("OPENPRESENTER_NO_UPDATES").is_none()
+}
+
 fn key() -> Option<&'static str> {
     UPDATE_KEY.filter(|k| !k.is_empty())
 }
@@ -172,6 +177,8 @@ pub struct View {
     pub failed_check: bool,
     /// The user asked for this (a check, or an install); automatic news stays quiet.
     pub asked: bool,
+    /// Found because the server said so, not at launch: the Update button shows it, and the window stays shut.
+    pub quiet: bool,
 }
 
 /// The network and file work (real, or a test stand-in).
@@ -201,6 +208,18 @@ pub struct Hooks {
 struct Inner {
     phase: Phase,
     asked: bool,
+    quiet: bool,
+}
+
+/// Why Church Show checks for an update.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// The user asked: show "up to date" and problems too.
+    Asked,
+    /// At launch and once a day.
+    Daily,
+    /// The server said there may be a new version.
+    Signalled,
 }
 
 pub struct Updater {
@@ -208,20 +227,22 @@ pub struct Updater {
     cancel: AtomicBool,
     io: Box<dyn Io>,
     hooks: Hooks,
+    /// The public key releases must be signed with.
+    key: Option<String>,
 }
 
 impl Updater {
     pub fn new(hooks: Hooks) -> Arc<Updater> {
-        Updater::with_io(hooks, Box::new(RealIo))
+        Updater::with_io(hooks, Box::new(RealIo), key().map(str::to_string))
     }
 
-    pub fn with_io(hooks: Hooks, io: Box<dyn Io>) -> Arc<Updater> {
-        Arc::new(Updater { inner: Mutex::new(Inner { phase: Phase::Idle, asked: false }), cancel: AtomicBool::new(false), io, hooks })
+    pub fn with_io(hooks: Hooks, io: Box<dyn Io>, key: Option<String>) -> Arc<Updater> {
+        Arc::new(Updater { inner: Mutex::new(Inner { phase: Phase::Idle, asked: false, quiet: false }), cancel: AtomicBool::new(false), io, hooks, key })
     }
 
     pub fn view(&self) -> View {
         let g = self.inner.lock().unwrap();
-        let mut v = View { kind: Kind::Idle, version: String::new(), notes: String::new(), size: 0, done: 0, message: String::new(), failed_check: false, asked: g.asked };
+        let mut v = View { kind: Kind::Idle, version: String::new(), notes: String::new(), size: 0, done: 0, message: String::new(), failed_check: false, asked: g.asked, quiet: g.quiet };
         let mut rel = |r: &Release| {
             v.version = r.version.clone();
             v.size = r.size;
@@ -279,7 +300,7 @@ impl Updater {
             Kind::Failed => "failed",
         };
         serde_json::json!({ "state": state, "version": v.version, "notes": v.notes, "size": v.size, "done": v.done, "total": v.size,
-            "message": v.message, "checking": v.failed_check, "manual": v.asked, "current": current_version(), "live": live })
+            "message": v.message, "checking": v.failed_check, "manual": v.asked, "quiet": v.quiet, "current": current_version(), "live": live })
     }
 
     fn set(&self, phase: Phase) {
@@ -290,12 +311,30 @@ impl Updater {
     /// Asks the server for a newer version. `asked`: the user asked (show "up to date" and
     /// problems); automatic checks only ever add news.
     pub fn check(self: &Arc<Self>, asked: bool) {
+        self.look(if asked { Why::Asked } else { Why::Daily });
+    }
+
+    /// The server said there may be a new version. What's found shows quietly.
+    pub fn check_signalled(self: &Arc<Self>) {
+        if automatic() {
+            self.look(Why::Signalled);
+        }
+    }
+
+    fn look(self: &Arc<Self>, why: Why) {
+        let asked = why == Why::Asked;
+        // An automatic check leaves an offer, or the answer to the user's own check, where it is. Only a version
+        // newer than this one replaces it.
+        let mut shown = None;
         {
             let mut g = self.inner.lock().unwrap();
             match &g.phase {
-                Phase::Idle | Phase::UpToDate | Phase::Failed { retry: Retry::Check, .. } => {}
+                Phase::Idle => {}
+                Phase::UpToDate | Phase::Failed { retry: Retry::Check, .. } if asked => {}
+                Phase::UpToDate | Phase::Failed { retry: Retry::Check, .. } => shown = Some(current_version().to_string()),
                 // An offer the user hasn't acted on can be refreshed by asking.
                 Phase::Available(_) if asked => {}
+                Phase::Available(r) => shown = Some(r.version.clone()),
                 // Something is under way or waiting: show it.
                 _ => {
                     if asked {
@@ -306,8 +345,11 @@ impl Updater {
                     return;
                 }
             }
-            g.asked = asked;
-            g.phase = Phase::Checking;
+            if shown.is_none() {
+                g.asked = asked;
+                g.quiet = why == Why::Signalled;
+                g.phase = Phase::Checking;
+            }
         }
         if asked {
             (self.hooks.changed)();
@@ -316,7 +358,7 @@ impl Updater {
         std::thread::spawn(move || {
             let skip = (me.hooks.skipped)();
             let next = match me.io.latest() {
-                Ok(Some(r)) if newer(&r.version, current_version()).is_gt() && (asked || skip.as_deref() != Some(r.version.as_str())) => match key().ok_or_else(|| NO_UPDATES.to_string()).and_then(|k| r.trusted(k)) {
+                Ok(Some(r)) if newer(&r.version, current_version()).is_gt() && (asked || skip.as_deref() != Some(r.version.as_str())) => match me.key.as_deref().ok_or_else(|| NO_UPDATES.to_string()).and_then(|k| r.trusted(k)) {
                     Ok(()) => Phase::Available(r),
                     Err(e) => {
                         eprintln!("warning: update {}: {e}", r.version);
@@ -332,7 +374,24 @@ impl Updater {
                 }
             };
             let mut g = me.inner.lock().unwrap();
-            if g.phase == Phase::Checking {
+            if !asked && shown.is_none() && g.phase == Phase::Checking && g.asked && next == Phase::Idle {
+                // The user asked while this check ran, so they get a full answer.
+                g.phase = Phase::Idle;
+                drop(g);
+                me.look(Why::Asked);
+                return;
+            }
+            let take = match (&shown, &g.phase, &next) {
+                (None, Phase::Checking, _) => true,
+                // Still on offer, or put away for later, but not being installed.
+                (Some(old), Phase::Available(_) | Phase::Idle | Phase::UpToDate | Phase::Failed { retry: Retry::Check, .. }, Phase::Available(new)) if newer(&new.version, old).is_gt() => {
+                    g.asked = false;
+                    g.quiet = why == Why::Signalled;
+                    true
+                }
+                _ => false,
+            };
+            if take {
                 g.phase = next;
                 drop(g);
                 (me.hooks.changed)();
@@ -482,7 +541,7 @@ impl Updater {
 
     /// Checks at launch (after a short wait) and then once a day while `enabled` says so.
     pub fn start_daily(self: &Arc<Self>, enabled: impl Fn() -> bool + Send + 'static) {
-        if !available() {
+        if !automatic() {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -490,7 +549,7 @@ impl Updater {
             std::thread::sleep(Duration::from_secs(15));
             loop {
                 let Some(me) = weak.upgrade() else { return };
-                if enabled() && std::env::var_os("OPENPRESENTER_NO_UPDATES").is_none() {
+                if enabled() && automatic() {
                     me.check(false);
                 }
                 drop(me);
@@ -783,13 +842,22 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    fn signed(version: &str) -> (Release, String) {
-        let rng = ring::rand::SystemRandom::new();
-        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    fn key_pair() -> ring::signature::Ed25519KeyPair {
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
+    }
+
+    fn public(pair: &ring::signature::Ed25519KeyPair) -> String {
         use ring::signature::KeyPair;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let key = b64.encode(pair.public_key().as_ref());
+        base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref())
+    }
+
+    fn signed(version: &str) -> (Release, String) {
+        let pair = key_pair();
+        (signed_by(&pair, version), public(&pair))
+    }
+
+    fn signed_by(pair: &ring::signature::Ed25519KeyPair, version: &str) -> Release {
         let mut r = Release {
             app: APP_ID.into(),
             platform: platform().into(),
@@ -801,8 +869,8 @@ mod tests {
             signature: String::new(),
             url: "/x".into(),
         };
-        r.signature = b64.encode(pair.sign(&r.signed_message()).as_ref());
-        (r, key)
+        r.signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(&r.signed_message()).as_ref());
+        r
     }
 
     #[test]
@@ -861,14 +929,14 @@ mod tests {
 
     /// Stand-in network and files: `finish` calls are counted.
     struct FakeIo {
-        latest: Option<Release>,
+        latest: Arc<Mutex<Option<Release>>>,
         finishes: Arc<AtomicUsize>,
         reopened: Arc<AtomicBool>,
     }
 
     impl Io for FakeIo {
         fn latest(&self) -> Result<Option<Release>, String> {
-            Ok(self.latest.clone())
+            Ok(self.latest.lock().unwrap().clone())
         }
         fn download(&self, _r: &Release, progress: &dyn Fn(u64), _c: &AtomicBool) -> Result<PathBuf, Option<String>> {
             progress(10);
@@ -890,29 +958,52 @@ mod tests {
         quits: Arc<AtomicUsize>,
         finishes: Arc<AtomicUsize>,
         reopened: Arc<AtomicBool>,
+        latest: Arc<Mutex<Option<Release>>>,
+        skipped: Arc<Mutex<Option<String>>>,
+        pair: ring::signature::Ed25519KeyPair,
+    }
+
+    impl Rig {
+        /// The server lists this version from now on.
+        fn publish(&self, version: &str) {
+            *self.latest.lock().unwrap() = Some(signed_by(&self.pair, version));
+        }
+
+        fn offers(&self, version: &str) {
+            for _ in 0..200 {
+                let v = self.up.view();
+                if v.kind == Kind::Available && v.version == version {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("never offered {version}; now {:?}", self.up.view());
+        }
     }
 
     /// An updater whose server offers `version` signed with the built-in key's stand-in.
     fn rig(available: bool) -> Rig {
         let (live, quits, finishes, reopened) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-        let (l, q) = (live.clone(), quits.clone());
+        let (latest, skipped) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None::<String>)));
+        let (l, q, s) = (live.clone(), quits.clone(), skipped.clone());
+        let pair = key_pair();
         let hooks = Hooks {
             changed: Box::new(|| {}),
             quit: Box::new(move || {
                 q.fetch_add(1, Ordering::SeqCst);
             }),
             live: Box::new(move || l.load(Ordering::SeqCst)),
-            skipped: Box::new(|| None),
+            skipped: Box::new(move || s.lock().unwrap().clone()),
             skip: Box::new(|_| {}),
         };
-        let io = FakeIo { latest: None, finishes: finishes.clone(), reopened: reopened.clone() };
-        let up = Updater::with_io(hooks, Box::new(io));
+        let io = FakeIo { latest: latest.clone(), finishes: finishes.clone(), reopened: reopened.clone() };
+        let up = Updater::with_io(hooks, Box::new(io), Some(public(&pair)));
         if available {
             // Skip the signature step: put the offer in place as a check would.
             let (r, _) = signed("9.9.9");
             up.inner.lock().unwrap().phase = Phase::Available(r);
         }
-        Rig { up, live, quits, finishes, reopened }
+        Rig { up, live, quits, finishes, reopened, latest, skipped, pair }
     }
 
     fn wait_for(up: &Updater, kind: Kind) {
@@ -971,6 +1062,87 @@ mod tests {
         assert_eq!(r.up.view().kind, Kind::Waiting);
         r.up.finish_on_quit();
         assert!(!r.reopened.load(Ordering::SeqCst), "goes in at the next quit, without reopening");
+    }
+
+    #[test]
+    fn a_signalled_version_is_offered_quietly_and_a_daily_one_isnt() {
+        let r = rig(false);
+        r.publish("9.9.8");
+        r.up.look(Why::Signalled);
+        r.offers("9.9.8");
+        assert!(r.up.view().quiet && !r.up.view().asked);
+        r.up.dismiss();
+        r.up.look(Why::Daily);
+        r.offers("9.9.8");
+        assert!(!r.up.view().quiet);
+    }
+
+    #[test]
+    fn a_newer_version_replaces_an_offer_that_wasnt_acted_on() {
+        for why in [Why::Signalled, Why::Daily] {
+            let r = rig(false);
+            r.publish("9.9.8");
+            r.up.look(Why::Daily);
+            r.offers("9.9.8");
+            r.publish("9.9.7");
+            r.up.look(why);
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(r.up.view().version, "9.9.8", "an older version never replaces it");
+            r.publish("9.9.9");
+            r.up.look(why);
+            r.offers("9.9.9");
+            assert_eq!(r.up.view().quiet, why == Why::Signalled);
+        }
+    }
+
+    #[test]
+    fn a_signal_never_disturbs_an_update_being_installed() {
+        let r = rig(false);
+        r.publish("9.9.8");
+        r.up.look(Why::Daily);
+        r.offers("9.9.8");
+        r.up.install(When::OnQuit);
+        wait_for(&r.up, Kind::Waiting);
+        r.publish("9.9.9");
+        r.up.look(Why::Signalled);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!((r.up.view().kind, r.up.view().version.as_str()), (Kind::Waiting, "9.9.8"));
+    }
+
+    #[test]
+    fn a_signal_respects_a_skipped_version_and_bad_signatures() {
+        let r = rig(false);
+        *r.skipped.lock().unwrap() = Some("9.9.8".into());
+        r.publish("9.9.8");
+        r.up.look(Why::Signalled);
+        wait_for(&r.up, Kind::Idle);
+        *r.latest.lock().unwrap() = Some(signed("9.9.9").0);
+        r.up.look(Why::Signalled);
+        wait_for(&r.up, Kind::Idle); // Signed by someone else.
+    }
+
+    #[test]
+    fn asking_during_an_automatic_check_still_gets_an_answer() {
+        let r = rig(false);
+        let hold = r.latest.lock().unwrap();
+        r.up.look(Why::Signalled);
+        r.up.look(Why::Asked);
+        drop(hold);
+        wait_for(&r.up, Kind::UpToDate);
+    }
+
+    #[test]
+    fn an_automatic_check_leaves_the_users_answer_up_until_theres_news() {
+        let r = rig(false);
+        r.up.look(Why::Asked);
+        wait_for(&r.up, Kind::UpToDate);
+        r.up.look(Why::Signalled);
+        assert_eq!(r.up.view().kind, Kind::UpToDate);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(r.up.view().kind, Kind::UpToDate);
+        r.publish("9.9.9");
+        r.up.look(Why::Signalled);
+        r.offers("9.9.9");
     }
 
     #[test]

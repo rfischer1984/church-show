@@ -110,14 +110,7 @@ struct Store {
 
 impl Store {
     fn client_session(&self) -> Option<(Client, Session)> {
-        let view = self.account.view();
-        if !view.signed_in || view.busy == Some(crate::account::Job::SigningOut) {
-            return None;
-        }
-        let client = self.account.signed_in_client()?;
-        if client.server != view.server {
-            return None;
-        }
+        let client = self.account.staying_client()?;
         let session = Session::for_client(&client)?;
         Some((client, session))
     }
@@ -273,7 +266,7 @@ pub fn set_planner_sharing(enabled: bool, team: Option<&str>) -> Result<()> {
         data.planner = Some(prefs);
         data.planner_status = "Waiting for SuiteSpot…".into();
     }
-    refresh_templates();
+    check_soon();
     (store.changed)();
     Ok(())
 }
@@ -324,7 +317,8 @@ pub fn template_scope() -> Option<(String, String, String)> {
     })
 }
 
-pub fn refresh_templates() {
+/// Checks the server for team changes soon, instead of at the next 30-second check.
+pub fn check_soon() {
     if let Some(store) = STORE.get() {
         let _ = store.wake.send(worker::Job::Refresh);
     }

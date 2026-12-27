@@ -25,7 +25,7 @@ impl Window {
         match v.kind {
             Kind::Idle => { self.open = false; self.dismissed = None; },
             Kind::Restarting => self.open = true,
-            _ if !live && !mine && (v.asked || v.kind == Kind::Available) => self.open = true,
+            _ if !live && !mine && (v.asked || (v.kind == Kind::Available && !v.quiet)) => self.open = true,
             _ => {}
         }
     }
@@ -220,7 +220,7 @@ mod tests {
     use super::*;
 
     fn view(kind: Kind, asked: bool) -> View {
-        View { kind, version: "9.9.9".into(), notes: String::new(), size: 10, done: 0, message: String::new(), failed_check: false, asked }
+        View { kind, version: "9.9.9".into(), notes: String::new(), size: 10, done: 0, message: String::new(), failed_check: false, asked, quiet: false }
     }
 
     #[test]
@@ -230,6 +230,20 @@ mod tests {
         assert!(!w.open, "never pops up during a service");
         w.follow(&view(Kind::Available, false), false);
         assert!(w.open, "opens once the screens are clear");
+    }
+
+    #[test]
+    fn a_quiet_offer_waits_for_the_update_button() {
+        let mut w = Window::default();
+        let quiet = View { quiet: true, ..view(Kind::Available, false) };
+        w.follow(&quiet, false);
+        assert!(!w.open);
+        w.open = true; // The Update button.
+        w.follow(&quiet, false);
+        assert!(w.open);
+        w.close(&quiet);
+        w.follow(&View { quiet: true, ..view(Kind::Downloading, true) }, false);
+        assert!(w.open, "what the user started shows");
     }
 
     #[test]

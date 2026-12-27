@@ -4,6 +4,13 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.88.0 alpha — unreleased
+
+- New: Changes from your other computers and your team now arrive within a few seconds. Before, they could take 30 seconds. This needs Church Show Sync 0.23.0 or later on your sync server. With an older server, syncing works as before.
+- New: When a new version comes out while Church Show is open, the Update button appears at the top within about a minute. No window opens by itself. This works when your sync server is also where Church Show gets its updates.
+- Improved: Renaming, moving or removing items in a service now syncs right away. So do new, imported and removed presentations, templates and imported songs.
+- Fixed an issue where Church Show kept offering an older update after a newer one came out.
+
 ## 0.87.4 alpha — 2026-12-27
 
 - Fixed an issue where a Loop section and its countdown stopped when you opened another service or presentation while presenting.

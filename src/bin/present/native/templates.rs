@@ -53,7 +53,7 @@ pub(super) fn open(ws: &Workspace) {
     SETTINGS.with_borrow_mut(|s| s.draft = None);
     fill(ws);
     if teams::template_scope().is_some() {
-        teams::refresh_templates();
+        teams::check_soon();
     }
 }
 
@@ -341,7 +341,7 @@ pub(super) fn wire(ws: &Workspace) {
 pub(super) fn new_service_options(ws: &Workspace, fallback_name: &str) {
     refresh_service_options(ws, fallback_name, true);
     if teams::template_scope().is_some() && ws.get_svc_templates().row_count() == 0 {
-        teams::refresh_templates();
+        teams::check_soon();
     }
 }
 

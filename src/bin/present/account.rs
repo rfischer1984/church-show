@@ -107,6 +107,18 @@ impl Account {
         Some(self.client())
     }
 
+    /// The same, but also None while this computer is signing out.
+    pub fn staying_client(&self) -> Option<Client> {
+        let server = {
+            let v = self.view.lock().unwrap();
+            if !v.signed_in || v.busy == Some(Job::SigningOut) {
+                return None;
+            }
+            v.server.clone()
+        };
+        self.signed_in_client().filter(|c| c.server == server)
+    }
+
     pub fn device_name(&self) -> String {
         self.device_name.clone()
     }

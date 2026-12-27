@@ -21,6 +21,7 @@ pub(super) fn start(store: Arc<Store>, jobs: mpsc::Receiver<Job>) {
         let mut last_session = None;
         let mut publisher = planner::Publisher::default();
         let mut next_refresh = Instant::now();
+        let mut waiting = None;
         loop {
             let session = store.client_session().map(|(_, session)| session);
             if session != last_session || Instant::now() >= next_refresh {
@@ -28,8 +29,15 @@ pub(super) fn start(store: Arc<Store>, jobs: mpsc::Receiver<Job>) {
                 last_session = session;
                 next_refresh = Instant::now() + Duration::from_secs(30);
             }
-            match jobs.recv_timeout(Duration::from_secs(1)) {
-                Ok(Job::Refresh) => next_refresh = Instant::now(),
+            let job = match waiting.take() {
+                Some(job) => Ok(job),
+                None => jobs.recv_timeout(Duration::from_secs(1)),
+            };
+            match job {
+                Ok(Job::Refresh) => {
+                    waiting = after_refreshes(&jobs);
+                    next_refresh = Instant::now();
+                }
                 Ok(Job::PersonalReady(session, epoch, services)) => {
                     if let Some((client, current)) = store.client_session()
                         && current == session
@@ -79,6 +87,12 @@ pub(super) fn start(store: Arc<Store>, jobs: mpsc::Receiver<Job>) {
             }
         }
     });
+}
+
+/// One refresh covers every request for one that came before it, so slow refreshes never pile up.
+/// Returns the job behind them, if there is one.
+fn after_refreshes(jobs: &mpsc::Receiver<Job>) -> Option<Job> {
+    jobs.try_iter().find(|job| !matches!(job, Job::Refresh))
 }
 
 fn refresh(store: &Store, publisher: &mut planner::Publisher) {
@@ -718,4 +732,25 @@ fn execute(store: &Store, queued: &Session, mut command: wire::Command) -> Resul
         let _ = store.wake.send(Job::Refresh);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_refreshes_become_one_and_other_jobs_keep_their_place() {
+        let (send, jobs) = mpsc::channel();
+        let session = Session { server: "s".into(), fingerprint: "f".into() };
+        let (done, _answer) = mpsc::sync_channel(1);
+        let moved = cache::PersonalMove { team: "t".into(), service: "one".into(), fingerprint: "f".into() };
+        for _ in 0..5 {
+            send.send(Job::Refresh).unwrap();
+        }
+        send.send(Job::Confirm(session, moved, done)).unwrap();
+        send.send(Job::Refresh).unwrap();
+        assert!(matches!(after_refreshes(&jobs), Some(Job::Confirm(..))));
+        assert!(matches!(jobs.try_recv(), Ok(Job::Refresh)), "what came later is still there");
+        assert!(after_refreshes(&jobs).is_none());
+    }
 }

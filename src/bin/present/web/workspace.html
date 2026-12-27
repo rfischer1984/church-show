@@ -1878,7 +1878,7 @@ function renderUpdate(u) {
   const key = st + (u.version || "");
   if (st === "idle") { updShown = false; for (const key of Object.keys(updDismissed)) delete updDismissed[key]; }
   else if (st === "restarting") updShown = true;
-  else if (!u.live && !updDismissed[key] && (u.manual || st === "available")) updShown = true;
+  else if (!u.live && !updDismissed[key] && (u.manual || (st === "available" && !u.quiet))) updShown = true;
   const chip = $("b-update");
   const news = ["available", "downloading", "installing", "waiting"].includes(st);
   chip.hidden = !news || updShown;

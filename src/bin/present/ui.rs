@@ -856,6 +856,20 @@ impl Ui {
         let settings = self.settings.clone();
         self.updater.start_daily(move || settings.lock().unwrap().auto_update);
         self.sync.start();
+        let (account, sync, updater, settings) = (self.account.clone(), self.sync.clone(), self.updater.clone(), self.settings.clone());
+        crate::signal::start(crate::signal::Hooks {
+            client: Box::new(move || account.staying_client()),
+            library: Box::new(move || sync.poke()),
+            teams: Box::new(crate::teams::check_soon),
+            release: Box::new(move |server| {
+                // Only the server this build gets its updates from can say there's a new one.
+                let ours = crate::updates::server().is_some_and(|s| s.trim_end_matches('/') == server);
+                let wanted = settings.lock().unwrap().auto_update;
+                if ours && wanted {
+                    updater.check_signalled();
+                }
+            }),
+        });
     }
 
     /// New live preview frame (any size; scaled down here).
@@ -1001,7 +1015,7 @@ impl Ui {
         self.lan.set_manual(new.manual_peers.clone());
         let _ = self.proxy.send_event(Ev::Settings);
         if old.screens_here() != new.screens_here() {
-            crate::teams::refresh_templates();
+            crate::teams::check_soon();
         }
         let restart = old.remote_port != new.remote_port || old.remote_pin != new.remote_pin;
         Ok((new, restart))
@@ -1347,11 +1361,15 @@ impl Ui {
     /// A new template (Settings → Templates): blank, or a copy of the template at `from`. Returns its path.
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_template_new(&self, name: &str, from: Option<&str>) -> anyhow::Result<PathBuf> {
-        churchshow::themes::create(&self.templates_dir(), name, from.map(Path::new))
+        let path = churchshow::themes::create(&self.templates_dir(), name, from.map(Path::new))?;
+        self.sync.poke();
+        Ok(path)
     }
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_template_rename(&self, path: &str, name: &str) -> anyhow::Result<PathBuf> {
-        churchshow::themes::rename(&self.templates_dir(), path, name)
+        let path = churchshow::themes::rename(&self.templates_dir(), path, name)?;
+        self.sync.poke();
+        Ok(path)
     }
     /// The names of the screens whose look uses the template at `path`.
     #[cfg(feature = "native-workspace")]
@@ -1550,7 +1568,6 @@ impl Ui {
     fn change_lists<T>(&self, f: impl FnOnce(&mut Vec<crate::oplist::List>) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let out = crate::oplist::update(f)?;
         self.playlists_changed();
-        self.sync.poke();
         Ok(out)
     }
     /// Adds a source (verses, a song, a presentation) to a playlist or service (`key` is its
@@ -1628,7 +1645,6 @@ impl Ui {
             Ok(id)
         })?;
         self.playlists_changed();
-        self.sync.poke();
         Ok(id)
     }
     /// The same service on another day; returns the copy's id.
@@ -1790,6 +1806,13 @@ impl Ui {
         t.decks.retain(|k, _| !k.starts_with("op:"));
         t.forgot += 1;
         t.pngs.retain(|k, _| k.0 != src && !k.0.starts_with("op:"));
+    }
+
+    /// After a presentation was saved in place: the show, the pictures and sync hear about it.
+    fn presentation_saved(&self, src: String) {
+        self.invalidate(&src);
+        self.sync.poke();
+        let _ = self.proxy.send_event(Ev::Reload(src));
     }
 
     fn deck(&self, src: &str) -> anyhow::Result<(String, Vec<String>, Arc<Vec<Slide>>)> {
@@ -1960,6 +1983,7 @@ impl Ui {
         let song = churchshow::library::parse_song_text(&text, &stem);
         anyhow::ensure!(!churchshow::library::sections(&song.lyrics, 4).is_empty(), "“{stem}” has no words");
         let id = self.with_library(|l| l.save_song(&song))?;
+        self.sync.poke();
         Ok(serde_json::json!({ "kind": "song", "id": id, "name": song.title }))
     }
 
@@ -2035,7 +2059,9 @@ impl Ui {
 
     fn template_save(&self, src: &str, cue: &str, name: &str) -> anyhow::Result<PathBuf> {
         anyhow::ensure!(!name.trim().is_empty(), "give the template a name");
-        churchshow::themes::save_slide(&self.templates_dir(), &self.doc_for(src)?, cue, name)
+        let path = churchshow::themes::save_slide(&self.templates_dir(), &self.doc_for(src)?, cue, name)?;
+        self.sync.poke();
+        Ok(path)
     }
 
     /// Closes Edit when it has `src` open, so the file can change on disk. Refused while it holds unsaved changes.
@@ -2057,8 +2083,7 @@ impl Ui {
         let mut f = churchshow::doc::DocFile::open(Path::new(pres))?;
         let n = churchshow::themes::apply(&mut f.doc, &t)?;
         Self::save_presentation_file(&mut f)?;
-        self.invalidate(&src);
-        let _ = self.proxy.send_event(Ev::Reload(src));
+        self.presentation_saved(src);
         Ok(n)
     }
 
@@ -2066,6 +2091,7 @@ impl Ui {
     fn template_hide(&self, path: &str) -> anyhow::Result<()> {
         let key = path_key(&churchshow::themes::inside(&self.templates_dir(), path)?);
         update_removed(|list| if !list.contains(&key) { list.push(key) })?;
+        self.sync.poke();
         Ok(())
     }
 
@@ -3113,6 +3139,7 @@ impl Ui {
             let _ = std::fs::remove_file(&dest);
             return Err(error);
         }
+        self.sync.poke();
         Ok(dest)
     }
 
@@ -3135,6 +3162,7 @@ impl Ui {
             churchshow::themes::apply(&mut d, &t)?;
         }
         d.write_to(&dest)?;
+        self.sync.poke();
         Ok(dest)
     }
 
@@ -3178,6 +3206,7 @@ impl Ui {
         let dest = churchshow::doc::free_path(&self.lib_dir(), &stem);
         d.name = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(d.name);
         d.write_to(&dest)?;
+        self.sync.poke();
         Ok(dest)
     }
 
@@ -3199,7 +3228,9 @@ impl Ui {
         false
     }
 
+    /// After this computer saved a change to playlists or services: the show, the pictures and sync hear about it.
     fn playlists_changed(&self) {
+        self.sync.poke();
         let _ = self.proxy.send_event(Ev::Routes);
         let mut t = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
         t.decks.retain(|k, _| !k.starts_with("op:"));
@@ -3341,8 +3372,7 @@ impl Ui {
                 *g = None;
             }
         }
-        self.invalidate(&src);
-        let _ = self.proxy.send_event(Ev::Reload(src));
+        self.presentation_saved(src);
         Ok(())
     }
 
@@ -3359,8 +3389,7 @@ impl Ui {
         let mut f = churchshow::doc::DocFile::open(Path::new(pres))?;
         let n = f.doc.insert_slides_from(&verses, after.filter(|a| !a.is_empty()))?.len();
         Self::save_presentation_file(&mut f)?;
-        self.invalidate(&src);
-        let _ = self.proxy.send_event(Ev::Reload(src));
+        self.presentation_saved(src);
         Ok(n)
     }
 
@@ -3388,8 +3417,7 @@ impl Ui {
                 *g = None;
             }
         }
-        self.invalidate(&src);
-        let _ = self.proxy.send_event(Ev::Reload(src));
+        self.presentation_saved(src);
         Ok(())
     }
 
@@ -3526,6 +3554,7 @@ impl Ui {
             let files = self.own_presentations();
             crate::routes::order::insert(OWN_LIB, files, &path, i)?;
         }
+        self.sync.poke();
         Ok(path)
     }
 
@@ -3537,6 +3566,7 @@ impl Ui {
         self.close_saved_edit(&src)?;
         let key = path_key(Path::new(pres));
         update_removed(|list| if !list.contains(&key) { list.push(key) })?;
+        self.sync.poke();
         self.invalidate(&src);
         let _ = self.proxy.send_event(Ev::Removed(src));
         Ok(())
@@ -3546,6 +3576,7 @@ impl Ui {
     fn pres_unremove(&self, pres: &str) -> anyhow::Result<()> {
         let key = path_key(Path::new(pres));
         update_removed(|list| list.retain(|k| k != &key))?;
+        self.sync.poke();
         self.invalidate(&format!("file:{pres}"));
         Ok(())
     }
@@ -3562,6 +3593,9 @@ impl Ui {
             was
         })
         .unwrap_or(false);
+        if was_removed {
+            self.sync.poke();
+        }
         (in_lib || was_removed).then(|| path.to_path_buf()).filter(|p| p.exists())
     }
 

@@ -270,10 +270,39 @@ impl AccountChange {
     }
 }
 
+/// What may be new on the server, and the marker to send next time (see `Client::wait`).
+#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Signal {
+    pub marker: String,
+    #[serde(default)]
+    pub library: bool,
+    #[serde(default)]
+    pub teams: bool,
+    #[serde(default)]
+    pub releases: bool,
+}
+
+impl Signal {
+    pub fn any(&self) -> bool {
+        self.library || self.teams || self.releases
+    }
+}
+
+/// How a request for signals ended.
+#[derive(Debug, PartialEq)]
+pub enum Waited {
+    Answered(Signal),
+    SignedOut,
+    /// A server from before signals.
+    TooOld,
+    /// No connection, or the server can't answer now.
+    Failed,
+}
+
 // ------------------------------------------------------------------ requests
 
-/// Requests to one server, with or without this computer's sign-in.
-#[derive(Clone)]
+/// Requests to one server, with or without this computer's sign-in. Equal when both are the same.
+#[derive(Clone, PartialEq)]
 pub struct Client {
     pub server: String,
     pub(super) token: Option<String>,
@@ -454,6 +483,24 @@ impl Client {
             return Err(Refused::Other("A synced file arrived damaged. Church Show tries again soon.".into()));
         }
         Ok(())
+    }
+
+    /// Asks whether anything is new since `since` (None: the first time). The server holds the request for up
+    /// to `hold` until there is. Blocks that long, and gives up after 25 seconds more.
+    pub fn wait(&self, since: Option<&str>, hold: Duration) -> Waited {
+        let Ok(mut url) = reqwest::Url::parse(&format!("{}/v1/wait", self.server)) else { return Waited::Failed };
+        url.query_pairs_mut().append_pair("seconds", &hold.as_secs().max(1).to_string());
+        if let Some(marker) = since {
+            url.query_pairs_mut().append_pair("since", marker);
+        }
+        let Ok(http) = self.http(hold + Duration::from_secs(25)) else { return Waited::Failed };
+        let Ok(res) = http.get(url).bearer_auth(self.token.as_deref().unwrap_or_default()).send() else { return Waited::Failed };
+        match res.status().as_u16() {
+            200 => res.json().map_or(Waited::Failed, Waited::Answered),
+            401 => Waited::SignedOut,
+            404 => Waited::TooOld,
+            _ => Waited::Failed,
+        }
     }
 
     pub fn spaces(&self) -> Result<Spaces, Refused> {

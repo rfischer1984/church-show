@@ -118,6 +118,26 @@ Slide: `{ index, item, group, color: "#rrggbb"|null, text, notes, uuid, media: "
 Responses: `204` done, `401` wrong or missing PIN, `429` locked out, `503` the
 show has quit, `404` unknown.
 
+## Requests to the sync server
+
+Church Show makes these only while you're signed in to a sync server (Settings → Account), over the
+connection to that server.
+
+- Library and team changes are checked every 30 seconds.
+- Between those checks, Church Show keeps one request open: `GET /v1/wait?since=<marker>&seconds=50`. The server
+  answers as soon as something may be new, or after 50 seconds. The answer has four fields: `marker`, `library`,
+  `teams` and `releases`. It never has the change itself. Church Show then runs its normal check, at most once every
+  3 seconds for each kind.
+- A server from before Church Show Sync 0.23.0 answers `404`. Church Show asks it again after an hour.
+- After a lost connection, Church Show waits 2 seconds and tries again. Each wait is twice as long as the last, up to
+  60 seconds.
+- `releases` leads to an update check at a random moment within a minute, if automatic update checks are on and the
+  sync server is also this copy's update server. The first answer after signing in doesn't count, because Church Show
+  checks at launch.
+
+A firewall or proxy between Church Show and the server must allow a request to stay open for 50 seconds. If it
+doesn't, changes still arrive at the 30-second check.
+
 ## Not yet
 
 - Editing slides or playlists from another device. The editing API exists only

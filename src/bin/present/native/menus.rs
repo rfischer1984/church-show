@@ -2304,7 +2304,7 @@ mod tests {
     use crate::updates::{Kind, View};
 
     fn view(kind: Kind) -> View {
-        View { kind, version: "0.36.4".into(), notes: String::new(), size: 10, done: 0, message: String::new(), failed_check: false, asked: false }
+        View { kind, version: "0.36.4".into(), notes: String::new(), size: 10, done: 0, message: String::new(), failed_check: false, asked: false, quiet: false }
     }
 
     #[test]
