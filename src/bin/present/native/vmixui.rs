@@ -159,6 +159,7 @@ pub(super) fn update(ws: &Workspace) {
 }
 
 pub(super) fn wire(ws: &Workspace) {
+    ws.global::<SettingsData>().set_stream_feature(vmix::FEATURE);
     let weak = ws.as_weak();
     ws.on_go_live_click(move || {
         if let Some(ws) = weak.upgrade() {

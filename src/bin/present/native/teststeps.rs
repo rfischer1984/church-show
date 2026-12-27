@@ -432,6 +432,16 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
                 ws.invoke_ctx_run(i as i32);
             }
         }
+        // choose:<row>><row>…: picks rows by name in the open menu and its submenus (one ending in ">" only opens it and
+        // prints its rows).
+        Some(("choose", path)) => choose(ws, path),
+        // bgpick:<path>: the next background picked is this file (no file window).
+        Some(("bgpick", path)) => super::menus::test_background(path),
+        // blocks: the sections in the middle, and what an empty one is for, on stderr.
+        None if step == "blocks" => eprintln!("blocks: {:?}", ws.get_blocks().iter().map(|b| (b.title.to_string(), b.starts.to_string(), b.empty)).collect::<Vec<_>>()),
+        // svcwhen: what Date and Time (or New Service) shows, on stderr.
+        None if step == "svcwhen" => eprintln!("when: naming={} day={} range={:?} time={:?}", ws.get_naming(), ws.get_svc_day(), ws.get_svc_range().to_string(), ws.get_svc_time().to_string()),
+        Some(("svcshift", n)) => ws.invoke_svc_shift(n.parse().unwrap_or(1)),
         Some(("press", "undo")) => ws.invoke_undo(),
         Some(("press", "ask-ok")) => ws.invoke_ask_done(true),
         Some(("entry", n)) => ws.invoke_entry_click(n.parse().unwrap_or(0)),
@@ -670,5 +680,32 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         None if step == "recheck-lanes" => { let _ = proxy.send_event(Ev::RecheckLanes); }
         None if step == "w" => {}
         _ => eprintln!("native test step not understood: {step}"),
+    }
+}
+
+fn choose(ws: &Workspace, path: &str) {
+    let rows = |level: usize| -> Vec<MenuItem> {
+        match level {
+            0 => ws.get_ctx_items().iter().collect(),
+            1 => ws.get_sub_items().iter().collect(),
+            _ => ws.get_sub2_items().iter().collect(),
+        }
+    };
+    let names = |level: usize| rows(level).iter().map(|m| m.label.to_string()).collect::<Vec<_>>();
+    let parts: Vec<&str> = path.trim_end_matches('>').split('>').collect();
+    for (level, name) in parts.iter().enumerate() {
+        let Some(i) = rows(level).iter().position(|m| m.label.starts_with(name)) else {
+            return eprintln!("choose {path}: no {name} in {:?}", names(level));
+        };
+        if level + 1 < parts.len() || path.ends_with('>') {
+            ws.invoke_ctx_hover(level as i32, i as i32);
+        } else if level == 0 {
+            ws.invoke_ctx_run(i as i32);
+        } else {
+            ws.invoke_ctx_run_sub(level as i32, i as i32);
+        }
+    }
+    if path.ends_with('>') {
+        eprintln!("choose {path}: {:?}", names(parts.len()));
     }
 }

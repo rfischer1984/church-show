@@ -6,8 +6,11 @@ use churchshow::rtf::{Align, Rgba};
 use std::sync::Mutex;
 
 /// When the service starts (Unix seconds) while a countdown is up, and where it shows
-/// (0 bottom right, 1 top right, 2 full screen in the last minute).
+/// (0 bottom right, 1 top right, 2 full screen in the last minute, `ITEM` a countdown item on Main).
 static UNTIL: Mutex<Option<(i64, u8)>> = Mutex::new(None);
+
+/// Where a countdown item shows: the whole screen, over the item's own background.
+pub const ITEM: u8 = 3;
 
 pub fn set(until: Option<i64>, at: u8) {
     *UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = until.map(|u| (u, at));
@@ -16,10 +19,13 @@ pub fn set(until: Option<i64>, at: u8) {
 /// How the countdown shows now: its text, where, and the seconds left.
 pub fn now() -> Option<(String, u8, i64)> {
     let (until, at) = (*UNTIL.lock().unwrap_or_else(|e| e.into_inner()))?;
+    // An item stays up once the time has come (it says Welcome), and shows however far away the start is.
+    if at == ITEM {
+        let left = (until - chrono::Local::now().timestamp()).max(0);
+        return Some((if left > 0 { format!("Service starts in {}", clock(left)) } else { "Welcome".into() }, at, left));
+    }
     left_to(until).map(|(text, left)| (text, at, left))
 }
-
-
 
 /// The countdown's words and the seconds left to `until`, when it shows (only on the day: up to three hours before).
 pub fn left_to(until: i64) -> Option<(String, i64)> {
@@ -31,6 +37,10 @@ pub fn left_to(until: i64) -> Option<(String, i64)> {
 /// whole screen in the last minute (`at` 2). Main and a lane's screen draw it the same way. Returns whether it took
 /// the whole screen.
 pub fn draw(renderer: &mut Renderer, out: &mut Image, text: &str, at: u8, left: i64) -> bool {
+    if at == ITEM {
+        draw_item(renderer, out, left);
+        return false;
+    }
     let (w, h) = (out.width as f32, out.height as f32);
     if at == 2 && left <= 60 {
         let full = PxRect::new(0.0, 0.0, w, h);
@@ -46,6 +56,12 @@ pub fn draw(renderer: &mut Renderer, out: &mut Image, text: &str, at: u8, left: 
     out.fill_color(chip, Rgba(0.0, 0.0, 0.0, 0.66));
     renderer.draw_label(out, PxRect::new(chip.x0 + px, chip.y0 + py * 0.6, tw + 2.0, size * 1.3), text, size, Rgba(1.0, 1.0, 1.0, 1.0), true, Align::Left);
     false
+}
+
+/// A countdown item's picture: the time left to the start, then Welcome.
+pub fn draw_item(renderer: &mut Renderer, out: &mut Image, left: i64) {
+    let (text, sub) = if left > 0 { (clock(left), "Service starts soon") } else { ("Welcome".to_string(), "") };
+    draw_full_screen_text(renderer, out, &text, sub);
 }
 
 /// The large countdown and caption, shared by Main and a lane's countdown item.

@@ -12,23 +12,6 @@ use std::sync::Arc;
 
 type Ui = Arc<crate::ui::Ui>;
 
-/// A change to the playlist or service `current` (its items, lanes included), with Undo and Redo in the
-/// message at the bottom, like every other drop and reorder.
-fn change(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, label: &str, f: impl FnOnce(&mut crate::oplist::List) -> anyhow::Result<()>) {
-    let id = current.strip_prefix("op:").unwrap_or_default().to_string();
-    let Some(before) = crate::oplist::find(&id).map(|l| l.items.clone()) else { return };
-    services::change(ui, ws, state, current, f);
-    let Some(after) = crate::oplist::find(&id).map(|l| l.items.clone()).filter(|a| *a != before) else { return };
-    let put = move |items: Vec<Entry>| {
-        let (ui, state, current) = (ui.clone(), state.clone(), current.to_string());
-        move |ws: &Workspace| services::change(&ui, ws, &state, &current, |l| {
-            l.items = items.clone();
-            Ok(())
-        })
-    };
-    menus::with_undo(ws, label, put(before), put(after));
-}
-
 /// The playlist's or service's item a card belongs to (its place in the list's items).
 fn item_of(ui: &Ui, current: &str, card: usize) -> Option<usize> {
     let (_, _, deck) = ui.native_deck(current).ok()?;
@@ -48,7 +31,7 @@ pub(super) fn insert_items(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
     let items: Vec<(String, String)> = items.iter().flat_map(|(name, src)| crate::deck::split_passages(name, src)).collect();
     let n = items.len();
     let label = if n == 1 { "Added".to_string() } else { format!("Added {n} items") };
-    change(ui, ws, state, current, &label, |l| {
+    services::change(ui, ws, state, current, &label, |l| {
         let at = at.min(l.items.len());
         for (k, (name, src)) in items.into_iter().enumerate() {
             l.items.insert(at + k, Entry::new(&name, &src));
@@ -74,7 +57,7 @@ pub(super) fn move_items(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cu
     }
     let n = moved.len();
     let label = if n == 1 { "Moved".to_string() } else { format!("Moved {n} items") };
-    change(ui, ws, state, current, &label, |l| {
+    services::change(ui, ws, state, current, &label, |l| {
         anyhow::ensure!(moved.iter().all(|i| l.items.get(*i).is_some_and(|e| !e.is_section())), "That item isn't there any more");
         let taken: Vec<Entry> = moved.iter().rev().map(|i| l.items.remove(*i)).collect::<Vec<_>>().into_iter().rev().collect();
         let at = (gap - moved.iter().filter(|i| **i < gap).count()).min(l.items.len());
@@ -105,7 +88,7 @@ pub(super) fn ask_item_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<St
     let item = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).map(|e| e.name.clone())).unwrap_or_default();
     let (ui, state, current, path) = (ui.clone(), state.clone(), current.to_string(), path.to_string());
     menus::ask(ws, &format!("Make “{name}” the background of “{item}”?\nIts slides show over it."), "Make Background", move |ws| {
-        change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
+        services::change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
     });
 }
 
@@ -300,7 +283,7 @@ fn commit(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, la
                     (Some(b), Some(p)) => std::fs::read(p).ok().as_ref() != Some(b),
                     _ => false,
                 });
-                anyhow::ensure!(!file_moved && crate::oplist::find(id).is_some_and(|l| &l.items == expect), "This service changed since, so that can't be put back.");
+                anyhow::ensure!(!file_moved && crate::oplist::find(id).is_some_and(|l| &l.items == expect), services::CHANGED_SINCE);
             }
             for (clip, bytes) in &write {
                 if let (Some(b), Some(p)) = (bytes.as_ref(), clip.strip_prefix("file:")) {
@@ -308,11 +291,10 @@ fn commit(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, la
                 }
                 ui.invalidate(clip);
             }
-            services::change(&ui, ws, &state, &current, |l| {
+            services::apply(&ui, ws, &state, &current, |l| {
                 l.items = items.clone();
                 Ok(())
-            });
-            Ok(())
+            })
         }
     };
     let id = current.strip_prefix("op:").unwrap_or_default().to_string();
@@ -326,6 +308,213 @@ fn commit(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, la
     let saved = crate::oplist::find(&id).map_or_else(|| items_after.clone(), |l| l.items);
     menus::with_undo_result(ws, label, put(items_before.clone(), olds.clone(), Some((saved, news.clone()))), put(items_after, news, Some((items_before, olds))));
     ws.set_status(label.to_string().into());
+}
+
+/// The items `cards` belong to in the service shown (their places in the list), with the picked slides of each
+/// (counted from the item's first) and how many slides it has.
+fn picked_slides(ui: &Ui, current: &str, cards: &[usize]) -> anyhow::Result<Vec<(usize, Vec<usize>, usize)>> {
+    let (_, _, deck) = ui.native_deck(current)?;
+    let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
+    by_item(&pos, cards).ok_or_else(|| anyhow::anyhow!("Those slides changed. Try again."))
+}
+
+/// `picked_slides` on each card's item (`pos`). None when a card isn't there.
+fn by_item(pos: &[usize], cards: &[usize]) -> Option<Vec<(usize, Vec<usize>, usize)>> {
+    let mut cards = cards.to_vec();
+    cards.sort_unstable();
+    cards.dedup();
+    let mut out: Vec<(usize, Vec<usize>, usize)> = Vec::new();
+    for c in cards {
+        let p = *pos.get(c)?;
+        let first = pos.iter().position(|x| *x == p)?;
+        match out.last_mut() {
+            Some((q, held, _)) if *q == p => held.push(c - first),
+            _ => out.push((p, vec![c - first], pos.iter().filter(|x| **x == p).count())),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The service's copy of an item, changed by `f` (which gets the copy's file and its slides' ids). A song's slides
+/// come from Lyrics, so its copy is a presentation with the same words. Puts everything back if `f` fails.
+fn change_copy(ui: &Ui, entry: &Entry, f: impl FnOnce(&str, &[String]) -> anyhow::Result<()>) -> anyhow::Result<Copy> {
+    let (clip, new) = if entry.src.starts_with("song:") {
+        (format!("file:{}", ui.native_service_clip_of(&entry.src, &entry.name)?.display()), true)
+    } else {
+        super::service_clips::clip_for(ui, &entry.src, &entry.name)?
+    };
+    let path = clip.trim_start_matches("file:").to_string();
+    let before = if new { None } else { Some(std::fs::read(&path)?) };
+    let done = (|| {
+        ui.invalidate(&clip);
+        let cues: Vec<String> = ui.native_deck(&clip)?.2.iter().map(|s| s.uuid.clone()).collect();
+        f(&path, &cues)?;
+        Ok(std::fs::read(&path)?)
+    })();
+    ui.invalidate(&clip);
+    match done {
+        Ok(after) => Ok(Copy { clip, before, after }),
+        Err(e) => {
+            put_back(ui, &[Copy { clip, before, after: Vec::new() }]);
+            Err(e)
+        }
+    }
+}
+
+/// Copies as they were before a change that didn't finish (one made for it goes).
+fn put_back(ui: &Ui, files: &[Copy]) {
+    for f in files {
+        let path = f.clip.trim_start_matches("file:");
+        let _ = match &f.before {
+            Some(b) => std::fs::write(path, b),
+            None => std::fs::remove_file(path),
+        };
+        ui.invalidate(&f.clip);
+    }
+}
+
+/// Takes slides (`cards`) out of the service shown. A group with every slide picked goes; the others keep the rest,
+/// on the service's own copy (the library, Lyrics and the Bible don't change). One Undo.
+pub(super) fn take_out(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize]) {
+    let mut files = Vec::new();
+    let result = (|| {
+        let list = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
+        let picked = picked_slides(ui, current, cards)?;
+        let (mut items, mut gone) = (list.items.clone(), Vec::new());
+        for (p, held, count) in &picked {
+            let entry = list.items.get(*p).ok_or_else(|| anyhow::anyhow!("Those slides changed. Try again."))?;
+            if held.len() >= *count {
+                gone.push(*p);
+                continue;
+            }
+            let copy = change_copy(ui, entry, |path, cues| {
+                let out = held.iter().map(|h| cues.get(*h).cloned()).collect::<Option<Vec<_>>>().ok_or_else(|| anyhow::anyhow!("Those slides changed. Try again."))?;
+                ui.native_pres_delete_slides(path, &out)
+            })?;
+            items[*p].src = copy.clip.clone();
+            files.push(copy);
+        }
+        for p in gone.iter().rev() {
+            items.remove(*p);
+        }
+        let n: usize = picked.iter().map(|(_, held, _)| held.len()).sum();
+        let label = match picked.as_slice() {
+            [(p, _, _)] if gone.is_empty() => format!("Removed {} from “{}”", super::panels::slides(n), list.items[*p].name),
+            [(p, _, _)] => format!("Removed “{}”", list.items[*p].name),
+            _ if gone.len() == picked.len() => format!("Removed {} groups", gone.len()),
+            _ => format!("Removed {}", super::panels::slides(n)),
+        };
+        anyhow::Ok((list.items, items, label))
+    })();
+    match result {
+        Ok((before, after, label)) => {
+            state.borrow_mut().slide_picks.clear();
+            commit(ui, ws, state, current, &label, before, after, files);
+        }
+        Err(e) => {
+            put_back(ui, &files);
+            super::fail(ws, e.to_string());
+        }
+    }
+}
+
+/// Changes one slide (`card`) on the service's own copy of its group. One Undo, called `label` with the group's name.
+pub(super) fn change_slide(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, label: &str, f: impl FnOnce(&str, &str) -> anyhow::Result<()>) {
+    let result = (|| {
+        let list = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
+        let gone = || anyhow::anyhow!("That slide changed. Try again.");
+        let (p, held, _) = picked_slides(ui, current, &[card])?.pop().ok_or_else(gone)?;
+        let entry = list.items.get(p).ok_or_else(gone)?;
+        let copy = change_copy(ui, entry, |path, cues| f(path, cues.get(held[0]).ok_or_else(gone)?))?;
+        let mut items = list.items.clone();
+        items[p].src = copy.clip.clone();
+        anyhow::Ok((format!("{label} “{}”", entry.name), list.items.clone(), items, copy))
+    })();
+    match result {
+        Ok((label, before, after, copy)) => commit(ui, ws, state, current, &label, before, after, vec![copy]),
+        Err(e) => super::fail(ws, e.to_string()),
+    }
+}
+
+/// The group at `pos` once more, right after itself. The service's own copy of slides is copied too, so that changing
+/// one group doesn't change the other.
+pub(super) fn duplicate_group(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, pos: usize) {
+    let Some(list) = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()) else { return };
+    let Some(mut entry) = list.items.get(pos).cloned() else { return super::fail(ws, "That group isn't there any more. Try again.") };
+    let mut made = Vec::new();
+    if let Err(e) = own_copies(ui, &mut entry, &mut made) {
+        for clip in made {
+            let _ = std::fs::remove_file(path_of_clip(&clip));
+        }
+        return super::fail(ws, e.to_string());
+    }
+    let label = format!("Duplicated “{}”", entry.name);
+    services::change(ui, ws, state, current, &label, |l| {
+        anyhow::ensure!(pos < l.items.len(), "That group isn't there any more. Try again.");
+        l.items.insert(pos + 1, entry);
+        Ok(())
+    });
+}
+
+/// A copy of service `id` on `date` named `name`. It has its own copies of slides and looks made for that service, so
+/// changing one service never changes the other. Returns its id.
+pub(super) fn copy_service(ui: &Ui, id: &str, date: Option<&str>, name: &str) -> anyhow::Result<String> {
+    let mut made = Vec::new();
+    let result = ui.native_service_copy(id, date, |l| {
+        l.name = name.to_string();
+        l.for_each_entry(|e| own_copies(ui, e, &mut made))
+    });
+    if result.is_err() {
+        for clip in made {
+            let _ = std::fs::remove_file(path_of_clip(&clip));
+        }
+    }
+    result
+}
+
+fn path_of_clip(clip: &str) -> &str {
+    clip.trim_start_matches("file:")
+}
+
+/// `own_entry`, and the item's own look (Edit Look…) copied too. What it makes goes in `made`.
+fn own_copies(ui: &Ui, e: &mut Entry, made: &mut Vec<String>) -> anyhow::Result<()> {
+    if own_entry(ui, e)? {
+        made.push(e.src.clone());
+    }
+    let mut look = |t: &str| -> anyhow::Result<Option<String>> {
+        let path = std::path::Path::new(t);
+        if !path.is_file() || !(ui.native_is_service_clip(path) || crate::teams::is_cache_path(path)) {
+            return Ok(None);
+        }
+        let copy = ui.native_service_clip_of(&format!("file:{t}"), &e.name)?.display().to_string();
+        made.push(copy.clone());
+        Ok(Some(copy))
+    };
+    if let Some(json) = e.src.strip_prefix("song:") {
+        if let Ok(mut spec) = serde_json::from_str::<crate::deck::SongSpec>(json)
+            && let Some(copy) = spec.template.as_deref().map(&mut look).transpose()?.flatten()
+        {
+            spec.template = Some(copy);
+            e.src = format!("song:{}", serde_json::to_string(&spec)?);
+        }
+    } else if let Some(copy) = e.template().map(str::to_string).as_deref().map(&mut look).transpose()?.flatten() {
+        e.set_template(Some(&copy));
+    }
+    Ok(())
+}
+
+/// Makes a copied item stand on its own: no shared id, and its own copy of a service's slides. True when it made one.
+fn own_entry(ui: &Ui, e: &mut Entry) -> anyhow::Result<bool> {
+    for key in [crate::teams::ITEM_ID, "planner_item_id"] {
+        e.extra.remove(key);
+    }
+    // Slides that aren't on this computer can't be copied. The item stays as it is.
+    let Some(path) = e.src.strip_prefix("file:").map(std::path::PathBuf::from).filter(|p| p.is_file()) else { return Ok(false) };
+    if !super::service_clips::is_presentation(&e.src) || !(ui.native_is_service_clip(&path) || crate::teams::is_cache_path(&path)) {
+        return Ok(false);
+    }
+    e.src = format!("file:{}", ui.native_service_clip_of(&e.src, &e.name)?.display());
+    Ok(true)
 }
 
 /// A picture in hand from the service shown: a picture item (all of it), or one picture slide of a
@@ -591,12 +780,12 @@ fn moved_to(list: &List, gone: &[usize], new_src: &[(usize, String)], section: O
     let at = at.map(|at| at.map(|a| a - gone.iter().filter(|g| **g < a).count()));
     for e in added {
         let Some(at) = at else {
-            out.add_in(e, None);
+            out.add_in(e, None)?;
             continue;
         };
         match (out.sections().into_iter().find(|s| s.at == at).map(|s| s.key()), lane) {
             (Some(key), Some(lane)) => out.lane_add(&key, lane, e)?,
-            (Some(key), None) => out.add_in(e, Some(&key)),
+            (Some(key), None) => out.add_in(e, Some(&key))?,
             (None, _) => out.items.insert(0, e),
         }
     }
@@ -628,27 +817,15 @@ fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card
     };
     let gone = || anyhow::anyhow!("Those slides changed. Try again.");
     let from = crate::oplist::find(id).ok_or_else(gone)?;
-    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more."))?;
+    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
     anyhow::ensure!(crate::teams::can_edit_service(&dest.id), "You can view “{}”, but not change it.", dest.name);
     let same = from.id == dest.id;
     let moving = same && !copy;
     let deck = ui.native_deck(current)?.2;
     let pos: Vec<usize> = deck.iter().map(|s| s.service_item.as_ref().map_or(s.item, |x| x.position)).collect();
-    let mut cards = cards.to_vec();
-    cards.sort_unstable();
-    cards.dedup();
-    let mut items: Vec<(usize, Vec<usize>)> = Vec::new();
-    for c in cards {
-        let p = *pos.get(c).ok_or_else(gone)?;
-        let first = pos.iter().position(|x| *x == p).unwrap_or(c);
-        match items.last_mut() {
-            Some((q, held)) if *q == p => held.push(c - first),
-            _ => items.push((p, vec![c - first])),
-        }
-    }
-    anyhow::ensure!(!items.is_empty(), gone());
+    let items = by_item(&pos, cards).ok_or_else(gone)?;
     // Let go on the section they're in already: they stay.
-    if moving && lane.is_none() && let Some(s) = section.and_then(|k| from.section(k)) && items.iter().all(|(p, _)| s.items.contains(p)) {
+    if moving && lane.is_none() && let Some(s) = section.and_then(|k| from.section(k)) && items.iter().all(|(p, ..)| s.items.contains(p)) {
         return Ok(());
     }
     let cues = |clip: &str| -> anyhow::Result<Vec<String>> {
@@ -659,24 +836,18 @@ fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card
     let (mut n, mut kept) = (0, false);
     // Reads everything and makes the new groups first. Slides leave their old group only after that.
     let mut takes: Vec<(String, Vec<String>, bool)> = Vec::new();
-    for (p, held) in &items {
+    for (p, held, count) in &items {
         let e = from.items.get(*p).ok_or_else(gone)?;
         n += held.len();
         let song = e.src.starts_with("song:");
-        let part = held.len() < pos.iter().filter(|x| *x == p).count() && (song || super::service_clips::is_presentation(&e.src) || e.src.starts_with("scripture:"));
+        let part = held.len() < *count && (song || super::service_clips::is_presentation(&e.src) || e.src.starts_with("scripture:"));
         if !part {
             let mut e = e.clone();
             if moving {
                 leaving.push(*p);
             } else {
-                for key in [crate::teams::ITEM_ID, "planner_item_id"] {
-                    e.extra.remove(key);
-                }
                 // A service's own copy of slides belongs to that service: the other one gets its own.
-                if let Some(path) = e.src.strip_prefix("file:").map(std::path::PathBuf::from)
-                    && super::service_clips::is_presentation(&e.src) && (ui.native_is_service_clip(&path) || crate::teams::is_cache_path(&path))
-                {
-                    e.src = format!("file:{}", ui.native_service_clip_of(&e.src, &e.name)?.display());
+                if own_entry(ui, &mut e)? {
                     made.push(e.src.clone());
                 }
             }
@@ -760,7 +931,7 @@ fn copy_list(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, from: &str, na
     let (from, key) = services::split(from);
     let from = crate::oplist::find(from.trim_start_matches("op:")).ok_or_else(|| anyhow::anyhow!("That presentation isn't there any more."))?;
     let (to, place) = crate::oplist::split_key(target);
-    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more."))?;
+    let dest = crate::oplist::find(to).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
     anyhow::ensure!(crate::teams::can_edit_service(&dest.id), "You can view “{}”, but not change it.", dest.name);
     if from.id == dest.id {
         ws.set_status("It's already in this presentation. To move a section, right-click it and choose Move Up or Move Down.".into());
@@ -841,7 +1012,7 @@ fn lane_here(state: &Rc<RefCell<State>>) -> Option<(String, String, String)> {
 pub(super) fn lane_insert(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, tile: Option<usize>, after: bool, name: &str, src: &str) {
     let Some((id, key, lane)) = lane_here(state) else { return };
     let entry = Entry::new(name, src);
-    change(ui, ws, state, &format!("op:{id}"), "Added to the lane", |l| {
+    services::change(ui, ws, state, &format!("op:{id}"), "Added to the lane", |l| {
         let Some(t) = tile else { return l.lane_add(&key, &lane, entry) };
         l.edit_lane(&key, &lane, |x| {
             let at = (t + usize::from(after)).min(x.items.len());
@@ -854,7 +1025,7 @@ pub(super) fn lane_insert(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, t
 /// A lane tile dragged to another place in its lane: before or after tile `tile` (None: the end).
 pub(super) fn lane_move(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, from: usize, tile: Option<usize>, after: bool) {
     let Some((id, key, lane)) = lane_here(state) else { return };
-    change(ui, ws, state, &format!("op:{id}"), "Moved in the lane", |l| {
+    services::change(ui, ws, state, &format!("op:{id}"), "Moved in the lane", |l| {
         l.edit_lane(&key, &lane, |x| {
             anyhow::ensure!(from < x.items.len(), "That item isn't there any more");
             let gap = tile.map_or(x.items.len(), |t| t + usize::from(after)).min(x.items.len());
@@ -874,6 +1045,13 @@ mod tests {
 
     // Cards of three items: item 0 has three slides, item 1 one, item 2 two.
     const POS: [usize; 6] = [0, 0, 0, 1, 2, 2];
+
+    #[test]
+    fn picked_cards_are_sorted_by_group_with_each_groups_size() {
+        // Slide 2 of the first group, and all of the last group (picked out of order, one twice).
+        assert_eq!(super::by_item(&POS, &[5, 1, 4, 5]), Some(vec![(0, vec![1], 3), (2, vec![0, 1], 2)]));
+        assert_eq!(super::by_item(&POS, &[9]), None);
+    }
 
     #[test]
     fn between_two_slides_of_one_item_is_inside_it() {

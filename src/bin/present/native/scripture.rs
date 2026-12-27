@@ -503,13 +503,13 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         });
     }
     {
-        let (sc, weak) = (sc.clone(), ws.as_weak());
+        let (ui, state, sc, weak) = (ui.clone(), state.clone(), sc.clone(), ws.as_weak());
         d.on_add_playlist(move |x, y| {
             let Some(ws) = weak.upgrade() else { return };
             let d = ws.global::<ScriptureData>();
             let s = sc.borrow();
             if s.look.is_some() {
-                menus::playlist_menu(&ws, x, y, names(&s, &d).1, src(&s, &d));
+                super::places::open_at(&ws, &state, x, y, super::places::putting(&ui, &state, vec![(names(&s, &d).1, src(&s, &d))]));
             }
         });
     }

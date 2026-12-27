@@ -31,6 +31,7 @@ mod live;
 mod menus;
 mod multiview;
 mod panels;
+mod places;
 mod playlists;
 mod presentations;
 mod ready;
@@ -1360,6 +1361,8 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
     let read_only = teams::row_access(src).0;
     ws.global::<TeamsData>().set_read_only(read_only);
     ws.set_selected_src(src.into());
+    // A name being typed belongs to a group that may have moved.
+    ws.set_renaming_head(-1);
     ws.set_blocks(ModelRc::new(VecModel::<SlideBlock>::default()));
     let (title, items, slides) = match ui.native_deck(src) {
         Ok(d) => d,
@@ -1400,9 +1403,9 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
     let (empty_title, empty_text) = if presentation {
         ("Nothing in this presentation yet", "Drag slides, songs, media or verses here. Select a section on the left to add to it.")
     } else if service {
-        ("Nothing in this service yet", "Drag songs, presentations, media or verses here. Songs go into Worship, verses into Message, and everything else before Post-Service. Select a section on the left to add to it.")
+        ("Nothing in this service yet", "Drag songs, presentations, media or verses here.")
     } else if playlist {
-        ("This playlist is empty", "Drag presentations, pictures, videos or verses here — or right-click them and choose Add to Playlist.")
+        ("This playlist is empty", "Drag presentations, pictures, videos or verses here, or right-click them and choose Add to Service, then Playlists.")
     } else {
         ("No slides", "This presentation is empty.")
     };
@@ -1410,16 +1413,21 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
     ws.set_grid_empty_text(empty_text.into());
     let own = src.starts_with("file:") && src.to_ascii_lowercase().ends_with(".bcog");
     let stored: &[crate::oplist::Entry] = list.as_ref().map_or(&[], |l| &l.items);
-    let has_sections = stored.iter().any(|e| e.is_section());
-    let slide_entry: Vec<Option<(String, Option<Vec<String>>, String)>> = crate::oplist::entries_for_slides(stored, slides.iter().map(|s| (s.source.as_str(), s.item)))
+    let sections = list.as_ref().filter(|_| stored.iter().any(|e| e.is_section())).map(|l| l.sections()).unwrap_or_default();
+    let has_sections = !sections.is_empty();
+    if has_sections {
+        // Each section says what to do when it's empty.
+        ws.set_grid_empty_title(Default::default());
+    }
+    let slide_entry: Vec<Option<(String, Option<Vec<String>>)>> = crate::oplist::entries_for_slides(stored, slides.iter().map(|s| (s.source.as_str(), s.item)))
         .into_iter()
-        .map(|e| e.map(|(key, sect, e)| {
+        .map(|e| e.map(|(key, _, e)| {
             // A presentation's own slides go to the screens chosen for the presentation.
             let screens = list.as_ref().and_then(|l| if l.presentation().is_some() { ui.native_route(&e.src) } else { l.screens_of(e) });
-            (sect.to_string(), screens, key)
+            (key, screens)
         }))
         .collect();
-    let mut block_sections: Vec<String> = Vec::new();
+    let block_sections: Vec<String> = sections.iter().map(|s| s.key()).collect();
     // A service whose items can take slides (its own copies of them can be made here).
     let joins_ok = service && src.strip_prefix("op:").is_some_and(service_clips::edits_clips);
     // Lists of several items (playlists), and services with sections: a
@@ -1437,26 +1445,37 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
     // With the Grid groups layout (Items B) clicking the header closes the item down to the header alone.
     let groups = has_sections && services::grid_groups();
     let closed = |item: Option<&crate::deck::ServiceItem>| groups && item.is_some_and(|x| services::is_collapsed(src, x));
-    let mut blocks: Vec<SlideBlock> = Vec::new();
-    let mut block_items: Vec<u64> = Vec::new();
+    // Every section has a heading, an empty one too: things can be dropped there.
+    let mut blocks: Vec<SlideBlock> = sections
+        .iter()
+        .map(|s| SlideBlock {
+            title: s.name.as_str().into(),
+            icon: "bookmark_border".into(),
+            src: format!("{src}#{}", s.key()).into(),
+            empty: true,
+            starts: list.as_ref().and_then(|l| l.section_start(&s.key())).map(|t| crate::oplist::clock_label(&t)).unwrap_or_default().into(),
+            ..Default::default()
+        })
+        .collect();
+    let mut block_items: Vec<u64> = vec![u64::MAX; blocks.len()];
+    let mut block = 0;
     let mut pos = 0;
     let cards: Vec<SlideCard> = slides
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let section = |j: usize| slide_entry[j].as_ref().map(|e| e.0.clone()).unwrap_or_default();
             if has_sections {
-                let key = |j: usize| slide_entry[j].as_ref().map(|e| e.2.clone()).unwrap_or_default();
+                let key = |j: usize| slide_entry[j].as_ref().map(|e| e.0.as_str()).unwrap_or_default();
                 if i == 0 || key(i) != key(i - 1) {
-                    let title = section(i);
-                    block_sections.push(key(i));
-                    blocks.push(SlideBlock { title: if title.is_empty() { "Items".into() } else { title.into() }, icon: "bookmark_border".into(), live: false, rows_before: 0, heads_before: 0 });
-                    block_items.push(s.item as u64);
+                    block = block_sections.iter().position(|k| k == key(i)).unwrap_or(block);
+                    blocks[block].empty = false;
+                    block_items[block] = s.item as u64;
                     pos = 0;
                 }
             } else if multi && (i == 0 || slides[i - 1].item != s.item) {
                 let icon = if s.scene.is_some() { "description" } else if media_icon(s) == "music_note" { "music_note" } else { "videocam" };
-                blocks.push(SlideBlock { title: items.get(s.item).cloned().unwrap_or_default().into(), icon: icon.into(), live: false, rows_before: 0, heads_before: 0 });
+                blocks.push(SlideBlock { title: items.get(s.item).cloned().unwrap_or_default().into(), icon: icon.into(), ..Default::default() });
+                block = blocks.len() - 1;
                 block_items.push(s.item as u64);
                 pos = 0;
             }
@@ -1510,7 +1529,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
                 bar: bar.unwrap_or_default(),
                 badge: media_icon(s).into(),
                 dots: ModelRc::new(VecModel::from(dots)),
-                block: blocks.len() as i32 - 1,
+                block: block as i32,
                 pos,
                 heads: 0,
                 head_icon: services::item_icon(&s.source).into(),
@@ -1632,14 +1651,13 @@ fn rename_group(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<Stat
         return;
     }
     let name = if badge.is_empty() { typed.to_string() } else { format!("{typed} ({badge})") };
-    match ui.native_playlist_change("rename_item", serde_json::json!({ "playlist": list, "index": position, "name": name })) {
-        Ok(()) => {
-            ui.invalidate(&src);
-            let title = ws.get_title_text().to_string();
-            load_slides(ui, ws, state, &src, &title);
-        }
-        Err(e) => fail(ws, format!("Group not renamed: {e}")),
-    }
+    services::recorded(ui, ws, state, &src, &format!("Renamed “{old_name}” to “{typed}”"), || {
+        ui.native_playlist_change("rename_item", serde_json::json!({ "playlist": list, "index": position, "name": name }))?;
+        ui.invalidate(&src);
+        let title = ws.get_title_text().to_string();
+        load_slides(ui, ws, state, &src, &title);
+        Ok(())
+    });
 }
 
 fn head_live(slides: &ModelRc<SlideCard>, h: &ItemHead) -> bool {
@@ -2072,7 +2090,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
     panels::wire(&ui, &ws, &state, &proxy);
     menus::wire(&ui, &ws, &state, &proxy);
     slide_import::wire(&ui, &ws, &state);
-    menus::wire_adding(&ui, &state);
+    places::wire(&ui);
     services::wire_loop(&ui, &ws, &state);
     trivia::wire(&ui, &ws, &state);
     menus::wire_template_menu(&ui, &ws);

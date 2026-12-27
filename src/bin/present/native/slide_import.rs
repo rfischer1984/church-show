@@ -16,7 +16,6 @@ use std::sync::Arc;
 struct Options {
     exact: bool,
     include_hidden: bool,
-    destination: Option<Destination>,
 }
 
 #[derive(Clone)]
@@ -114,7 +113,9 @@ pub(super) fn open(ws: &Workspace, files: Vec<PathBuf>) {
     if !other.is_empty() {
         label.push_str(&format!(" · {} unsupported", other.len()));
     }
-    let services = oplist::service_destinations();
+    // The service shown is first in the list.
+    let shown = ws.get_selected_src();
+    let services = oplist::service_destinations(shown.strip_prefix("op:").map(|id| oplist::split_key(id).0));
     let service_labels = std::iter::once("Choose a service".to_string())
         .chain(services.iter().map(|service| service.label.clone()));
 
@@ -148,21 +149,26 @@ fn indexed<T>(items: &[T], index: i32) -> Option<&T> {
 
 fn destination(batch: &Batch, service: i32, section: i32) -> Option<Destination> {
     let list = indexed(&batch.services, service)?;
-    Some(Destination {
-        service: list.id.clone(),
-        section: indexed(&list.sections, section).map(|section| section.key.clone()),
-    })
+    let section = indexed(&list.sections, section).map(|section| section.key.clone());
+    // A service with sections needs one (the window waits for it).
+    (section.is_some() || list.sections.is_empty()).then(|| Destination { service: list.id.clone(), section })
 }
 
-fn add_to_service(ui: &Ui, paths: &[PathBuf], dest: Destination) -> anyhow::Result<()> {
-    ui.native_service_change(&dest.service, |service| {
+fn add_to_service(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, paths: &[PathBuf], dest: Destination) {
+    let what = match paths {
+        [one] => format!("“{}”", one.file_stem().unwrap_or_default().to_string_lossy()),
+        _ => format!("{} presentations", paths.len()),
+    };
+    let place = dest.section.as_ref().map_or_else(|| dest.service.clone(), |s| format!("{}#{s}", dest.service));
+    let label = format!("Added {what} to “{}”", super::playlists::pl_label(&place));
+    super::services::change(ui, ws, state, &format!("op:{}", dest.service), &label, |service| {
         for path in paths {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let entry = Entry::new(&name, &format!("file:{}", path.display()));
             service.attach_presentation(entry, dest.section.as_deref(), None)?;
         }
         Ok(())
-    })
+    });
 }
 
 pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
@@ -175,17 +181,12 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
                 .as_ref()
                 .and_then(|batch| indexed(&batch.services, index))
                 .map(|service| {
-                    service
-                        .sections
-                        .iter()
-                        .map(|section| section.name.clone())
-                        .collect::<Vec<_>>()
+                    let names = service.sections.iter().map(|section| section.name.clone());
+                    // Nothing is picked for the operator.
+                    (!service.sections.is_empty()).then(|| "Choose a section".to_string()).into_iter().chain(names).collect::<Vec<_>>()
                 })
         });
-        let labels = sections
-            .into_iter()
-            .flat_map(|sections| std::iter::once("Default section".to_string()).chain(sections));
-        ws.set_import_sections(model(labels));
+        ws.set_import_sections(model(sections.unwrap_or_default()));
         ws.set_import_section(0);
     });
 
@@ -200,11 +201,11 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
         let options = Options {
             exact: ws.get_import_exact(),
             include_hidden: ws.get_import_hidden(),
-            destination: ws
-                .get_import_add_to_service()
-                .then(|| destination(&batch, ws.get_import_service(), ws.get_import_section()))
-                .flatten(),
         };
+        let dest = ws
+            .get_import_add_to_service()
+            .then(|| destination(&batch, ws.get_import_service(), ws.get_import_section()))
+            .flatten();
         let (worker, next, state) = (ui.clone(), ui.clone(), state.clone());
         RUNNING.set(true);
         ws.set_status("Importing presentations…".into());
@@ -256,6 +257,9 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
                         }
                     }
                 }
+                if let Some(dest) = dest.filter(|_| !result.paths.is_empty()) {
+                    add_to_service(&next, ws, &state, &result.paths, dest);
+                }
             },
         );
     });
@@ -305,13 +309,6 @@ fn run(ui: &Ui, files: Vec<PathBuf>, options: Options) -> ResultBatch {
                 path.file_name().unwrap_or_default().to_string_lossy()
             )),
         }
-    }
-    if let Some(dest) = options.destination.filter(|_| !result.paths.is_empty())
-        && let Err(error) = add_to_service(ui, &result.paths, dest)
-    {
-        result.errors.push(format!(
-            "Kept in the library. Couldn't add to the service. {error}"
-        ));
     }
     result
 }

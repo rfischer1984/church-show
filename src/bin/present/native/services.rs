@@ -109,7 +109,8 @@ pub(super) fn section_rows(src: &str, items: &serde_json::Value, row: impl Fn(&s
         let live = PRESENTING.with(|p| p.get()) && live.as_ref().is_some_and(|(ls, lk, _)| ls == src && *lk == s.key());
         // Grid groups (Items B): the sidebar keeps only the sections; the items are groups in the grid.
         let open = !grid_groups() && is_open(&key, false);
-        rows.push(Entry { count: s.items.len() as i32, live, open, icon: s.kind.icon().into(), ..row(&s.name, &key, 15) });
+        let starts = list.section_start(&s.key()).map(|t| crate::oplist::clock_label(&t)).unwrap_or_default();
+        rows.push(Entry { count: s.items.len() as i32, live, open, starts: starts.into(), icon: s.kind.icon().into(), ..row(&s.name, &key, 15) });
         if !open {
             continue;
         }
@@ -187,7 +188,6 @@ pub(super) fn show_all(ws: &Workspace) {
     ws.set_lane_open(false);
     ws.set_focus_on(false);
     ws.set_focus_block(-1);
-    ws.set_focus_empty(Default::default());
     ws.set_focus_next(Default::default());
     ws.set_selected_section(Default::default());
 }
@@ -219,7 +219,6 @@ fn show_section(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: 
     state.borrow_mut().focus = Some(s.key());
     ws.set_focus_on(true);
     ws.set_focus_block(block);
-    ws.set_focus_empty(if block < 0 { format!("Nothing in {} yet. Drag items here, or add them while this section is selected.", s.name) } else { String::new() }.into());
     let sections = list.sections();
     let next = sections.iter().skip_while(|x| x.key() != s.key()).nth(1);
     ws.set_focus_next(next.map(|n| format!("Up next: {}", n.name)).unwrap_or_default().into());
@@ -353,11 +352,11 @@ pub(super) fn wire_loop(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>
         if let Some((lane_key, screen)) = super::screens::open_lane().filter(|(k, _)| *k == key) {
             let s = crate::lanelist::known(&screen);
             let v = serde_json::from_str(&value).unwrap_or_else(|_| serde_json::Value::String(value.clone()));
-            change(&ui, &ws, &state, &src, |l| l.edit_lane(&lane_key, &s, |x| x.set_opt(&field, &v)));
+            change(&ui, &ws, &state, &src, "Changed the lane's settings", |l| l.edit_lane(&lane_key, &s, |x| x.set_opt(&field, &v)));
             return;
         }
         let every_now = list_of(&src).and_then(|l| l.section(&key)).map_or(crate::oplist::LOOP_EVERY, |s| s.every);
-        change(&ui, &ws, &state, &src, |l| match field.as_str() {
+        change(&ui, &ws, &state, &src, "Changed the section's settings", |l| match field.as_str() {
             "step" => l.set_section(&key, None, None, Some(crate::oplist::step_every(every_now, value == "1")), None),
             "countdown" => l.set_section(&key, None, None, None, Some(value == "true")),
             "loop" => l.set_looping(&key, value == "true"),
@@ -375,7 +374,7 @@ pub(super) fn item_loop_menu(ui: &Arc<Ui>, state: &Rc<RefCell<State>>, list: &st
     let src = format!("op:{}", l.id);
     let act = |s: Option<Option<u32>>, sk: Option<bool>| -> Option<menus::Then> {
         let (ui, state, src) = (ui.clone(), state.clone(), src.clone());
-        Some(Box::new(move |ws: &Workspace| change(&ui, ws, &state, &src, |l| l.set_item_loop(k, s, sk))))
+        Some(Box::new(move |ws: &Workspace| { change(&ui, ws, &state, &src, "Changed how long it shows", |l| l.set_item_loop(k, s, sk)); }))
     };
     let mark = |on: bool| if on { "✓ " } else { "" };
     let mut out = vec![menus::line(), (format!("{}Show for Loop Time ({} s)", mark(secs.is_none()), sec.every), act(Some(None), None))];
@@ -398,24 +397,108 @@ pub(super) fn item_stage_menu(ui: &Arc<Ui>, state: &Rc<RefCell<State>>, list: &s
     let (ui, state, src) = (ui.clone(), state.clone(), format!("op:{}", l.id));
     vec![(
         format!("{}Don't Show on Stage", if on { "✓ " } else { "" }),
-        Some(Box::new(move |ws: &Workspace| change(&ui, ws, &state, &src, |l| l.set_item_no_stage(k, !on)))),
+        Some(Box::new(move |ws: &Workspace| {
+            change(&ui, ws, &state, &src, if on { "Shown on Stage" } else { "Hidden on Stage" }, |l| l.set_item_no_stage(k, !on));
+        })),
     )]
 }
 
-/// Changes the service on show (or the one named) and shows it again.
-pub(super) fn change(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, f: impl FnOnce(&mut List) -> anyhow::Result<()>) {
-    let Some(id) = src.strip_prefix("op:") else { return };
-    if let Err(e) = ui.native_service_change(id, f) {
-        return super::fail(ws, e.to_string());
+/// What Undo puts back in a service or playlist: its name, day, time and items (lanes and sections included).
+#[derive(Clone, PartialEq)]
+struct Kept {
+    name: String,
+    date: Option<String>,
+    time: Option<String>,
+    items: Vec<crate::oplist::Entry>,
+}
+
+impl Kept {
+    fn of(l: &List) -> Kept {
+        Kept { name: l.name.clone(), date: l.date.clone(), time: l.time.clone(), items: l.items.clone() }
     }
+    fn put(&self, l: &mut List) {
+        let k = self.clone();
+        (l.name, l.date, l.time, l.items) = (k.name, k.date, k.time, k.items);
+    }
+}
+
+/// Why Undo or Redo didn't happen.
+pub(super) const CHANGED_SINCE: &str = "This service was changed since then, so Undo would lose that work. Change it by hand instead.";
+
+/// A service as it was when a menu or a question opened. Menus name slides and groups by their place, so what was
+/// picked is only done if nothing moved since (a teammate's change arriving, say).
+pub(super) struct Seen {
+    src: String,
+    items: Vec<crate::oplist::Entry>,
+}
+
+impl Seen {
+    pub(super) fn now(src: &str) -> Rc<Seen> {
+        Rc::new(Seen { src: src.to_string(), items: list_of(src).map(|l| l.items).unwrap_or_default() })
+    }
+
+    /// Whether the service is still the same. Says so when it isn't.
+    pub(super) fn still(&self, ws: &Workspace) -> bool {
+        let same = list_of(&self.src).is_some_and(|l| l.items == self.items);
+        if !same {
+            super::fail(ws, "This service just changed, so nothing was done. Try again.");
+        }
+        same
+    }
+
+    /// Menu rows that check first.
+    pub(super) fn guard(self: &Rc<Self>, rows: Vec<(String, Option<menus::Then>)>) -> Vec<(String, Option<menus::Then>)> {
+        rows.into_iter().map(|(label, then)| {
+            let seen = self.clone();
+            (label, then.map(|then| -> menus::Then { Box::new(move |ws: &Workspace| if seen.still(ws) { then(ws) }) }))
+        }).collect()
+    }
+}
+
+/// Changes the service or playlist `src`, with Undo and Redo under the name `label`. Undo refuses when it was
+/// changed since (here or on another computer), so nobody's later work is lost.
+pub(super) fn change(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, label: &str, f: impl FnOnce(&mut List) -> anyhow::Result<()>) -> bool {
+    recorded(ui, ws, state, src, label, || apply(ui, ws, state, src, f))
+}
+
+/// Runs `change` (which changes the list `src` and shows it again) and makes it something Undo can take back.
+/// Says why when it fails.
+pub(super) fn recorded(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, label: &str, change: impl FnOnce() -> anyhow::Result<()>) -> bool {
+    let id = crate::oplist::split_key(src.trim_start_matches("op:")).0;
+    let read = || crate::oplist::find(id).map(|l| Kept::of(&l));
+    let before = read();
+    if let Err(e) = change() {
+        super::fail(ws, e.to_string());
+        return false;
+    }
+    let (Some(before), Some(after)) = (before, read()) else { return true };
+    if before == after {
+        return true;
+    }
+    let swap = |from: Kept, to: Kept| {
+        let (ui, state, src) = (ui.clone(), state.clone(), format!("op:{id}"));
+        move |ws: &Workspace| apply(&ui, ws, &state, &src, |l| {
+            anyhow::ensure!(Kept::of(l) == from, CHANGED_SINCE);
+            to.put(l);
+            Ok(())
+        })
+    };
+    menus::with_undo_result(ws, label, swap(after.clone(), before.clone()), swap(before, after));
+    true
+}
+
+/// Changes the service or playlist `src` and shows it again, with nothing for Undo (its callers keep their own).
+pub(super) fn apply(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, f: impl FnOnce(&mut List) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let Some(id) = src.strip_prefix("op:") else { return Ok(()) };
+    ui.native_service_change(id, f)?;
     if state.borrow().current.as_deref() == Some(src) {
         let name = list_of(src).map(|l| l.label()).unwrap_or_default();
         super::load_slides(ui, ws, state, src, &name);
     }
     menus::fill(ui, ws, state, true);
+    Ok(())
 }
 
-/// The right-click menu of a section's row.
 /// A template's name as Settings → Templates shows it (its file name if it isn't listed; "": None).
 pub(super) fn template_name(ui: &Ui, path: &str) -> Option<String> {
     if path.is_empty() || path == crate::deck::NO_TEMPLATE {
@@ -425,31 +508,90 @@ pub(super) fn template_name(ui: &Ui, path: &str) -> Option<String> {
         .or_else(|| std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()))
 }
 
+/// Opens section `key` and the panel to add from, and says how.
+fn open_to_add(ui: &Arc<Ui>, state: &Rc<RefCell<State>>, src: &str, key: &str, name: &str, tab: i32, what: &'static str) -> menus::Then {
+    let (ui, state, row, name) = (ui.clone(), state.clone(), format!("{src}#{key}"), name.to_string());
+    Box::new(move |ws: &Workspace| {
+        click_section(&ui, ws, &state, &row);
+        ws.set_tab(tab);
+        ws.invoke_tab_changed(tab);
+        ws.set_status(format!("Drag {what} into {name}, or right-click it and choose Add to Service.").into());
+    })
+}
+
+/// The right-click menu of a section's row.
 pub(super) fn section_menu(ui: &Arc<Ui>, _ws: &Workspace, state: &Rc<RefCell<State>>, row: &str) -> Vec<(String, Option<menus::Then>)> {
+    use super::submenu::group;
     let (src, Some(key)) = split(row) else { return Vec::new() };
     let Some(list) = list_of(src) else { return Vec::new() };
-    let Some(s) = list.section(key) else { return Vec::new() };
-    let (src, key) = (src.to_string(), key.to_string());
-    let act = |f: Box<dyn Fn(&mut List, &str) -> anyhow::Result<()>>| -> Option<menus::Then> {
+    let Some(s) = list.section(key).filter(|s| s.at.is_some()) else { return Vec::new() };
+    let (src, key, name) = (src.to_string(), key.to_string(), s.name.clone());
+    type Change = Box<dyn Fn(&mut List, &str) -> anyhow::Result<()>>;
+    let act = |label: String, f: Change| -> Option<menus::Then> {
         let (ui, state, src, key) = (ui.clone(), state.clone(), src.clone(), key.clone());
-        Some(Box::new(move |ws: &Workspace| change(&ui, ws, &state, &src, |l| f(l, &key))))
+        Some(Box::new(move |ws: &Workspace| { change(&ui, ws, &state, &src, &label, |l| f(l, &key)); }))
     };
+    let mark = |on: bool| if on { "✓ " } else { "" };
     let mut out: Vec<(String, Option<menus::Then>)> = Vec::new();
-    if s.at.is_none() {
-        return out;
-    }
+    out.extend(group("Add", || {
+        let mut add = vec![
+            ("Song…".to_string(), Some(open_to_add(ui, state, &src, &key, &name, 2, "a song"))),
+            ("Scripture…".into(), Some(open_to_add(ui, state, &src, &key, &name, 1, "verses"))),
+            ("Picture or Video…".into(), Some(open_to_add(ui, state, &src, &key, &name, 0, "a picture or video"))),
+        ];
+        if list.is_dated() {
+            add.push(("Countdown to Start".into(), act(format!("Added a countdown to “{name}”"), Box::new(|l, key| l.add_in(crate::oplist::Entry::new("Countdown", "countdown:"), Some(key))))));
+        }
+        add.push(menus::line());
+        if s.kind == SectionKind::Loop {
+            let (ui, src, key) = (ui.clone(), src.clone(), key.clone());
+            add.push(("Bible Trivia…".into(), Some(Box::new(move |ws: &Workspace| super::trivia::add(&ui, ws, &src, &key)))));
+        }
+        {
+            let (list, key) = (list.id.clone(), key.clone());
+            add.push(("QR Code…".into(), Some(Box::new(move |ws: &Workspace| super::screens::open_qr(ws, super::screens::QrTarget::Section { list, key })))));
+        }
+        {
+            // A code for the congregation's Lyrics page (the songs in the service, on their phones).
+            let (ui, list, key) = (ui.clone(), list.id.clone(), key.clone());
+            add.push(("Lyrics QR Code…".into(), Some(Box::new(move |ws: &Workspace| {
+                super::screens::open_qr(ws, super::screens::QrTarget::Section { list, key });
+                ui.native_menu("lyrics_link");
+            }))));
+        }
+        add
+    }));
+    out.push(menus::line());
     {
-        let (ui, state, src, key, name) = (ui.clone(), state.clone(), src.clone(), key.clone(), s.name.clone());
-        out.push((
-            "Rename…".into(),
-            Some(Box::new(move |ws: &Workspace| {
-                let (ui, state, src, key) = (ui.clone(), state.clone(), src.clone(), key.clone());
-                menus::prompt(ws, "Section name", &name, move |ws, n| change(&ui, ws, &state, &src, |l| l.set_section(&key, Some(&n), None, None, None)));
-            })),
-        ));
+        let (ui, state, src, key, name) = (ui.clone(), state.clone(), src.clone(), key.clone(), name.clone());
+        out.push(menus::item("Rename…", move |ws: &Workspace| {
+            menus::prompt(ws, "Section name", &name.clone(), move |ws, n| {
+                change(&ui, ws, &state, &src, &format!("Renamed “{name}” to “{n}”"), |l| l.set_section(&key, Some(&n), None, None, None));
+            });
+        }));
     }
+    if list.is_dated() {
+        let starts = list.section_start(&key).map(|t| crate::oplist::clock_label(&t));
+        let (ui, state, src, key, name) = (ui.clone(), state.clone(), src.clone(), key.clone(), name.clone());
+        let label = starts.as_ref().map_or("Start Time…".to_string(), |t| format!("Start Time: {t}…"));
+        let has = starts.is_some();
+        out.push(menus::item(&label, move |ws: &Workspace| {
+            menus::prompt(ws, &format!("When does {name} start? This is for planning. The screens don't change by themselves."), starts.as_deref().unwrap_or("12:00 PM"), move |ws, typed| {
+                change(&ui, ws, &state, &src, &format!("{name} starts at {typed}"), |l| l.set_section_start(&key, &typed));
+            });
+        }));
+        if has {
+            out.push(("Remove Start Time".into(), act(format!("Removed the start time of “{}”", s.name), Box::new(|l, key| l.set_section_start(key, "")))));
+        }
+    }
+    out.extend(group("Section Type", || {
+        SectionKind::ALL.iter().map(|k| {
+            let k = *k;
+            (format!("{}{}", mark(k == s.kind), k.label()), act(format!("“{name}” is now {}", k.label()), Box::new(move |l, key| l.set_section(key, None, Some(k), None, None))))
+        }).collect()
+    }));
     {
-        let (ui, state, src, key) = (ui.clone(), state.clone(), src.clone(), key.clone());
+        let (ui, state, src, key, name) = (ui.clone(), state.clone(), src.clone(), key.clone(), name.clone());
         let own = list.section_template(&key);
         let label = if own == crate::deck::NO_TEMPLATE {
             "Template: None…".to_string()
@@ -462,43 +604,25 @@ pub(super) fn section_menu(ui: &Arc<Ui>, _ws: &Workspace, state: &Rc<RefCell<Sta
         out.push((label, Some(Box::new(move |ws: &Workspace| {
             let (ui1, state, src, key) = (ui.clone(), state.clone(), src.clone(), key.clone());
             menus::pick_template(&ui, ws, "Template for this section", "Restyles every slide in this section on Main. Same as Main uses Main's template from Settings → Lanes; None keeps each slide's own look.", "Use", &[("Same as Main", ""), ("None", crate::deck::NO_TEMPLATE)], move |ws, path| {
-                change(&ui1, ws, &state, &src, |l| l.set_section_template(&key, &path));
+                change(&ui1, ws, &state, &src, &format!("Changed the template of “{name}”"), |l| l.set_section_template(&key, &path));
             });
         }))));
     }
-    out.push(menus::line());
-    for k in SectionKind::ALL {
-        let mark = if k == s.kind { "✓ " } else { "" };
-        out.push((format!("{mark}{}", k.label()), act(Box::new(move |l, key| l.set_section(key, None, Some(k), None, None)))));
-    }
     if s.kind == SectionKind::Loop {
-        out.push(menus::line());
-        for secs in [5u32, 8, 10, 15, 20] {
-            let mark = if secs == s.every { "✓ " } else { "" };
-            out.push((format!("{mark}Next Slide Every {secs} Seconds"), act(Box::new(move |l, key| l.set_section(key, None, None, Some(secs), None)))));
-        }
-        let on = s.countdown;
-        // Only a service has a start time to count down to.
-        if list.is_dated() {
-            let label = if list.time.is_some() { if on { "✓ Countdown to Start" } else { "Countdown to Start" } } else { "Countdown to Start (needs a start time)" };
-            out.push((label.into(), act(Box::new(move |l, key| l.set_section(key, None, None, None, Some(!on))))));
-        }
-    }
-    if s.kind == SectionKind::Loop {
-        let (ui, src, key) = (ui.clone(), src.clone(), key.clone());
-        out.push(("Add Bible Trivia…".into(), Some(Box::new(move |ws: &Workspace| super::trivia::add(&ui, ws, &src, &key)))));
-    }
-    {
-        let (list, key) = (list.id.clone(), key.clone());
-        out.push(("Add QR Code…".into(), Some(Box::new(move |ws: &Workspace| super::screens::open_qr(ws, super::screens::QrTarget::Section { list, key })))));
-    }
-    {
-        // A code for the congregation's Lyrics page (the songs in the service, on their phones).
-        let (ui, list, key) = (ui.clone(), list.id.clone(), key.clone());
-        out.push(("Add Lyrics QR Code…".into(), Some(Box::new(move |ws: &Workspace| {
-            super::screens::open_qr(ws, super::screens::QrTarget::Section { list: list.clone(), key: key.clone() });
-            ui.native_menu("lyrics_link");
-        }))));
+        out.extend(group("Loop", || {
+            let mut rows: Vec<_> = [5u32, 8, 10, 15, 20].iter().map(|secs| {
+                let secs = *secs;
+                (format!("{}Next Slide Every {secs} Seconds", mark(secs == s.every)), act(format!("Next slide every {secs} seconds"), Box::new(move |l, key| l.set_section(key, None, None, Some(secs), None))))
+            }).collect();
+            // Only a service has a start time to count down to.
+            if list.is_dated() {
+                let on = s.countdown;
+                let label = if list.time.is_some() { format!("{}Countdown to Start", mark(on)) } else { "Countdown to Start (needs a start time)".into() };
+                rows.push(menus::line());
+                rows.push((label, act("Changed the countdown".into(), Box::new(move |l, key| l.set_section(key, None, None, None, Some(!on))))));
+            }
+            rows
+        }));
     }
     // While presenting: start this section's lanes now (a section with nothing of its own on Main
     // never starts them by showing a slide).
@@ -515,24 +639,11 @@ pub(super) fn section_menu(ui: &Arc<Ui>, _ws: &Workspace, state: &Rc<RefCell<Sta
         out.push(super::submenu::parent("vMix", std::rc::Rc::new(move |_ws: &Workspace| vmix_rows(&ui, &state, &src, &key))));
     }
     out.push(menus::line());
-    out.push(("Move Up".into(), act(Box::new(|l, key| l.move_section(key, -1)))));
-    out.push(("Move Down".into(), act(Box::new(|l, key| l.move_section(key, 1)))));
+    out.push(("Move Up".into(), act(format!("Moved “{name}” up"), Box::new(|l, key| l.move_section(key, -1)))));
+    out.push(("Move Down".into(), act(format!("Moved “{name}” down"), Box::new(|l, key| l.move_section(key, 1)))));
     out.push(menus::line());
-    {
-        let (ui, state, src, key, name) = (ui.clone(), state.clone(), src.clone(), key.clone(), s.name.clone());
-        let lanes = match s.lanes.len() {
-            0 => String::new(),
-            1 => " Its screen lane is removed with it.".to_string(),
-            n => format!(" Its {n} screen lanes are removed with it."),
-        };
-        out.push((
-            "Remove Section…".into(),
-            Some(Box::new(move |ws: &Workspace| {
-                let (ui, state, src, key) = (ui.clone(), state.clone(), src.clone(), key.clone());
-                menus::ask(ws, &format!("Remove the “{name}” section?\nIts items move to the section above it.{lanes}"), "Remove", move |ws| change(&ui, ws, &state, &src, |l| l.remove_section(&key)));
-            })),
-        ));
-    }
+    let kept = if s.items.is_empty() { "" } else { ". Its items stay in the service" };
+    out.push(("Remove Section".into(), act(format!("Removed “{name}”{kept}"), Box::new(|l, key| l.remove_section(key)))));
     out
 }
 
@@ -543,16 +654,16 @@ fn vmix_rows(ui: &Arc<Ui>, state: &Rc<RefCell<State>>, src: &str, key: &str) -> 
     let (own_shows, own_sound) = (own.as_ref().and_then(|o| o["shows"].as_str()).map(str::to_string), own.as_ref().and_then(|o| o["sound"].as_bool()));
     let set = |field: &'static str, value: Option<serde_json::Value>| -> Option<Rc<dyn Fn(&Workspace)>> {
         let (ui, state, src, key) = (ui.clone(), state.clone(), src.to_string(), key.to_string());
-        Some(Rc::new(move |ws: &Workspace| change(&ui, ws, &state, &src, |l| l.set_vmix(&key, field, value.clone()))))
+        Some(Rc::new(move |ws: &Workspace| { change(&ui, ws, &state, &src, "Changed what vMix shows", |l| l.set_vmix(&key, field, value.clone())); }))
     };
     let row = |label: &str, checked: bool, run: Option<Rc<dyn Fn(&Workspace)>>| Row { label: label.into(), kind: 0, checkable: true, checked, keep_open: false, run, sub: None };
     let mut rows = vec![row("Use the Settings table", own.is_none(), {
         let (ui, state, src, key) = (ui.clone(), state.clone(), src.to_string(), key.to_string());
         Some(Rc::new(move |ws: &Workspace| {
-            change(&ui, ws, &state, &src, |l| {
+            change(&ui, ws, &state, &src, "Changed what vMix shows", |l| {
                 l.set_vmix(&key, "shows", None)?;
                 l.set_vmix(&key, "sound", None)
-            })
+            });
         }))
     })];
     rows.push(Row::line());
@@ -587,8 +698,7 @@ pub(super) fn add_section(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State
         } else {
             src.clone()
         };
-        change(&ui, ws, &state, &src, |l| l.add_section(&name, kind, after.as_deref()).map(|_| ()));
-        ws.set_status(format!("Added “{}” ({}). Right-click it to change its type.", name.trim(), kind.label()).into());
+        change(&ui, ws, &state, &src, &format!("Added “{}” ({})", name.trim(), kind.label()), |l| l.add_section(&name, kind, after.as_deref()).map(|_| ()));
     });
 }
 

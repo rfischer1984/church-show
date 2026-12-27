@@ -523,6 +523,23 @@ impl Section {
 }
 
 impl Entry {
+    /// The picture or video its slides show over, if it has one of its own.
+    pub fn background(&self) -> Option<&str> {
+        self.extra.get("background")?.as_str()
+    }
+
+    /// Its own look (`set_item_template`), if it has one.
+    pub fn template(&self) -> Option<&str> {
+        self.extra.get("template")?.as_str()
+    }
+
+    pub fn set_template(&mut self, path: Option<&str>) {
+        match path {
+            Some(p) => self.extra.insert("template".into(), p.into()),
+            None => self.extra.remove("template"),
+        };
+    }
+
     pub fn new(name: &str, src: &str) -> Entry {
         Entry { name: if name.is_empty() { "Item".into() } else { name.into() }, src: src.into(), ..Default::default() }
     }
@@ -541,7 +558,7 @@ impl Entry {
     }
 }
 
-fn day(date: &str) -> Option<chrono::NaiveDate> {
+pub fn day(date: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
@@ -659,11 +676,11 @@ impl List {
 
     /// Adds an item to a section (by key); with none, where it belongs: songs in the first
     /// Worship section, verses in the first Message section, anything else before
-    /// Post-Service.
-    pub fn add_in(&mut self, item: Entry, key: Option<&str>) {
+    /// Post-Service. A section that's gone is an error: the item never goes somewhere else instead.
+    pub fn add_in(&mut self, item: Entry, key: Option<&str>) -> anyhow::Result<()> {
         let sections = self.sections();
         let target = match key {
-            Some(k) => sections.iter().find(|s| s.key() == k),
+            Some(k) => Some(sections.iter().find(|s| s.key() == k).ok_or_else(|| anyhow::anyhow!("That section isn't there any more. Choose another one and try again."))?),
             None => {
                 let kind = if item.src.starts_with("song:") {
                     Some(SectionKind::Worship)
@@ -679,6 +696,7 @@ impl List {
             Some(s) => self.items.insert(s.items.end, item),
             None => self.add(item),
         }
+        Ok(())
     }
 
     /// Adds a presentation to a service, optionally immediately after an existing item.
@@ -691,7 +709,7 @@ impl List {
                 && section_items.as_ref().is_none_or(|section| section.items.contains(&at)), "The selected item changed. Select it again");
             self.items.insert(at + 1, item);
         } else {
-            self.add_in(item, section);
+            self.add_in(item, section)?;
         }
         Ok(())
     }
@@ -725,6 +743,48 @@ impl List {
             e.extra.insert("countdown".into(), c.into());
         }
         Ok(())
+    }
+
+    /// When the section is planned to start ("HH:MM", heading field "starts"). Only a note: nothing starts by itself.
+    pub fn section_start(&self, key: &str) -> Option<String> {
+        self.items.get(self.section(key)?.at?)?.extra.get("starts").and_then(|v| v.as_str()).and_then(clock)
+    }
+
+    /// Sets the time a section is planned to start, as typed ("12:00 PM"); empty takes it away.
+    pub fn set_section_start(&mut self, key: &str, typed: &str) -> anyhow::Result<()> {
+        let at = self.section(key).and_then(|s| s.at).ok_or_else(|| anyhow::anyhow!("That section isn't there any more. Choose another one and try again."))?;
+        if typed.trim().is_empty() {
+            self.items[at].extra.remove("starts");
+            return Ok(());
+        }
+        let time = clock(typed).ok_or_else(|| anyhow::anyhow!("“{}” isn't a time. Type it like 12:00 PM.", typed.trim()))?;
+        self.items[at].extra.insert("starts".into(), time.into());
+        Ok(())
+    }
+
+    /// Changes the day and the start time of a dated service (an empty time: none).
+    pub fn set_when(&mut self, date: &str, time: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(day(date).is_some(), "Pick a day for the service.");
+        let time = match time.trim() {
+            "" => None,
+            t => Some(clock(t).ok_or_else(|| anyhow::anyhow!("“{t}” isn't a time. Type it like 10:30 AM."))?),
+        };
+        (self.date, self.time) = (Some(date.to_string()), time);
+        Ok(())
+    }
+
+    /// The sections something can be put in: the open one (`first`) first, the rest in their order.
+    pub fn places(&self, first: Option<&str>) -> Vec<Section> {
+        let mut sections = self.sections();
+        if let Some(i) = first.and_then(|k| sections.iter().position(|s| s.key() == k)) {
+            sections[..=i].rotate_right(1);
+        }
+        sections
+    }
+
+    /// Whether adding needs a section: a service with headings. Church Show asks instead of guessing.
+    pub fn needs_section(&self) -> bool {
+        self.is_service() && self.items.iter().any(Entry::is_section)
     }
 
     /// The section's own vMix choice (heading field "vmix": {"shows", "sound"}), if it has one.
@@ -853,11 +913,7 @@ impl List {
 
     /// Sets an item's own look (a presentation whose first text slide restyles all its slides), or None.
     pub fn set_item_template(&mut self, index: usize, path: Option<&str>) -> anyhow::Result<()> {
-        let e = self.item_mut(index)?;
-        match path {
-            Some(p) => e.extra.insert("template".into(), p.into()),
-            None => e.extra.remove("template"),
-        };
+        self.item_mut(index)?.set_template(path);
         Ok(())
     }
 
@@ -1020,6 +1076,24 @@ impl List {
     /// When it starts (Unix seconds, this computer's clock), if it has a day and time.
     pub fn start(&self) -> Option<i64> {
         crate::countdown::start_of(self.date.as_deref()?, self.time.as_deref()?)
+    }
+
+    /// Runs `f` on every item: the sections' headings, the items under them and the ones in their lanes.
+    pub fn for_each_entry(&mut self, mut f: impl FnMut(&mut Entry) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        for e in &mut self.items {
+            f(e)?;
+            if e.is_section() {
+                let (mut lanes, other) = read_lanes(e.extra.get("lanes"));
+                if lanes.is_empty() {
+                    continue;
+                }
+                for item in lanes.iter_mut().flat_map(|l| &mut l.items) {
+                    f(item)?;
+                }
+                store_lanes(e, &lanes, &other);
+            }
+        }
+        Ok(())
     }
 
     /// The same service on another day (a new id; same name, time and items).
@@ -1450,9 +1524,23 @@ pub fn listed() -> Vec<List> {
     sorted().into_iter().filter(|l| l.presentation().is_none()).collect()
 }
 
+/// Where "Add to Service" can put something: the open service first (`open`, even a past one), then the upcoming ones
+/// by day and time. Past services aren't offered, nor any `editable` says no to.
+pub fn add_places(lists: Vec<List>, open: Option<&str>, editable: impl Fn(&str) -> bool) -> Vec<List> {
+    let is_open = |l: &List| Some(l.id.as_str()) == open;
+    let mut out: Vec<List> = lists.into_iter().filter(|l| l.is_service() && (is_open(l) || upcoming(l) == Some(true)) && editable(&l.id)).collect();
+    out.sort_by_key(|l| !is_open(l));
+    out
+}
+
+/// A 24-hour "HH:MM" as people read it: "12:00 PM".
+pub fn clock_label(t: &str) -> String {
+    chrono::NaiveTime::parse_from_str(t, "%H:%M").map_or_else(|_| t.to_string(), |t| t.format("%-I:%M %p").to_string())
+}
+
 /// Upcoming services in date and time order, with their sections in service order.
-pub fn service_destinations() -> Vec<ServiceDestination> {
-    sorted().into_iter().filter(|list| upcoming(list) == Some(true) && crate::teams::can_edit_service(&list.id)).map(|list| ServiceDestination {
+pub fn service_destinations(open: Option<&str>) -> Vec<ServiceDestination> {
+    add_places(sorted(), open, crate::teams::can_edit_service).into_iter().map(|list| ServiceDestination {
         label: list.label(),
         sections: list.sections().into_iter().map(|section| ServiceDestinationSection {
             key: section.key(),
@@ -1464,6 +1552,59 @@ pub fn service_destinations() -> Vec<ServiceDestination> {
 
 #[cfg(test)]
 mod tests {
+    fn dated(id: &str, date: &str) -> super::List {
+        super::List { id: id.into(), name: id.into(), date: Some(date.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn a_section_start_is_kept_cleared_and_copied() {
+        let mut l = dated("s", "2099-01-04");
+        let key = l.add_section("Worship", super::SectionKind::Worship, None).unwrap();
+        assert_eq!(l.section_start(&key), None);
+        l.set_section_start(&key, "12 pm").unwrap();
+        assert_eq!(l.section_start(&key).as_deref(), Some("12:00"));
+        let error = l.set_section_start(&key, "noonish").unwrap_err().to_string();
+        assert!(error.contains("noonish") && error.contains("12:00 PM"));
+        assert_eq!(l.section_start(&key).as_deref(), Some("12:00"), "a mistyped time changes nothing");
+        let copy = l.copy_to(super::next_week("2099-01-04").as_deref());
+        assert_eq!(copy.section_start(&key).as_deref(), Some("12:00"));
+        l.set_section_start(&key, " ").unwrap();
+        assert_eq!(l.section_start(&key), None);
+        assert_eq!(super::clock_label("12:00"), "12:00 PM");
+    }
+
+    #[test]
+    fn a_service_can_move_to_another_day_and_time() {
+        let mut l = dated("s", "2099-01-04");
+        l.set_when("2099-01-05", "7pm").unwrap();
+        assert_eq!((l.date.as_deref(), l.time.as_deref()), (Some("2099-01-05"), Some("19:00")));
+        assert!(l.set_when("2099-01-06", "late").is_err() && l.set_when("", "7pm").is_err());
+        assert_eq!(l.date.as_deref(), Some("2099-01-05"));
+        l.set_when("2099-01-05", "").unwrap();
+        assert_eq!(l.time, None);
+    }
+
+    #[test]
+    fn the_open_service_and_section_come_first() {
+        let lists = || vec![dated("next", "2099-01-04"), dated("later", "2099-01-11"), super::List { id: "songs".into(), ..Default::default() }, dated("old", "2001-01-07"), dated("view-only", "2099-02-01")];
+        let ids = |open| super::add_places(lists(), open, |id| id != "view-only").into_iter().map(|l| l.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["next", "later"]);
+        assert_eq!(ids(Some("later")), ["later", "next"]);
+        assert_eq!(ids(Some("old")), ["old", "next", "later"], "the open one is there even when it's past");
+        assert_eq!(ids(Some("view-only")), ["next", "later"]);
+
+        let mut l = dated("s", "2099-01-04");
+        assert!(!l.needs_section());
+        for n in ["Welcome", "Worship", "Message"] {
+            l.add_section(n, super::SectionKind::guess(n), None).unwrap();
+        }
+        assert!(l.needs_section());
+        let message = l.sections()[2].key();
+        let names = |first: Option<&str>| l.places(first).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(None), ["Welcome", "Worship", "Message"]);
+        assert_eq!(names(Some(&message)), ["Message", "Welcome", "Worship"]);
+    }
+
     #[test]
     fn a_presentations_list_works_like_a_service_without_a_day() {
         use super::{Entry, List, SectionKind};
@@ -1787,11 +1928,14 @@ mod tests {
     #[test]
     fn new_items_go_where_they_belong() {
         let mut s = svc(DEFAULT_SECTIONS.iter().map(|(n, k)| section_of_kind(n, *k)).collect());
-        s.add_in(Entry::new("Amazing Grace", "song:{}"), None);
-        s.add_in(Entry::new("John 3:16", "scripture:{}"), None);
-        s.add_in(Entry::new("Video", "media:/v.mp4"), None);
+        s.add_in(Entry::new("Amazing Grace", "song:{}"), None).unwrap();
+        s.add_in(Entry::new("John 3:16", "scripture:{}"), None).unwrap();
+        s.add_in(Entry::new("Video", "media:/v.mp4"), None).unwrap();
         let msg = s.sections().iter().find(|x| x.name == "Announcements").unwrap().key();
-        s.add_in(Entry::new("Picnic", "media:/p.png"), Some(&msg));
+        s.add_in(Entry::new("Picnic", "media:/p.png"), Some(&msg)).unwrap();
+        let before = s.items.clone();
+        assert!(s.add_in(Entry::new("Lost", "media:/l.png"), Some("gone")).is_err());
+        assert_eq!(s.items, before, "nothing lands in another section");
         let by: Vec<(String, Vec<String>)> = s.sections().iter().map(|x| (x.name.clone(), s.items[x.items.clone()].iter().map(|e| e.name.clone()).collect())).collect();
         assert_eq!(by[1], ("Worship".into(), vec!["Amazing Grace".into()]));
         assert_eq!(by[2], ("Announcements".into(), vec!["Picnic".into()]));

@@ -513,8 +513,7 @@ impl Channel {
             out.draw_over(&layer);
         }
         if let Some(left) = self.countdown_left() {
-            let (text, sub) = if self.countdown_to.is_some() && left > 0 { (crate::countdown::clock(left), "Service starts soon") } else { ("Welcome".to_string(), "") };
-            crate::countdown::draw_full_screen_text(renderer, &mut out, &text, sub);
+            crate::countdown::draw_item(renderer, &mut out, left);
         }
         if let Some((text, at, left)) = self.chip_now()
             && crate::countdown::draw(renderer, &mut out, &text, at, left) {

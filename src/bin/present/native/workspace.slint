@@ -53,6 +53,8 @@ export struct Entry {
     open: bool,
     // Services ("event", they open to show their sections); a section's kind icon.
     icon: string,
+    // A section's planned start ("12:00 PM").
+    starts: string,
 }
 
 /// A right-click menu line: an item (0), a line (1) or a heading (2).
@@ -192,8 +194,8 @@ export struct MediaRow {
     alert: int,
 }
 
-/// A place to add to: heading (0), playlist (1), presentation (2),
-/// New Playlist… (3), New Presentation… (4).
+/// A place to add to: heading (0), presentation (2),
+/// New Presentation… (4), after the slide open in Edit (5).
 export struct Target {
     name: string,
     path: string,
@@ -311,6 +313,10 @@ export struct SlideBlock {
     rows-before: int,
     // Item header rows above this block (services).
     heads-before: int,
+    // A service's section: where a drop on it goes, whether nothing is in it, and its planned start ("12:00 PM").
+    src: string,
+    empty: bool,
+    starts: string,
 }
 
 /// A service item's panel in the slide grid: its header row (name, version badge, icon, slide count, On screen) and,
@@ -457,7 +463,6 @@ component RefField inherits Rectangle {
 // A lane's Show Main, Clear slide and Clear media: this lane's screens only (the big Clear buttons reach every screen).
 component WordsButtons inherits HorizontalLayout {
     in property <int> tab;
-    in property <bool> is-service;
     in property <bool> picked;
     in property <bool> can-edit;
     callback add(int, length, length);
@@ -465,7 +470,7 @@ component WordsButtons inherits HorizontalLayout {
     callback expand();
     callback edit();
     spacing: 6px;
-    Btn { ghost: true; icon: "add"; label: root.is-service ? "Service" : "Playlist"; enabled: root.picked; clicked => { root.add(1, self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
+    Btn { ghost: true; icon: "add"; label: "Service"; enabled: root.picked; clicked => { root.add(1, self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
     Btn { ghost: true; icon: "add"; label: "Presentation"; enabled: root.picked; clicked => { root.add(2, self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
     Btn { ghost: true; icon: "settings"; label: "Display"; clicked => { root.display(self.absolute-position.x, self.absolute-position.y); } }
     if root.tab == 1: Btn { ghost: true; icon: "open_in_full"; clicked => { root.expand(); } }
@@ -1145,7 +1150,6 @@ export component Workspace inherits Window {
     in property <int> focus-block: -1;
     in property <int> focus-rows;
     in property <string> focus-next;
-    in property <string> focus-empty;
     // The section shown is a Loop section (Main's Loop switch is on): its slides go round on a timer.
     in property <bool> loop-on;
     // A section with a heading is shown: Main's tab has the same settings bar as a screen's tab.
@@ -1749,6 +1753,10 @@ export component Workspace inherits Window {
     // Flipped to redraw the whole window (see `window_event`).
     in-out property <bool> repaint-tick;
     callback svc-pick-day(int);
+    // The weeks shown ("Dec 27 to Jan 9, 2027"), and earlier (-1) or later (1) ones.
+    in property <string> svc-range;
+    in property <bool> svc-earlier;
+    callback svc-shift(int);
     // (only, what, x, y): opens the list as a menu at x, y.
     callback add-open(int, string, length, length);
     in property <length> add-x;
@@ -2400,6 +2408,7 @@ export component Workspace inherits Window {
                                         }
                                         Text { text: e.name; color: e.kind == 16 ? Theme.faint : Theme.text; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                         if e.live: LiveFlag { y: 9px; }
+                                        if e.starts != "": Text { text: e.starts; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
                                         if e.kind == 15: Text { text: e.count; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
                                     }
                                     // An open section's items (17; a lane's name, then its items: 18), each its own row.
@@ -2470,7 +2479,7 @@ export component Workspace inherits Window {
                                 if root.title-live: LiveFlag { y: 8px; }
                                 if TeamsData.access != "": TeamToolbar {}
                                 Rectangle { horizontal-stretch: 1; }
-                                if root.is-file || root.is-presentation: Btn { ghost: true; icon: "add"; label: root.is-service && !root.is-presentation ? "Service" : "Playlist"; clicked => { root.add-open(1, "show", self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
+                                if root.is-file || root.is-presentation: Btn { ghost: true; icon: "add"; label: "Service"; clicked => { root.add-open(1, "show", self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
                                 if !root.lane-open && !root.slide-list-view && root.slides.length > 0: Slider {
                                     width: 90px;
                                     minimum: 150;
@@ -2745,14 +2754,16 @@ export component Workspace inherits Window {
                                     property <length> ih: self.thumb-w * 9 / 16;
                                     property <length> cell-h: root.slide-list-view ? max(56px, self.ih) : self.ih + 27px;
                                     property <length> row-gap: root.slide-list-view ? 10px : 18px;
-                                    property <length> head-h: root.focus-on && root.loop-bar-on ? 84px : root.blocks.length > 1 || root.focus-on ? 34px : 0px;
+                                    // A heading over each part. A service with only one section still shows it (its name, its time, a place to drop).
+                                    property <bool> headed: root.blocks.length > 1 || (root.blocks.length == 1 && root.blocks[0].src != "" && !root.is-presentation);
+                                    property <length> head-h: root.focus-on && root.loop-bar-on ? 84px : self.headed || root.focus-on ? 34px : 0px;
                                     // A service item's header row (its panel's top bar and the gap under it).
                                     property <length> item-h: 46px;
                                     // Where a row of cards starts: under its section heading (several sections), the item
                                     // headers above it (`heads`) and the rows of cards above it in its section (`rows`). Cards,
                                     // item panels and scrolling a slide into view all use this.
                                     pure function row-top(block: int, heads: int, rows: int) -> length {
-                                        self.pad + (root.focus-on ? self.head-h : root.blocks.length > 1 ? (block + 1) * self.head-h + root.blocks[block].rows-before * (self.cell-h + self.row-gap) + root.blocks[block].heads-before * self.item-h : 0px)
+                                        self.pad + (root.focus-on ? self.head-h : self.headed ? (block + 1) * self.head-h + root.blocks[block].rows-before * (self.cell-h + self.row-gap) + root.blocks[block].heads-before * self.item-h : 0px)
                                             + heads * self.item-h + rows * (self.cell-h + self.row-gap)
                                     }
                                     changed cols => { root.grid-cols-changed(self.cols); }
@@ -2774,7 +2785,7 @@ export component Workspace inherits Window {
                                     property <bool> boxed: self.card-drops && root.box-aim != "";
                                     property <string> fallback: self.boxed ? root.box-aim : "slides:";
                                     property <string> target: !self.inside ? "" : self.card-drops && root.hover-card >= 0 ? "" : self.fallback;
-                                    property <string> tname: self.boxed ? root.box-aim-name : self.several-media ? "new slides" : self.card-drops ? (root.is-playlist && root.focus-on ? "the end of this section" : "the end") : root.title-text;
+                                    property <string> tname: self.boxed ? root.box-aim-name : self.several-media ? "new slides" : self.card-drops ? (root.is-playlist && root.focus-on ? "the end of this section" : root.is-service && root.blocks.length > 0 ? "a section you choose" : "the end") : root.title-text;
                                     property <bool> fallback-after: self.boxed ? root.box-aim-after : true;
                                     property <int> fallback-join: self.boxed ? root.box-aim-join : -1;
                                     // What this set (cleared only if still its own).
@@ -2815,7 +2826,7 @@ export component Workspace inherits Window {
                                         begin(add) => { root.box-begin("slides", add); }
                                         finish => { root.box-end(); }
                                     }
-                                    content-height: 2 * self.pad + (root.focus-on ? self.head-h + root.focus-rows * (self.cell-h + self.row-gap) + root.focus-heads * self.item-h + 48px : root.blocks.length > 1 ? root.block-rows * (self.cell-h + self.row-gap) + root.blocks.length * self.head-h + root.block-heads * self.item-h : root.block-rows * (self.cell-h + self.row-gap) + root.block-heads * self.item-h);
+                                    content-height: 2 * self.pad + (root.focus-on ? self.head-h + root.focus-rows * (self.cell-h + self.row-gap) + root.focus-heads * self.item-h + 48px : self.headed ? root.block-rows * (self.cell-h + self.row-gap) + root.blocks.length * self.head-h + root.block-heads * self.item-h : root.block-rows * (self.cell-h + self.row-gap) + root.block-heads * self.item-h);
                                     if root.slides.length == 0 && root.grid-empty-title != "" && !root.focus-on: VerticalLayout {
                                         y: 20px;
                                         width: grid.visible-width;
@@ -2834,27 +2845,68 @@ export component Workspace inherits Window {
                                         set(f, v) => { root.loop-set(f, v); }
                                         options => { root.loop-opts-open = true; }
                                     }
-                                    // One section on its own: what's after it, or why it's empty.
-                                    if root.focus-on && root.focus-empty != "": Text {
-                                        x: grid.pad + 26px; y: grid.pad + grid.head-h; width: grid.visible-width - 2 * grid.pad - 26px;
-                                        text: root.focus-empty; color: Theme.faint; font-size: 13px; wrap: word-wrap;
-                                    }
-                                    if root.focus-on && root.focus-empty == "" && root.focus-next != "": HorizontalLayout {
+                                    // One section on its own: what's after it.
+                                    if root.focus-on && root.focus-next != "": HorizontalLayout {
                                         x: grid.pad; y: grid.pad + grid.head-h + root.focus-rows * (grid.cell-h + grid.row-gap) + root.focus-heads * grid.item-h; width: grid.visible-width - 2 * grid.pad; height: 34px;
                                         spacing: 8px;
                                         Icon { name: "arrow_downward"; font-size: 16px; color: Theme.faint; width: 18px; }
                                         Text { text: root.focus-next; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                     }
-                                    for b[bi] in root.blocks: HorizontalLayout {
-                                        visible: root.focus-on ? bi == root.focus-block : root.blocks.length > 1;
+                                    for b[bi] in root.blocks: sect := Rectangle {
+                                        property <length> top: root.focus-on ? grid.pad : grid.pad + bi * grid.head-h + b.rows-before * (grid.cell-h + grid.row-gap) + b.heads-before * grid.item-h;
+                                        property <bool> headed: root.focus-on ? bi == root.focus-block : grid.headed;
+                                        // Where the box of an empty section starts, from the heading's top.
+                                        property <length> box-y: grid.row-top(bi, 0, 0) - self.top;
+                                        visible: root.focus-on ? bi == root.focus-block : self.headed || b.empty;
                                         x: grid.pad;
-                                        y: root.focus-on ? grid.pad : grid.pad + bi * grid.head-h + b.rows-before * (grid.cell-h + grid.row-gap) + b.heads-before * grid.item-h;
+                                        y: self.top;
                                         width: grid.visible-width - 2 * grid.pad;
-                                        height: 26px;
-                                        spacing: 8px;
-                                        Icon { name: b.icon; font-size: 17px; color: Theme.text; width: 18px; }
-                                        Text { text: b.title; color: #ffffff; font-size: 15px; font-weight: 600; overflow: elide; vertical-alignment: center; }
-                                        Text { text: b.live ? "· LIVE" : ""; color: Theme.faint; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                                        height: b.empty ? self.box-y + grid.cell-h : 26px;
+                                        // Over the heading, or an empty section's box: it goes at the end of this section.
+                                        property <length> px: root.drag-x - self.absolute-position.x;
+                                        property <length> py: root.drag-y - self.absolute-position.y;
+                                        property <bool> under: self.visible && b.src != "" && grid.inside && root.is-playlist && self.px >= 0 && self.px < self.width && self.py >= 0 && self.py < (b.empty ? self.height : 22px);
+                                        function claim() {
+                                            root.box-aim-after = true;
+                                            root.box-aim-join = -1;
+                                            root.box-aim-name = b.title;
+                                            root.box-aim = b.src;
+                                        }
+                                        changed under => { if (self.under) { self.claim(); } else if (root.box-aim == b.src) { root.box-aim = ""; } }
+                                        changed py => { if (self.under && root.box-aim != b.src) { self.claim(); } }
+                                        if b.src != "" && sect.headed: TouchArea {
+                                            height: 26px;
+                                            pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) { root.ctx-open("entry", b.src, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                                        }
+                                        if sect.headed: HorizontalLayout {
+                                            y: 0;
+                                            height: 26px;
+                                            spacing: 8px;
+                                            Icon { name: b.icon; font-size: 17px; color: sect.under ? Theme.accent2 : Theme.text; width: 18px; }
+                                            Text { text: b.title; color: sect.under ? Theme.accent2 : #ffffff; font-size: 15px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                                            if b.starts != "": Text { text: b.starts; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                                            Text { text: b.live ? "· LIVE" : ""; color: Theme.faint; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                                        }
+                                        if b.empty: Rectangle {
+                                            y: sect.box-y;
+                                            height: grid.cell-h;
+                                            border-radius: 9px;
+                                            border-width: sect.under ? 2px : 1px;
+                                            border-color: sect.under ? Theme.accent : Theme.line2;
+                                            background: sect.under ? #ffffff12 : #ffffff05;
+                                            TouchArea {
+                                                pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) { root.ctx-open("entry", b.src, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                                            }
+                                            Text {
+                                                width: parent.width - 32px;
+                                                text: TeamsData.read-only ? "Nothing in " + b.title + " yet" : sect.under ? "Let go to add to " + b.title : "Drag something here to add it to " + b.title;
+                                                color: sect.under ? Theme.accent2 : Theme.faint;
+                                                font-size: 13px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+                                        }
                                     }
                                     // Each service item's panel: a bordered box around its header row and its cards (Items B, as drawn).
                                     for h in root.item-heads: item-box := Rectangle {
@@ -3351,7 +3403,7 @@ export component Workspace inherits Window {
                                     }
                                 }
                                 if (root.tab == 1 || root.tab == 2) && words-bar.wide: WordsButtons {
-                                    tab: root.tab; is-service: root.is-service; picked: words-bar.picked; can-edit: root.selected-song != "";
+                                    tab: root.tab; picked: words-bar.picked; can-edit: root.selected-song != "";
                                     add(kind, x, y) => { root.add-open(kind, "words", x, y); }
                                     display(x, y) => { root.route-src = ""; root.open-pop(root.tab == 1 ? "verses" : "songs", x, y); }
                                     expand => { root.open-scripture(true); }
@@ -3365,7 +3417,7 @@ export component Workspace inherits Window {
                                 height: 30px;
                                 Rectangle { horizontal-stretch: 1; }
                                 WordsButtons {
-                                    tab: root.tab; is-service: root.is-service; picked: words-bar.picked; can-edit: root.selected-song != "";
+                                    tab: root.tab; picked: words-bar.picked; can-edit: root.selected-song != "";
                                     add(kind, x, y) => { root.add-open(kind, "words", x, y); }
                                     display(x, y) => { root.route-src = ""; root.open-pop(root.tab == 1 ? "verses" : "songs", x, y); }
                                     expand => { root.open-scripture(true); }
@@ -4310,7 +4362,7 @@ export component Workspace inherits Window {
                     spacing: 8px;
                     alignment: end;
                     Btn { ghost: true; label: "Cancel"; clicked => { root.import-done(false); } }
-                    Btn { primary: true; label: "Import"; enabled: !root.import-add-to-service || root.import-service > 0; clicked => { root.import-done(true); } }
+                    Btn { primary: true; label: "Import"; enabled: !root.import-add-to-service || (root.import-service > 0 && (root.import-section > 0 || root.import-sections.length == 0)); clicked => { root.import-done(true); } }
                 }
             }
         }
@@ -4473,7 +4525,7 @@ export component Workspace inherits Window {
         if root.naming != 0: Pane {
             width: min(460px, parent.width * 0.92);
             height: nml.preferred-height;
-            init => { nmf.focus-select(); self.appear = 1; }
+            init => { if (root.naming != 7) { nmf.focus-select(); } self.appear = 1; }
             property <float> appear: 0;
             animate appear { duration: 180ms; easing: ease-out; }
             opacity: self.appear;
@@ -4484,12 +4536,18 @@ export component Workspace inherits Window {
                     padding: 26px;
                     padding-bottom: 12px;
                     spacing: 15px;
-                    DlgIcon { icon: root.naming == 3 ? "event" : "edit_note"; }
-                    Text { wrap: word-wrap; text: root.naming == 6 ? root.prompt-text : root.naming == 3 ? (root.svc-day == 14 ? "New playlist" : "New service") : root.naming == 5 ? "New media folder:" : "Name for the new presentation:"; color: #f3f7ff; font-size: 19px; font-weight: 700; letter-spacing: -0.4px; }
-                    nmf := Field { height: 40px; text <=> root.new-name; accepted => { if (root.naming == 6) { root.prompt-done(); } else { root.add-name-done(); } } }
-                    if root.naming == 3: VerticalLayout {
+                    DlgIcon { icon: root.naming == 3 || root.naming == 7 ? "event" : "edit_note"; }
+                    Text { wrap: word-wrap; text: root.naming == 6 ? root.prompt-text : root.naming == 7 ? "Date and time of “" + root.prompt-text + "”" : root.naming == 3 ? (root.svc-day == 14 ? "New playlist" : "New service") : root.naming == 5 ? "New media folder:" : "Name for the new presentation:"; color: #f3f7ff; font-size: 19px; font-weight: 700; letter-spacing: -0.4px; }
+                    nmf := Field { visible: root.naming != 7; height: root.naming == 7 ? 0px : 40px; text <=> root.new-name; accepted => { if (root.naming == 6) { root.prompt-done(); } else { root.add-name-done(); } } }
+                    if root.naming == 3 || root.naming == 7: VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Day"; color: Theme.dim; font-size: 12.5px; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Day"; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+                            Text { text: root.svc-range; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; }
+                            Btn { ghost: true; icon: "chevron_left"; enabled: root.svc-earlier; clicked => { root.svc-shift(-1); } }
+                            Btn { ghost: true; icon: "chevron_right"; clicked => { root.svc-shift(1); } }
+                        }
                         // Two weeks, a row each, then No date.
                         for week in [0, 1]: HorizontalLayout {
                             spacing: 4px;
@@ -4513,7 +4571,7 @@ export component Workspace inherits Window {
                         HorizontalLayout {
                             spacing: 10px;
                             // Like a day: outlined, filled when picked.
-                            Rectangle {
+                            if root.naming == 3: Rectangle {
                                 width: 110px;
                                 height: 30px;
                                 border-radius: self.height / 2;
@@ -4528,7 +4586,7 @@ export component Workspace inherits Window {
                             if root.svc-day != 14: Field { width: 86px; height: 30px; text <=> root.svc-time; }
                         }
                         if root.svc-day == 14: Text { text: "A playlist with no day, for things you use any week."; color: Theme.faint; font-size: 11.5px; wrap: word-wrap; }
-                        if root.svc-day != 14 && root.svc-templates.length > 0: HorizontalLayout {
+                        if root.naming == 3 && root.svc-day != 14 && root.svc-templates.length > 0: HorizontalLayout {
                             spacing: 12px;
                             Text { text: "Template"; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
                             ComboBox {
@@ -4538,8 +4596,8 @@ export component Workspace inherits Window {
                                 selected => { root.svc-pick-template(self.current-index); }
                             }
                         }
-                        if root.svc-day != 14 && root.svc-template-index == 0: Text { text: "Start with"; color: Theme.dim; font-size: 12.5px; }
-                        if root.svc-day != 14 && root.svc-template-index == 0: Rectangle {
+                        if root.naming == 3 && root.svc-day != 14 && root.svc-template-index == 0: Text { text: "Start with"; color: Theme.dim; font-size: 12.5px; }
+                        if root.naming == 3 && root.svc-day != 14 && root.svc-template-index == 0: Rectangle {
                             height: 30px;
                             border-radius: self.height / 2;
                             background: (Theme.brenton ? #050c1761 : #0a0a0e61);
@@ -4553,7 +4611,7 @@ export component Workspace inherits Window {
                                 Tab { label: "Empty"; on: root.svc-start == 2; horizontal-stretch: 1; clicked => { root.svc-start = 2; } }
                             }
                         }
-                        if root.svc-day != 14 && root.svc-template-index == 0: Text {
+                        if root.naming == 3 && root.svc-day != 14 && root.svc-template-index == 0: Text {
                             text: root.svc-start == 0 ? "Pre-Service, Service and Post-Service, ready to fill." : root.svc-start == 1 ? "A copy of the most recent service before this day." : "Nothing in it yet.";
                             color: Theme.faint;
                             font-size: 11.5px;
@@ -4569,7 +4627,7 @@ export component Workspace inherits Window {
                     spacing: 8px;
                     alignment: end;
                     Btn { height: 34px; ghost: true; label: "Cancel"; clicked => { root.add-cancel(); } }
-                    DlgOk { label: root.naming == 3 ? (root.svc-day == 14 ? "Create Playlist" : "Create Service") : "OK"; clicked => { if (root.naming == 6) { root.prompt-done(); } else { root.add-name-done(); } } }
+                    DlgOk { label: root.naming == 3 ? (root.svc-day == 14 ? "Create Playlist" : "Create Service") : root.naming == 7 ? "Save" : "OK"; clicked => { if (root.naming == 6) { root.prompt-done(); } else { root.add-name-done(); } } }
                 }
             }
         }

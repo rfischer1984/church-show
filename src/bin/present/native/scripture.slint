@@ -319,7 +319,7 @@ export component ScriptureWindow inherits CloseKeys {
                         label: "Screens";
                         clicked => { ScriptureData.screens(self.absolute-position.x, self.absolute-position.y - 300px); }
                     }
-                    Btn { height: 34px; enabled: ScriptureData.ready; icon: "format_list_bulleted"; label: "Add to playlist…"; clicked => { ScriptureData.add-playlist(self.absolute-position.x, self.absolute-position.y - 260px); } }
+                    Btn { height: 34px; enabled: ScriptureData.ready; icon: "format_list_bulleted"; label: "Add to Service…"; clicked => { ScriptureData.add-playlist(self.absolute-position.x, self.absolute-position.y - 260px); } }
                     Btn { height: 34px; enabled: ScriptureData.ready; icon: "description"; label: "Add to presentation…"; clicked => { ScriptureData.add-presentation(self.absolute-position.x, self.absolute-position.y - 300px); } }
                     Btn { height: 34px; enabled: ScriptureData.ready; icon: "description"; label: "Save to library"; clicked => { ScriptureData.save-to-library(); } }
                     Btn { height: 34px; ghost: true; enabled: ScriptureData.ready; icon: "content_copy"; label: "Copy text"; clicked => { ScriptureData.copy-text(); } }

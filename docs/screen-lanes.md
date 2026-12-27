@@ -113,7 +113,7 @@ A screen made again in Settings (a new look or mode), or added while presenting,
 
 **Planning.** Tabs show Main plus every screen. The Main tab is the section's own items. A screen's tab shows
 its lane with Own items / Show Main here / Blank here, Keep showing after this section, rows to move and
-remove, Add QR code and Add countdown. Items come from the usual Add to Playlist menus or by dragging onto the lane panel.
+remove, Add QR code and Add countdown. Items come from Add to Service while the lane is open or by dragging onto the lane panel.
 Remove this lane asks first. Remove Section's question says when the section's lanes go with it.
 Starting lanes: Settings → Services, Lanes… on each starting section (a menu per screen: QR code, countdown, Show Main,
 Blank, Keep, Remove…). No starting lanes are set by default (the church's link and screens aren't known).

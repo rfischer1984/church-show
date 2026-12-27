@@ -1,5 +1,8 @@
 # vMix control
 
+**Off since 0.89.0.** The code and saved settings (`vmix.json`) are kept, but nothing is sent and no control shows.
+`FEATURE` in `src/bin/present/vmix.rs` turns it back on.
+
 Church Show controls vMix; it doesn't include any vMix
 code. Built so OBS can be added later behind the same controls.
 

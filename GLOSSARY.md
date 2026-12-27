@@ -31,6 +31,9 @@ A section whose items play by themselves on a timer and start over, such as Pre-
 One entry in a playlist or service: a presentation, song, Bible passage, media, countdown, announcement, trivia or QR code.
 _Avoid_: Cue (a cue is one slide), entry
 
+**Group**:
+An item together with its slides, as the operator sees it in a service. Menus and messages say group.
+
 **QR code item**:
 An item that shows a QR code for a link, with an optional caption, drawn by Church Show.
 
@@ -130,7 +133,7 @@ _Avoid_: Look set (removed in 0.55.0)
 ## Streaming
 
 **Go live**:
-Starting the stream in vMix with the Go live button, after a 10-second countdown that can be cancelled. Only ever done by hand.
+Starting the stream in vMix with the Go live button (off since 0.89.0), after a 10-second countdown that can be cancelled. Only ever done by hand.
 _Avoid_: Broadcast, publish
 
 **Nudge**:

@@ -1271,7 +1271,7 @@ impl App {
         }
         let media_gen = self.media.as_ref().filter(|m| m.picture().is_some()).map(|m| m.generation);
         let animating = self.animating();
-        let countdown = crate::countdown::now();
+        let countdown = crate::countdown::now().filter(|c| c.1 != crate::countdown::ITEM || !self.slide_cleared);
         // The countdown is part of the picture: it's drawn again when its second changes.
         // Video-style trivia moves (a drifting glow, the timer bar): about 15 pictures a second.
         let trivia = self.trivia.as_ref().filter(|t| Some(t.index) == main_shown && !self.slide_cleared).map(|t| (t.start.elapsed().as_secs_f32(), t.secs, t.ask, t.theme));

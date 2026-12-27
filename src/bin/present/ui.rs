@@ -1575,7 +1575,12 @@ impl Ui {
     #[cfg(feature = "native-workspace")]
     /// `key` can name a section ("id#3"); without one, a service puts it where it belongs.
     pub(crate) fn native_playlist_add(&self, key: &str, name: &str, src: &str) -> anyhow::Result<()> {
-        anyhow::ensure!(!src.is_empty() && !src.starts_with("op:"), "can't add a playlist to a playlist");
+        self.native_playlist_add_all(key, &[(name.to_string(), src.to_string())])
+    }
+    /// The same for several things (name, source): all of them, or none if one can't go in.
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_playlist_add_all(&self, key: &str, things: &[(String, String)]) -> anyhow::Result<()> {
+        anyhow::ensure!(things.iter().all(|(_, src)| !src.is_empty() && !src.starts_with("op:")), "can't add a playlist to a playlist");
         let (id, section) = crate::oplist::split_key(key);
         // "id#section@screen": into that screen's lane in the section.
         let lane = section.and_then(|s| s.split_once('@'));
@@ -1583,10 +1588,10 @@ impl Ui {
         self.change_lists(|lists| {
             let i = crate::oplist::position(lists, id)?;
             // Several passages: one item each.
-            for (name, src) in crate::deck::split_passages(name, src) {
+            for (name, src) in things.iter().flat_map(|(name, src)| crate::deck::split_passages(name, src)) {
                 match &lane {
                     Some((sec, lane)) => lists[i].lane_add(sec, lane, crate::oplist::Entry::new(&name, &src))?,
-                    None => lists[i].add_in(crate::oplist::Entry::new(&name, &src), section),
+                    None => lists[i].add_in(crate::oplist::Entry::new(&name, &src), section)?,
                 }
             }
             Ok(())
@@ -1603,9 +1608,9 @@ impl Ui {
         self.invalidate(&format!("op:{id}"));
         Ok(out)
     }
-    /// A new service, with its first item if one is being added; returns its id.
+    /// A new service; returns its id.
     #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_service_create(&self, name: &str, date: Option<&str>, time: Option<&str>, start: crate::oplist::Start, template: Option<&crate::teams::Template>, first: Option<(&str, &str)>) -> anyhow::Result<String> {
+    pub(crate) fn native_service_create(&self, name: &str, date: Option<&str>, time: Option<&str>, start: crate::oplist::Start, template: Option<&crate::teams::Template>) -> anyhow::Result<String> {
         let team = date.and_then(|_| crate::teams::default_team());
         anyhow::ensure!(template.is_none_or(|selected| team.as_deref() == Some(selected.team_id.as_str())),
             "The selected template belongs to a different Team Library. Reopen New Service.");
@@ -1613,7 +1618,7 @@ impl Ui {
             let mut prior = crate::teams::lists();
             prior.retain(|list| crate::teams::team_of(&list.id).as_deref() == Some(team.as_str()));
             let directory = crate::teams::template_directory(&team);
-            let mut service = if let Some(shown) = template {
+            let service = if let Some(shown) = template {
                 let selected = directory.as_ref().and_then(|d| d.templates.iter().find(|template| template.id == shown.id))
                     .ok_or_else(|| anyhow::anyhow!("This service template is no longer available."))?;
                 anyhow::ensure!(shown.draft == selected.draft, "This template changed. Review the updated template before creating the service.");
@@ -1625,9 +1630,6 @@ impl Ui {
             } else {
                 crate::oplist::new_service(&prior, name, date, time, start)?
             };
-            if let Some((name, src)) = first {
-                service.add(crate::oplist::Entry::new(name, src));
-            }
             let id = service.id.clone();
             crate::teams::queue_new(&team, service)?;
             if let Err(error) = crate::teams::set_active_team(Some(&team)) {
@@ -1636,10 +1638,7 @@ impl Ui {
             return Ok(id);
         }
         let id = crate::oplist::update_personal(|lists| {
-            let mut s = crate::oplist::new_service(lists, name, date, time, start)?;
-            if let Some((name, src)) = first {
-                s.add(crate::oplist::Entry::new(name, src));
-            }
+            let s = crate::oplist::new_service(lists, name, date, time, start)?;
             let id = s.id.clone();
             lists.push(s);
             Ok(id)
@@ -1649,14 +1648,17 @@ impl Ui {
     }
     /// The same service on another day; returns the copy's id.
     #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_service_copy(&self, key: &str, date: Option<&str>) -> anyhow::Result<String> {
+    pub(crate) fn native_service_copy(&self, key: &str, date: Option<&str>, prepare: impl FnOnce(&mut crate::oplist::List) -> anyhow::Result<()>) -> anyhow::Result<String> {
         if let Some(team) = crate::teams::team_of(key) {
             anyhow::ensure!(crate::teams::can_edit_service(key), "You need Can edit permission to copy this team service.");
             let list = crate::oplist::find(key).ok_or_else(|| anyhow::anyhow!("That service is no longer available."))?;
-            return crate::teams::copy_to_team(&team, &list.copy_to(date));
+            let mut copy = list.copy_to(date);
+            prepare(&mut copy)?;
+            return crate::teams::copy_to_team(&team, &copy);
         }
         self.change_lists(|lists| {
-            let copy = lists[crate::oplist::position(lists, key)?].copy_to(date);
+            let mut copy = lists[crate::oplist::position(lists, key)?].copy_to(date);
+            prepare(&mut copy)?;
             let id = copy.id.clone();
             lists.push(copy);
             Ok(id)

@@ -971,23 +971,13 @@ fn show_folder(ui: &Ui, ws: &Workspace, p: &Panels) {
     });
 }
 
-/// Playlists and/or Church Show presentations, each with its "New…" choice.
-/// Where something can be added (like the regular workspace's menus). Presentations: the one
-/// open in Edit first ("After this slide in …", kind 5), then the one shown ("End of …"), then the rest.
-fn targets(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, only: i32) -> Vec<Target> {
+/// The presentations something can be added to: the one open in Edit first ("After this slide in …", kind 5), then the
+/// one shown ("End of …"), then the rest. (Services and playlists: places.rs.)
+fn targets(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) -> Vec<Target> {
     let lib = ui.native_library();
     let t = |name: &str, path: &str, kind| Target { name: name.into(), path: path.into(), kind };
     let mut out = Vec::new();
-    if only != 2 {
-        if only != 1 {
-            out.push(t("ADD TO PLAYLIST", "", 0));
-        }
-        for (key, label) in super::playlists::targets() {
-            out.push(t(&label, &key, 1));
-        }
-        out.push(t("New Service…", "", 3));
-    }
-    if only != 1 {
+    {
         out.push(t("ADD TO PRESENTATION", "", 0));
         let st = state.borrow();
         let editing = st.edit.as_ref().filter(|_| ws.get_editing()).and_then(|d| Some((d["name"].as_str()?.to_string(), d["path"].as_str()?.to_string()))).filter(|(_, p)| p.to_ascii_lowercase().ends_with(".bcog"));
@@ -1098,7 +1088,13 @@ fn drop_slides(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, t
         ws.global::<super::DragState>().set_copy(false);
         let cards = cards.clone();
         if let Some(t) = target.strip_prefix("op:") {
-            return super::drops::to_section(ui, ws, state, &current, &cards, t, copy);
+            let (ui, state, seen) = (ui.clone(), state.clone(), super::services::Seen::now(&current));
+            return super::places::settle(ws, t, move |ws, target| if seen.still(ws) { super::drops::to_section(&ui, ws, &state, &current, &cards, target, copy) });
+        }
+        // Past the last group with every section showing: which section?
+        if let Some(id) = super::places::unsure(state).filter(|_| target == "slides:") {
+            let (ui, state, seen) = (ui.clone(), state.clone(), super::services::Seen::now(&current));
+            return super::places::settle(ws, &id, move |ws, target| if seen.still(ws) { super::drops::to_section(&ui, ws, &state, &current, &cards, target, copy) });
         }
         let Ok((_, _, deck)) = ui.native_deck(&current) else { return };
         let card = target.strip_prefix("card:").and_then(|i| i.parse::<usize>().ok());
@@ -1973,11 +1969,13 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 let current = state.borrow().current.clone().unwrap_or_default();
                 let card = target.strip_prefix("card:").and_then(|i| i.parse::<usize>().ok());
                 // On a section, a lane's tab or another service: all of its slides go there.
-                if let (Some(t), Ok((_, _, deck))) = (target.strip_prefix("op:"), ui.native_deck(&current)) {
+                let ask = super::places::unsure(&state).filter(|_| target == "slides:");
+                if let (Some(t), Ok((_, _, deck))) = (target.strip_prefix("op:").map(str::to_string).or(ask), ui.native_deck(&current)) {
                     let item = |s: &crate::deck::Slide| s.service_item.as_ref().map_or(s.item, |x| x.position);
                     let Some(p) = src.parse::<usize>().ok().and_then(|i| deck.get(i)).map(&item) else { return };
                     let cards: Vec<usize> = deck.iter().enumerate().filter(|(_, s)| item(s) == p).map(|(i, _)| i).collect();
-                    return super::drops::to_section(&ui, &ws, &state, &current, &cards, t, false);
+                    let (ui, state, seen) = (ui.clone(), state.clone(), super::services::Seen::now(&current));
+                    return super::places::settle(&ws, &t, move |ws, target| if seen.still(ws) { super::drops::to_section(&ui, ws, &state, &current, &cards, target, false) });
                 }
                 if current.starts_with("op:") && (card.is_some() || target == "slides:") {
                     super::drops::move_items(&ui, &ws, &state, &current, &[src.parse().unwrap_or(0)], card, after);
@@ -2027,15 +2025,10 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 // The playlist's id (from its source; the name shown is only a label).
                 // Onto the slides of a service: into the section shown on its own, if one is.
                 let list = if let Some(key) = target.strip_prefix("op:") { Some(key.to_string()) } else if (target == "slides:" || target.starts_with("card:")) && current.starts_with("op:") { super::services::target(&state) } else { None };
-                let Some(list) = list else { return super::fail(&ws, "Drop them on a playlist.") };
-                let items: Vec<serde_json::Value> = serde_json::from_str(&src).unwrap_or_default();
-                for it in &items {
-                    if let Err(e) = ui.native_playlist_add(&list, it["name"].as_str().unwrap_or(""), it["src"].as_str().unwrap_or("")) {
-                        return super::fail(&ws, e.to_string());
-                    }
-                }
-                added(&ui, &ws, &state, &format!("op:{list}"), format!("Added {} to “{}”", items.len(), super::playlists::pl_label(&list)));
-                return;
+                let Some(list) = list else { return super::fail(&ws, "Drop them on a service's section or on a playlist.") };
+                let items = serde_json::from_str::<Vec<serde_json::Value>>(&src).unwrap_or_default().iter()
+                    .map(|it| (it["name"].as_str().unwrap_or("").to_string(), it["src"].as_str().unwrap_or("").to_string())).collect();
+                return super::places::add(&ui, &ws, &state, &list, items);
             }
             // A picture or video onto a presentation row: a new presentation there (before or after it).
             if kind == "media" && target.starts_with("file:") {
@@ -2087,11 +2080,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 }
                 if let Some(list) = super::services::target(&state).filter(|_| current.starts_with("op:")) {
                     let item_src = if kind == "media" { format!("media:{src}") } else { src.clone() };
-                    match ui.native_playlist_add(&list, &name, &item_src) {
-                        Ok(()) => added(&ui, &ws, &state, &current, format!("Added to “{}”", super::playlists::pl_label(&list))),
-                        Err(e) => super::fail(&ws, e.to_string()),
-                    }
-                    return;
+                    return super::places::add(&ui, &ws, &state, &list, vec![(name, item_src)]);
                 }
                 let Some(path) = current.strip_prefix("file:").map(str::to_string) else {
                     return super::fail(&ws, "Pick a playlist or presentation on the left first, then drop things into it.");
@@ -2170,10 +2159,11 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 }
                 return;
             }
-            let result = if target.starts_with("op:") {
-                let item_src = if kind == "media" { format!("media:{src}") } else { src.clone() };
-                ui.native_playlist_add(target.strip_prefix("op:").unwrap_or_default(), &name, &item_src).map(|()| format!("Added to “{target_name}”"))
-            } else if let Some(path) = target.strip_prefix("file:") {
+            if let Some(list) = target.strip_prefix("op:") {
+                let item_src = if kind == "media" { format!("media:{src}") } else { src };
+                return super::places::add(&ui, &ws, &state, list, vec![(name, item_src)]);
+            }
+            let result = if let Some(path) = target.strip_prefix("file:") {
                 match kind.as_str() {
                     "words" => ui.native_pres_add(path, &src).map(|n| format!("Added {name} to “{target_name}” ({})", slides(n))),
                     "media" => ui.native_pres_media(path, &src).map(|()| format!("Added a slide with “{name}” to “{target_name}”")),
@@ -2496,7 +2486,12 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             if item.is_none() {
                 return;
             }
-            let t = targets(&ui, &ws, &state, only);
+            // A service (its sections) or a playlist.
+            if only == 1 {
+                let Some((_, src, name)) = item else { return };
+                return super::places::open_at(&ws, &state, x, y, super::places::putting(&ui, &state, vec![(name, src)]));
+            }
+            let t = targets(&ui, &ws, &state);
             ws.set_targets(ModelRc::new(VecModel::from(t.clone())));
             let mut p = panels.borrow_mut();
             p.targets = t;
@@ -2519,7 +2514,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         let weak = ws.as_weak();
         ws.on_svc_pick_template(move |index| {
             if let Some(ws) = weak.upgrade() {
-                super::templates::pick_service_template(&ws, index, &service_name(ws.get_svc_day()));
+                super::templates::pick_service_template(&ws, index, &service_name(&ws));
             }
         });
     }
@@ -2528,10 +2523,23 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         ws.on_svc_pick_day(move |n| {
             let Some(ws) = weak.upgrade() else { return };
             // A name still the old day's suggestion follows the new day.
-            if ws.get_new_name() == service_name(ws.get_svc_day()).as_str() {
-                ws.set_new_name(service_name(n).into());
+            let suggested = ws.get_new_name() == service_name(&ws).as_str();
+            if n != NO_DATE {
+                let day = first_day() + chrono::Duration::days(n as i64);
+                DAYS.with_borrow_mut(|d| d.picked = Some(day));
             }
             ws.set_svc_day(n);
+            if suggested {
+                ws.set_new_name(service_name(&ws).into());
+            }
+        });
+    }
+    {
+        let weak = ws.as_weak();
+        ws.on_svc_shift(move |weeks| {
+            let Some(ws) = weak.upgrade() else { return };
+            DAYS.with_borrow_mut(|d| d.week += weeks as i64);
+            show_days(&ws);
         });
     }
     {
@@ -2540,6 +2548,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             if let Some(ws) = weak.upgrade() {
                 ws.set_adding(false);
                 ws.set_naming(0);
+                super::places::take_waiting();
             }
         });
     }
@@ -2553,21 +2562,11 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             };
             let (Some(t), Some((kind, src, name))) = (target, item) else { return };
             let result = match t.kind {
-                3 => {
-                    // The item is still being added: Create Service adds it to the new service.
-                    open_new_service(&ws);
-                    return;
-                }
                 4 => {
                     ws.set_new_name(name.as_str().into());
                     ws.set_naming(t.kind);
                     return;
                 }
-                1 if src.starts_with("op:") => {
-                    ws.set_adding(false);
-                    return super::drops::send_list(&ui, &ws, &state, &src, &name, &t.path, None);
-                }
-                1 => ui.native_playlist_add(&t.path, &name, &src).map(|()| (format!("op:{}", t.path), format!("Added {name} to “{}”", t.name))),
                 2 if kind == "words" => {
                     let pname = t.name.trim_start_matches("End of “").trim_end_matches('”').to_string();
                     ui.native_pres_add(&t.path, &src).map(|n| (format!("file:{}", t.path), format!("Added {name} to the end of “{pname}” ({})", slides(n))))
@@ -2591,6 +2590,9 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         let (ui, state, panels, weak) = (ui.clone(), state.clone(), panels.clone(), ws.as_weak());
         ws.on_add_name_done(move || {
             let Some(ws) = weak.upgrade() else { return };
+            if ws.get_naming() == WHEN {
+                return save_service_when(&ui, &ws, &state);
+            }
             let new_name = ws.get_new_name().trim().to_string();
             if new_name.is_empty() {
                 return;
@@ -2611,12 +2613,10 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             if ws.get_naming() == 3 {
                 // New Service: made, then opened.
                 let (date, time, start) = new_service_choice(&ws);
-                // Made with the item being added, in one change.
-                let first = item.as_ref().filter(|(_, src, _)| !src.starts_with("op:")).map(|(_, src, name)| (name.as_str(), src.as_str()));
                 let template = super::templates::selected_service_template(&ws);
                 let made = ui.native_service_create(
                     &new_name, date.as_deref(), time.as_deref(), start,
-                    template.as_ref(), first,
+                    template.as_ref(),
                 );
                 match made {
                     Ok(s) => {
@@ -2626,9 +2626,9 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                         let what = if date.is_some() { "service" } else { "playlist" };
                         added(&ui, &ws, &state, &src, format!("New {what} “{}”", super::playlists::pl_label(&s)));
                         super::load_slides(&ui, &ws, &state, &src, "");
-                        // A presentation with sections of its own brings them along.
-                        if let Some((_, list, name)) = item.as_ref().filter(|(_, src, _)| src.starts_with("op:")) {
-                            super::drops::send_list(&ui, &ws, &state, list, name, &s, None);
+                        // What New Service was opened for goes in now (it asks which section).
+                        if let Some(put) = super::places::take_waiting() {
+                            put(&ws, &s);
                         }
                     }
                     Err(e) => super::fail(&ws, e.to_string()),
@@ -2680,9 +2680,10 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         });
     }
     {
-        let (ui, weak) = (ui.clone(), ws.as_weak());
+        let (ui, state, weak) = (ui.clone(), state.clone(), ws.as_weak());
         ws.on_game_menu(move |id, x, y| {
             let Some(ws) = weak.upgrade() else { return };
+            super::submenu::begin();
             let Some(g) = crate::triviagames::get(&id) else { return };
             let id = id.to_string();
             let mut items = Vec::new();
@@ -2690,7 +2691,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 let id = id.clone();
                 items.push(super::menus::item("Show", move |ws: &Workspace| ws.invoke_game_show(id.as_str().into())));
             }
-            items.push(super::menus::item("Add to Service or Playlist…", move |ws: &Workspace| ws.invoke_add_open(1, "words".into(), x, y)));
+            items.push(super::places::add_menu(&state, "Add to Service", true, super::places::putting(&ui, &state, vec![(g.name.clone(), g.src())])));
             {
                 let (ui, id) = (ui.clone(), id.clone());
                 items.push(super::menus::item("Edit Game…", move |ws: &Workspace| super::trivia::edit_game(&ui, ws, &id)));
@@ -2886,17 +2887,17 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 let name = if ws.get_sv_reference() && ws.get_sv_version() { format!("{r} ({})", spec["bible"].as_str().unwrap_or("")) } else { r.clone() };
                 let old = it["name"].as_str().unwrap_or("").to_string();
                 let name = if old.starts_with(&r) { name } else { old };
-                match ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": k, "name": name, "src": format!("scripture:{spec}") })) {
-                    Ok(()) => {
-                        ws.set_pop("".into());
-                        ui.invalidate(&format!("op:{list}"));
-                        let current = state.borrow().current.clone();
-                        if let Some(src) = current.filter(|c| *c == format!("op:{list}")) {
-                            super::load_slides(&ui, &ws, &state, &src, &list);
-                        }
-                        ws.set_status(format!("Updated {r}").into());
+                let op = format!("op:{list}");
+                let done = super::services::recorded(&ui, &ws, &state, &op, &format!("Changed how {r} is shown"), || {
+                    ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": k, "name": name, "src": format!("scripture:{spec}") }))?;
+                    ui.invalidate(&op);
+                    if state.borrow().current.as_deref() == Some(op.as_str()) {
+                        super::load_slides(&ui, &ws, &state, &op, &list);
                     }
-                    Err(e) => super::fail(&ws, e.to_string()),
+                    Ok(())
+                });
+                if done {
+                    ws.set_pop("".into());
                 }
                 return;
             }
@@ -2942,53 +2943,118 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     scripture_dots(ui, ws);
 }
 
-/// The day `n` days from today (0–13), or None for 14 (No date).
-fn service_day(n: i32) -> Option<chrono::NaiveDate> {
-    (0..14).contains(&n).then(|| chrono::Local::now().date_naive() + chrono::Duration::days(n as i64))
+/// `naming` for the Date and Time window.
+const WHEN: i32 = 7;
+/// `svc-day` for No date (a playlist).
+const NO_DATE: i32 = 14;
+
+/// The two weeks of days New Service and Date and Time show.
+#[derive(Default)]
+struct Days {
+    /// Weeks from this one to the first week shown (below 0: past ones).
+    week: i64,
+    picked: Option<chrono::NaiveDate>,
+    /// Date and Time: the service being changed.
+    service: String,
 }
 
-/// The name suggested for a new service on day `n`.
-fn service_name(n: i32) -> String {
-    match service_day(n) {
-        Some(d) => format!("{} Service", d.format("%A")),
-        None => "Playlist".into(),
-    }
+thread_local! {
+    static DAYS: RefCell<Days> = RefCell::new(Days::default());
 }
 
-/// Opens New Service: the next two weeks to pick from, next Sunday picked.
-pub(super) fn open_new_service(ws: &Workspace) {
-    use chrono::Datelike;
-    let today = chrono::Local::now().date_naive();
+fn first_day() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive() + chrono::Duration::weeks(DAYS.with_borrow(|d| d.week))
+}
+
+/// The weeks from this one to the one `day` is in (counted from `today`).
+fn weeks_to(today: chrono::NaiveDate, day: chrono::NaiveDate) -> i64 {
+    (day - today).num_days().div_euclid(7)
+}
+
+/// The day picked, or None for No date.
+fn picked_day(ws: &Workspace) -> Option<chrono::NaiveDate> {
+    DAYS.with_borrow(|d| d.picked).filter(|_| ws.get_svc_day() != NO_DATE)
+}
+
+/// The name suggested for a new service on the day picked.
+fn service_name(ws: &Workspace) -> String {
+    picked_day(ws).map_or_else(|| "Playlist".into(), |d| format!("{} Service", d.format("%A")))
+}
+
+/// Shows two weeks of days, with the picked one lit when it's among them.
+fn show_days(ws: &Workspace) {
+    let (first, today) = (first_day(), chrono::Local::now().date_naive());
     let week = |w: i64| -> Vec<super::SvcDay> {
         (0..7)
             .map(|i| {
-                let d = today + chrono::Duration::days(w * 7 + i);
-                let top = if w == 0 && i == 0 { "Today".to_string() } else { d.format("%a").to_string() };
+                let d = first + chrono::Duration::days(w * 7 + i);
+                let top = if d == today { "Today".to_string() } else { d.format("%a").to_string() };
                 super::SvcDay { top: top.into(), num: d.format("%-d").to_string().into() }
             })
             .collect()
     };
     ws.set_svc_week0(ModelRc::new(VecModel::from(week(0))));
     ws.set_svc_week1(ModelRc::new(VecModel::from(week(1))));
-    let sunday = (7 - today.weekday().num_days_from_sunday() as i32) % 7;
-    ws.set_svc_day(sunday);
-    ws.set_svc_time("10:30".into());
-    ws.set_svc_start(0);
-    ws.set_new_name(service_name(sunday).into());
-    super::templates::new_service_options(ws, &service_name(sunday));
+    let last = first + chrono::Duration::days(13);
+    ws.set_svc_range(format!("{} to {}", first.format("%b %-d"), last.format("%b %-d, %Y")).into());
+    ws.set_svc_earlier(ws.get_naming() == WHEN || DAYS.with_borrow(|d| d.week) > 0);
+    if ws.get_svc_day() != NO_DATE {
+        let at = picked_day(ws).map(|d| (d - first).num_days()).filter(|n| (0..14).contains(n));
+        ws.set_svc_day(at.map_or(-1, |n| n as i32));
+    }
+}
+
+/// Opens New Service: the next two weeks to pick from, next Sunday picked.
+pub(super) fn open_new_service(ws: &Workspace) {
+    use chrono::Datelike;
+    super::places::take_waiting();
+    let today = chrono::Local::now().date_naive();
+    let sunday = today + chrono::Duration::days((7 - today.weekday().num_days_from_sunday() as i64) % 7);
+    DAYS.replace(Days { picked: Some(sunday), ..Default::default() });
     ws.set_naming(3);
+    ws.set_svc_day(0);
+    show_days(ws);
+    ws.set_svc_time("10:30 AM".into());
+    ws.set_svc_start(0);
+    ws.set_new_name(service_name(ws).into());
+    super::templates::new_service_options(ws, &service_name(ws));
     ws.set_adding(true);
+}
+
+/// Date and Time…: another day or start time for a service.
+pub(super) fn open_service_when(ws: &Workspace, id: &str) {
+    let Some(list) = crate::oplist::find(id) else { return };
+    let picked = list.date.as_deref().and_then(crate::oplist::day);
+    let today = chrono::Local::now().date_naive();
+    DAYS.replace(Days { week: picked.map_or(0, |d| weeks_to(today, d)), picked, service: id.to_string() });
+    ws.set_naming(WHEN);
+    ws.set_svc_day(0);
+    show_days(ws);
+    ws.set_svc_time(list.time.as_deref().map(crate::oplist::clock_label).unwrap_or_default().into());
+    ws.set_prompt_text(list.name.as_str().into());
+    ws.set_adding(true);
+}
+
+/// Saves Date and Time (one Undo). A time that can't be read keeps the window open.
+fn save_service_when(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
+    let id = DAYS.with_borrow(|d| d.service.clone());
+    let Some(date) = picked_day(ws).map(|d| d.format("%Y-%m-%d").to_string()) else { return ws.set_status("Pick a day for the service.".into()) };
+    let time = ws.get_svc_time().to_string();
+    if super::services::change(ui, ws, state, &format!("op:{id}"), "Changed the date and time", |l| l.set_when(&date, &time)) {
+        ws.set_adding(false);
+        ws.set_naming(0);
+    }
 }
 
 pub(super) fn service_templates_changed(ws: &Workspace) {
     if ws.get_naming() == 3 {
-        super::templates::service_options_changed(ws, &service_name(ws.get_svc_day()));
+        super::templates::service_options_changed(ws, &service_name(ws));
     }
 }
 
 /// What New Service has picked: (day, start time, how it starts).
 fn new_service_choice(ws: &Workspace) -> (Option<String>, Option<String>, crate::oplist::Start) {
-    let date = service_day(ws.get_svc_day()).map(|d| d.format("%Y-%m-%d").to_string());
+    let date = picked_day(ws).map(|d| d.format("%Y-%m-%d").to_string());
     let time = date.as_ref().map(|_| ws.get_svc_time().to_string()).filter(|t| !t.trim().is_empty());
     // A playlist (no day) starts empty.
     let start = match ws.get_svc_start() {
@@ -3002,6 +3068,15 @@ fn new_service_choice(ws: &Workspace) -> (Option<String>, Option<String>, crate:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn date_and_time_opens_on_the_weeks_the_service_is_in() {
+        let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let today = d("2026-12-27");
+        for (day, weeks) in [("2026-12-27", 0), ("2027-01-02", 0), ("2027-01-03", 1), ("2026-12-26", -1), ("2026-12-20", -1), ("2026-12-19", -2)] {
+            assert_eq!(super::weeks_to(today, d(day)), weeks, "{day}");
+        }
+    }
+
     #[test]
     fn library_sorts_files_by_type_and_your_folders_keep_their_own() {
         use super::{Panels, Place};

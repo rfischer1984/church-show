@@ -4,8 +4,9 @@
 
 use super::teams;
 use super::service_clips::{self, EditKind};
-use super::playlists::{add_to_playlist, pl_label, targets};
-pub(super) use super::playlists::{playlist_menu, wire_adding, words_items};
+use super::places;
+use super::playlists::pl_label;
+pub(super) use super::playlists::words_items;
 use super::{Dot, Entry, MenuItem, State, ThemeCard, Workspace, load_slides, png_pixels};
 use crate::Ev;
 use crate::proxy::Proxy;
@@ -119,7 +120,7 @@ pub(super) fn fill(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, reload: 
     let live = live_sources(ui, &lib);
     let screens = screens(ui);
     let routes = &lib["routes"];
-    let e = |name: &str, src: &str, kind: i32| Entry { name: name.into(), src: src.into(), kind, own: false, opens: false, count: 0, live: false, dots: ModelRc::default(), open: true, picked: false, icon: Default::default(), team_read_only: false, unread_comments: 0 };
+    let e = |name: &str, src: &str, kind: i32| Entry { name: name.into(), src: src.into(), kind, starts: Default::default(), own: false, opens: false, count: 0, live: false, dots: ModelRc::default(), open: true, picked: false, icon: Default::default(), team_read_only: false, unread_comments: 0 };
     let heading = |name: &str, key: &str| Entry { open: !m.closed.contains(key), ..e(name, key, 0) };
     let net = ui.native_settings_info()["network"].clone();
     let me = net["name"].as_str().map(|n| format!("{n} (this computer)")).unwrap_or_else(|| "This computer".into());
@@ -673,7 +674,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 return;
             }
             let items = match what.as_str() {
-                "entry" => entry_menu(&ui, &ws, &state, &which, x, y),
+                "entry" => entry_menu(&ui, &ws, &state, &which),
                 "slide" => slide_menu(&ui, &ws, &state, which.parse().unwrap_or(0), x, y, false),
                 // A group's header: the same menu as its slides, for the whole group.
                 "group" => slide_menu(&ui, &ws, &state, which.parse().unwrap_or(0), x, y, true),
@@ -703,7 +704,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 ]);
                     v
                 }
-                "media" | "audio" if file_picks(&what).len() > 1 && file_picks(&what).contains(&which.to_string()) => many_files_menu(&ui, &ws, &what, x, y),
+                "media" | "audio" if file_picks(&what).len() > 1 && file_picks(&what).contains(&which.to_string()) => many_files_menu(&ui, &ws, &state, &what),
                 "media" | "audio" => {
                     let path = which.to_string();
                     let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -718,10 +719,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                             None if churchshow::pdfpages::is_pdf(std::path::Path::new(&p1)) => { let _ = proxy.send_event(crate::Ev::Open { src: format!("media:{p1}"), slide: 0 }); }
                             None => ws.set_status("Can't play that file.".into()),
                         }),
-                        item("Add to Playlist…", move |ws: &Workspace| {
-                            let n = name.clone();
-                            playlist_menu(ws, x, y, n, format!("media:{p2}"));
-                        }),
+                        places::add_menu(&state, "Add to Service", true, places::putting(&ui, &state, vec![(name, format!("media:{p2}"))])),
                         quick,
                         item("New Presentation from This", move |ws: &Workspace| match ui2.native_pres_from_media(&p3) {
                             Ok(p) => {
@@ -951,7 +949,7 @@ pub(super) fn new_presentation(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
     });
 }
 
-pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, x: f32, y: f32) -> Vec<(String, Option<Then>)> {
+pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str) -> Vec<(String, Option<Then>)> {
     // The section of a presentation that has no list yet: its menu changes the list made now.
     if src.starts_with("pres:") {
         return match super::presentations::section_of_row(ui, src) {
@@ -1010,7 +1008,7 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
         if picks.iter().all(|p| p.strip_prefix("file:").is_some_and(|path| {
             !crate::teams::is_cache_path(std::path::Path::new(path))
         })) {
-            return many_presentations_menu(ui, ws, state, picks, x, y);
+            return many_presentations_menu(ui, ws, state, picks);
         }
     }
     let Some(e) = ws.get_entries().iter().find(|e| e.src.as_str() == src && (e.kind == 1 || e.kind == 2)) else {
@@ -1027,32 +1025,49 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
         let (ui1, state1, ui2, state2) = (ui.clone(), state.clone(), ui.clone(), state.clone());
         let (l2, label) = (key.clone(), name.clone());
         let old_name = stored.as_ref().map(|l| l.name.clone()).unwrap_or_default();
-        let mut out = teams::service_actions(ui, &src);
+        let mut out = Vec::new();
         out.push(item(&format!("Rename…\t{}", super::keys::show("F2")), move |ws: &Workspace| {
             let key = key.clone();
             prompt(ws, &format!("Rename {what}:"), &old_name.clone(), move |ws, new| {
-                match ui1.native_playlist_change("rename", serde_json::json!({ "playlist": key, "name": new })) {
-                    Ok(()) => fill(&ui1, ws, &state1, true),
-                    Err(e) => super::fail(ws, e.to_string()),
-                }
+                super::services::recorded(&ui1, ws, &state1, &format!("op:{key}"), &format!("Renamed to “{new}”"), || {
+                    ui1.native_playlist_change("rename", serde_json::json!({ "playlist": key, "name": new }))?;
+                    fill(&ui1, ws, &state1, true);
+                    Ok(())
+                });
             });
         }));
-        // A service: the same order a week later.
-        if let Some(l) = stored.filter(|l| l.is_service()) {
-            let (ui3, state3) = (ui.clone(), state.clone());
-            out.push(item("Copy to Next Week", move |ws: &Workspace| {
-                let next = l.date.as_deref().and_then(crate::oplist::next_week);
-                match ui3.native_service_copy(&l.id, next.as_deref()) {
+        if let Some(l) = stored.filter(|l| l.is_dated()) {
+            {
+                let id = l.id.clone();
+                out.push(item("Date and Time…", move |ws: &Workspace| super::panels::open_service_when(ws, &id)));
+            }
+            {
+                let (ui, state, src) = (ui.clone(), state.clone(), src.clone());
+                out.push(item("Add Section…", move |ws: &Workspace| super::services::add_section(&ui, ws, &state, &src)));
+            }
+            out.push(line());
+            let copy = |label: &str, date: Option<String>, name: String| {
+                let (ui, state, id) = (ui.clone(), state.clone(), l.id.clone());
+                item(label, move |ws: &Workspace| match super::drops::copy_service(&ui, &id, date.as_deref(), &name) {
                     Ok(new) => {
-                        fill(&ui3, ws, &state3, true);
-                        load_slides(&ui3, ws, &state3, &format!("op:{new}"), "");
+                        fill(&ui, ws, &state, true);
+                        load_slides(&ui, ws, &state, &format!("op:{new}"), "");
                         ws.set_status(format!("Copied to {}", pl_label(&new)).into());
                     }
                     Err(e) => super::fail(ws, e.to_string()),
-                }
-            }));
+                })
+            };
+            out.push(copy("Duplicate", l.date.clone(), format!("{} (copy)", l.name)));
+            // The same order a week later.
+            out.push(copy("Copy to Next Week", l.date.as_deref().and_then(crate::oplist::next_week), l.name.clone()));
+        }
+        let team = teams::service_actions(ui, &src);
+        if !team.is_empty() {
+            out.push(line());
+            out.extend(team);
         }
         if can_delete {
+            out.push(line());
             let what2 = what;
             out.push(
                 item(if what == "service" { "Delete Service" } else { "Delete Playlist" }, move |ws: &Workspace| {
@@ -1087,16 +1102,7 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
     }
     let own = e.own;
     let mut items = Vec::new();
-    {
-        let (ui1, s1) = (ui.clone(), src.clone());
-        items.push(item("Export Presentation…", move |ws: &Workspace| {
-            background(ws, move || ui1.native_export_presentation(&s1).map_err(|e| e.to_string()), |ws, r| match r {
-                Ok(v) if v["cancelled"].as_bool() == Some(true) => {}
-                Ok(v) => ws.set_status(format!("Exported “{}”", v["name"].as_str().unwrap_or("")).into()),
-                Err(e) => super::fail(ws, format!("Presentation not exported: {e}")),
-            });
-        }));
-    }
+    items.push(export_item(ui, &src));
     items.push(line());
     items.push(super::submenu::screens_parent(ui, state, super::submenu::Target::Source(src.clone()), &name));
     if own {
@@ -1111,7 +1117,7 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
     items.push(line());
     {
         let (n1, s1) = (name.clone(), super::presentations::sectioned(ui, &src).unwrap_or_else(|| src.clone()));
-        items.push(item("Add to Playlist…", move |ws: &Workspace| playlist_menu(ws, x, y, n1.clone(), s1.clone())));
+        items.push(places::add_menu(state, "Add to Service", true, places::putting(ui, state, vec![(n1, s1)])));
     }
     items.push(add_to_quick_actions(ui, &name, &src));
     if own {
@@ -1218,22 +1224,32 @@ fn slide_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, x: 
         let Some(k) = playlist_item_index(&stored, &slides, slide) else { return team_actions };
         let entry = stored[k].clone();
         let item_src = entry["src"].as_str().unwrap_or("").to_string();
+        let typed = crate::oplist::find(&list).unwrap_or_default();
+        if typed.is_dated() {
+            let group_of = GroupMenu { list: typed, k, card: i, slide, slides: &slides, name: item_name, src: item_src };
+            let rows = service_item_menu(ui, state, &group_of, group, x, y);
+            if !team_actions.is_empty() {
+                team_actions.push(line());
+            }
+            team_actions.extend(rows);
+            return team_actions;
+        }
         let change = {
-            let (ui, state, list) = (ui.clone(), state.clone(), list.clone());
+            let (ui, state, list, name) = (ui.clone(), state.clone(), list.clone(), item_name.clone());
             move |what: &'static str, extra: serde_json::Value| {
                 let (ui, state, list) = (ui.clone(), state.clone(), list.clone());
+                let label = format!("{} “{name}”", match what { "remove" => "Removed", "update" => "Changed", _ => "Moved" });
                 move |ws: &Workspace| {
                     let mut req = serde_json::json!({ "playlist": list, "index": k });
                     if let (Some(r), Some(e)) = (req.as_object_mut(), extra.as_object()) {
                         r.extend(e.clone());
                     }
-                    match ui.native_playlist_change(what, req) {
-                        Ok(()) => {
-                            ui.invalidate(&format!("op:{list}"));
-                            fill(&ui, ws, &state, true);
-                        }
-                        Err(e) => super::fail(ws, e.to_string()),
-                    }
+                    super::services::recorded(&ui, ws, &state, &format!("op:{list}"), &label, || {
+                        ui.native_playlist_change(what, req)?;
+                        ui.invalidate(&format!("op:{list}"));
+                        fill(&ui, ws, &state, true);
+                        Ok(())
+                    });
                 }
             }
         };
@@ -1245,7 +1261,6 @@ fn slide_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, x: 
         if stored.iter().any(|e| e["src"].as_str().is_some_and(|s| s.starts_with("section:"))) {
             out.push(item("Rename Group…", move |ws: &Workspace| ws.set_renaming_head(first)));
         }
-        let typed = crate::oplist::find(&list).unwrap_or_default();
         let service = typed.is_service();
         let in_place = typed.edits_in_place(&item_src);
         let song = item_src.starts_with("song:");
@@ -1280,7 +1295,9 @@ fn slide_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, x: 
         }
         if service && entry["template"].as_str().is_some() && !song {
             let (ui1, state1, src1) = (ui.clone(), state.clone(), format!("op:{list}"));
-            out.push(item("Use Default Look", move |ws: &Workspace| super::services::change(&ui1, ws, &state1, &src1, |l| l.set_item_template(k, None))));
+            out.push(item("Use Default Look", move |ws: &Workspace| {
+                super::services::change(&ui1, ws, &state1, &src1, "Back to the default look", |l| l.set_item_template(k, None));
+            }));
         }
         // In a presentation's own list its slides are changed one by one, as in the plain presentation.
         if in_place {
@@ -1292,14 +1309,7 @@ fn slide_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, x: 
             out.extend(own_slide_items(ui, state, &item_src, &item_name, &cue, at, count, true));
         }
         if item_src.starts_with("file:") {
-            let (ui1, s1) = (ui.clone(), item_src.clone());
-            out.push(item("Export Presentation…", move |ws: &Workspace| {
-                background(ws, move || ui1.native_export_presentation(&s1).map_err(|e| e.to_string()), |ws, r| match r {
-                    Ok(v) if v["cancelled"].as_bool() == Some(true) => {}
-                    Ok(v) => ws.set_status(format!("Exported “{}”", v["name"].as_str().unwrap_or("")).into()),
-                    Err(e) => super::fail(ws, format!("Presentation not exported: {e}")),
-                });
-            }));
+            out.push(export_item(ui, &item_src));
         }
         if !out.is_empty() {
             out.push(line());
@@ -1332,7 +1342,7 @@ fn slide_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, x: 
             out.push(item(&format!("Move to {}", s.name), change("to_section", serde_json::json!({ "name": s.key() }))));
         }
         out.push(line());
-        out.push(item(if typed.presentation().is_some() { "Remove from Presentation" } else if service { "Remove from Service" } else { "Remove from Playlist" }, change("remove", serde_json::json!({}))));
+        out.push(item(if typed.presentation().is_some() { "Remove from Presentation" } else { "Remove from Playlist" }, change("remove", serde_json::json!({}))));
         team_actions.extend(out);
         return team_actions;
     }
@@ -1478,10 +1488,14 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
         let (ui, state, list, item_src, name, cue) = (ui.clone(), state.clone(), list.clone(), item_src.clone(), name.clone(), slide.uuid.clone());
         move |ws: &Workspace, new_src: String| {
             if new_src != item_src {
-                if let Err(e) = ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": k, "name": name, "src": new_src })) {
-                    return super::fail(ws, e.to_string());
+                let made = super::services::recorded(&ui, ws, &state, &format!("op:{list}"), &format!("Made this service's own copy of “{name}”"), || {
+                    ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": k, "name": name, "src": new_src }))?;
+                    fill(&ui, ws, &state, false);
+                    Ok(())
+                });
+                if !made {
+                    return;
                 }
-                fill(&ui, ws, &state, false);
             }
             let cue = (new_src == item_src).then_some(cue);
             super::open_editor(&ui, ws, &state, &new_src, local, cue);
@@ -1514,7 +1528,7 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
         } else {
             it["template"].as_str().map(str::to_string)
         };
-        if let Some(look) = own.filter(|t| ui.native_is_service_clip(std::path::Path::new(t)) && !crate::teams::is_cache_path(std::path::Path::new(t))) {
+        if let Some(look) = own.filter(|t| service_clips::is_own(ui, t)) {
             return super::open_editor(ui, ws, state, &format!("file:{look}"), 0, None);
         }
         let path = match ui.native_look_of(&item_src, &name) {
@@ -1621,8 +1635,20 @@ pub(super) fn after_import(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
     }
 }
 
+/// Test steps: the file the next `choose_background` gives, with no file window.
+pub(super) fn test_background(path: &str) {
+    TEST_BACKGROUND.set(Some(path.to_string()));
+}
+
+thread_local! {
+    static TEST_BACKGROUND: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 /// Asks for a picture or video (on a worker; the dialog blocks), then does `then` with it.
 fn choose_background(ws: &Workspace, then: impl FnOnce(&Workspace, String) + 'static) {
+    if let Some(path) = TEST_BACKGROUND.take() {
+        return then(ws, path);
+    }
     background(ws, || churchshow::platform::choose_files("Choose a picture or video for the background:", false).into_iter().next(), move |ws, p| {
         if let Some(p) = p {
             then(ws, p.display().to_string());
@@ -1640,13 +1666,15 @@ fn background_menu(ui: &Ui, state: &Rc<RefCell<State>>, list: &str, k: usize, ha
         out.push(item("Set Background…", move |ws: &Workspace| {
             choose_background(ws, move |ws, path| {
                 let ui = ui.clone();
-                super::services::change(&ui, ws, &state, &src, |l| l.set_item_background(k, Some(&path)));
+                super::services::change(&ui, ws, &state, &src, "Changed the background", |l| l.set_item_background(k, Some(&path)));
             });
         }));
     }
     if has {
         let (ui, state, src) = (ui.clone(), state.clone(), src.clone());
-        out.push(item("Remove Background", move |ws: &Workspace| super::services::change(&ui, ws, &state, &src, |l| l.set_item_background(k, None))));
+        out.push(item("Remove Background", move |ws: &Workspace| {
+            super::services::change(&ui, ws, &state, &src, "Removed the background", |l| l.set_item_background(k, None));
+        }));
     }
     out
 }
@@ -1888,7 +1916,7 @@ fn wire_box(ws: &Workspace, state: &Rc<RefCell<State>>) {
     }
 }
 
-fn many_presentations_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, picks: Vec<String>, x: f32, y: f32) -> Vec<(String, Option<Then>)> {
+fn many_presentations_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, picks: Vec<String>) -> Vec<(String, Option<Then>)> {
     let n = picks.len();
     let entries: Vec<Entry> = ws.get_entries().iter().collect();
     let named: Vec<(String, String, bool)> = picks.iter().filter_map(|s| entries.iter().find(|e| e.src.as_str() == s).map(|e| (s.clone(), e.name.to_string(), e.own))).collect();
@@ -1919,23 +1947,8 @@ fn many_presentations_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
     }
     out.push(line());
     {
-        let named1 = named.clone();
-        out.push(item(&format!("Add {n} to Playlist…"), move |ws: &Workspace| {
-            let mut items = Vec::new();
-            for (key, label) in targets() {
-                let named2 = named1.clone();
-                items.push(item(&label.clone(), move |ws: &Workspace| {
-                    for (src, name, _) in &named2 {
-                        add_to_playlist(ws, &key, name, src);
-                    }
-                    ws.set_status(format!("Added {} to “{label}”", named2.len()).into());
-                }));
-            }
-            if items.is_empty() {
-                return ws.set_status("Make a playlist first (New playlist…).".into());
-            }
-            open_menu(ws, x, y, items);
-        }));
+        let items = named.iter().map(|(src, name, _)| (name.clone(), src.clone())).collect();
+        out.push(places::add_menu(state, &format!("Add {n} to Service"), true, places::putting(ui, state, items)));
     }
     out.push(line());
     {
@@ -1999,7 +2012,248 @@ fn many_presentations_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
     out
 }
 
+/// Whether the slides of item `src` can be taken out one by one (on the service's own copy). A PDF, a video or a
+/// trivia game goes as a whole.
+fn by_slide(src: &str) -> bool {
+    src.starts_with("song:") || (super::drops::takes_slides(src) && !src.starts_with("media:"))
+}
+
+/// "Move to Section" for slides (`cards`) of a service: its other sections (`here` is left out).
+fn move_to_section(ui: &Ui, state: &Rc<RefCell<State>>, list: &crate::oplist::List, here: Option<&str>, cards: &[usize]) -> Option<(String, Option<Then>)> {
+    super::submenu::group("Move to Section", || {
+        // By key: two sections may share a name (Worship before and after the message).
+        let rows = list.sections().into_iter().filter(|s| s.at.is_some() && Some(s.key().as_str()) != here).map(|s| {
+            let (ui, state, cards, src, target) = (ui.clone(), state.clone(), cards.to_vec(), format!("op:{}", list.id), format!("{}#{}", list.id, s.key()));
+            item(&s.name, move |ws: &Workspace| super::drops::to_section(&ui, ws, &state, &src, &cards, &target, false))
+        }).collect::<Vec<_>>();
+        super::services::Seen::now(&format!("op:{}", list.id)).guard(rows)
+    })
+}
+
+/// The group (and the slide of it) a service's right-click menu is for.
+struct GroupMenu<'a> {
+    list: crate::oplist::List,
+    /// The group's place in the list.
+    k: usize,
+    /// The slide's place in the grid.
+    card: usize,
+    slide: &'a crate::deck::Slide,
+    slides: &'a [crate::deck::Slide],
+    name: String,
+    src: String,
+}
+
+/// The right-click menu of a slide in a service, or of its whole group (`whole`: its title). What's used less is
+/// under More. Every change can be undone.
+fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: bool, x: f32, y: f32) -> Vec<(String, Option<Then>)> {
+    use super::submenu::group;
+    let (k, i, id) = (g.k, g.card, g.list.id.clone());
+    let op = format!("op:{id}");
+    let song = g.src.starts_with("song:");
+    let deck = service_clips::is_presentation(&g.src);
+    // Items whose slides can be changed one by one, on the service's own copy.
+    let by_slide = by_slide(&g.src);
+    let cards: Vec<usize> = g.slides.iter().enumerate().filter(|(_, s)| s.item == g.slide.item).map(|(c, _)| c).collect();
+    let picked = if whole || !by_slide { cards.clone() } else { vec![i] };
+    let first = cards.first().copied().unwrap_or(i) as i32;
+    let headed = g.list.items.iter().any(crate::oplist::Entry::is_section);
+    let entry = g.list.items.get(k).cloned().unwrap_or_default();
+    let seen = super::services::Seen::now(&op);
+    let edit = |label: &str, how: SlideEdit| {
+        let (ui, state) = (ui.clone(), state.clone());
+        item(label, move |ws: &Workspace| edit_slide_as(&ui, ws, &state, i, how))
+    };
+    let rename = || item("Rename Group…", move |ws: &Workspace| ws.set_renaming_head(first));
+    let slide_background = || {
+        let (ui, state, op, seen) = (ui.clone(), state.clone(), op.clone(), seen.clone());
+        item("This Slide…", move |ws: &Workspace| {
+            choose_background(ws, move |ws, path| {
+                // The file window can be open for a while.
+                if !seen.still(ws) {
+                    return;
+                }
+                super::drops::change_slide(&ui, ws, &state, &op, i, "Changed a slide's background in", |file, cue| ui.native_pres_media_at(file, &path, Some(cue)));
+            });
+        })
+    };
+    let group_background = |label: &str| {
+        let (ui, state, op, name, seen) = (ui.clone(), state.clone(), op.clone(), g.name.clone(), seen.clone());
+        item(label, move |ws: &Workspace| {
+            choose_background(ws, move |ws, path| {
+                if !seen.still(ws) {
+                    return;
+                }
+                super::services::change(&ui, ws, &state, &op, &format!("Changed the background of “{name}”"), |l| l.set_item_background(k, Some(&path)));
+            });
+        })
+    };
+    let no_background = |label: &str| {
+        let (ui, state, op, name) = (ui.clone(), state.clone(), op.clone(), g.name.clone());
+        item(label, move |ws: &Workspace| { super::services::change(&ui, ws, &state, &op, &format!("Removed the background of “{name}”"), |l| l.set_item_background(k, None)); })
+    };
+    let duplicate_group = || {
+        let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
+        item("Duplicate Group", move |ws: &Workspace| super::drops::duplicate_group(&ui, ws, &state, &op, k))
+    };
+    let take = |label: &str, cards: &[usize]| {
+        let (ui, state, op, cards) = (ui.clone(), state.clone(), op.clone(), cards.to_vec());
+        item(label, move |ws: &Workspace| super::drops::take_out(&ui, ws, &state, &op, &cards))
+    };
+    let mut out = Vec::new();
+    if whole {
+        if headed {
+            out.push(rename());
+        }
+        if song || deck {
+            out.push(edit("Edit Look…", SlideEdit::Look));
+        }
+        if g.slide.scene.is_some() {
+            out.push(group_background("Change Background…"));
+            if entry.background().is_some() {
+                out.push(no_background("Remove Background"));
+            }
+        }
+        out.push(duplicate_group());
+    } else {
+        if song {
+            out.push(edit("Edit Look…", SlideEdit::Look));
+        } else if g.slide.scene.is_some() && !g.src.starts_with("countdown:") {
+            let label = if g.src.starts_with("trivia:") { "Trivia Options…" } else { "Edit Slide" };
+            let (ui, state) = (ui.clone(), state.clone());
+            out.push(item(label, move |ws: &Workspace| edit_playlist_slide(&ui, ws, &state, i)));
+        }
+        if g.slide.scene.is_some() {
+            out.extend(group("Change Background", || {
+                let mut rows = Vec::new();
+                if by_slide {
+                    rows.push(slide_background());
+                }
+                rows.push(group_background("Whole Group…"));
+                if entry.background().is_some() {
+                    rows.push(no_background("Remove Group Background"));
+                }
+                seen.guard(rows)
+            }));
+        }
+        if by_slide {
+            let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
+            out.push(item("Duplicate Slide", move |ws: &Workspace| {
+                super::drops::change_slide(&ui, ws, &state, &op, i, "Duplicated a slide in", |file, cue| ui.native_pres_change(file, |doc| doc.duplicate(cue)).map(|_| ()));
+            }));
+        } else {
+            out.push(duplicate_group());
+        }
+    }
+    let here = g.list.sections().into_iter().find(|s| s.items.contains(&k)).map(|s| s.key());
+    out.extend(move_to_section(ui, state, &g.list, here.as_deref(), &picked));
+    out.push(line());
+    if !whole && by_slide {
+        out.push(take("Remove This Slide", &[i]));
+    }
+    out.push(take(if whole { "Remove Group" } else { "Remove Whole Group" }, &cards));
+    let more = group("More", || {
+        let mut more = Vec::new();
+        if !whole {
+            if headed {
+                more.push(rename());
+            }
+            if deck {
+                more.push(edit("Edit Look…", SlideEdit::Look));
+            }
+        }
+        // Edit Slide works on the service's own copy; this reaches the original.
+        if deck && !ui.native_is_service_clip(std::path::Path::new(&path_of(&g.src))) {
+            more.push(edit("Edit Library Presentation", SlideEdit::Original));
+        }
+        let default_look = |change: Box<dyn Fn(&mut crate::oplist::List) -> anyhow::Result<()>>| {
+            let (ui, state, op, name) = (ui.clone(), state.clone(), op.clone(), g.name.clone());
+            item("Use Default Look", move |ws: &Workspace| { super::services::change(&ui, ws, &state, &op, &format!("“{name}” has the default look"), |l| change(l)); })
+        };
+        if let Some(j) = g.src.strip_prefix("song:") {
+            more.push(edit("Edit Lyrics…", SlideEdit::Original));
+            // Back to the look songs have in Lyrics (the look's file stays, as an unused service clip).
+            let style = super::panels::lyrics_style(ui);
+            if let Ok(mut spec) = serde_json::from_str::<crate::deck::SongSpec>(j)
+                && spec.template.as_deref().is_some_and(|t| Some(t) != style.as_deref())
+                && let Ok(json) = serde_json::to_string(&{ spec.template = style; spec })
+            {
+                more.push(default_look(Box::new(move |l| {
+                    l.items.get_mut(k).ok_or_else(|| anyhow::anyhow!("That group isn't there any more. Try again."))?.src = format!("song:{json}");
+                    Ok(())
+                })));
+            }
+        } else if entry.template().is_some() {
+            more.push(default_look(Box::new(move |l| l.set_item_template(k, None))));
+        }
+        if g.src.starts_with("scripture:") {
+            let (name, id) = (g.name.clone(), id.clone());
+            more.push(item("Scripture Display…", move |ws: &Workspace| {
+                ws.set_route_src(format!("item:{id}:{k}").into());
+                ws.set_route_name(name.as_str().into());
+                ws.invoke_open_pop("verses".into(), x, y);
+            }));
+        }
+        if g.src.starts_with("file:") {
+            more.push(export_item(ui, &g.src));
+        }
+        if !whole && by_slide {
+            more.push(duplicate_group());
+        }
+        more.extend(super::services::item_loop_menu(ui, state, &id, k));
+        more.extend(super::services::item_stage_menu(ui, state, &id, k));
+        more.push(line());
+        for (label, delta) in [("Move Up", -1), ("Move Down", 1)] {
+            let (ui, state, op, id, name) = (ui.clone(), state.clone(), op.clone(), id.clone(), g.name.clone());
+            more.push(item(label, move |ws: &Workspace| {
+                super::services::recorded(&ui, ws, &state, &op, &format!("Moved “{name}”"), || {
+                    ui.native_playlist_change("move", serde_json::json!({ "playlist": id, "index": k, "delta": delta }))?;
+                    ui.invalidate(&op);
+                    fill(&ui, ws, &state, true);
+                    Ok(())
+                });
+            }));
+        }
+        seen.guard(more)
+    });
+    out.push(line());
+    out.extend(more);
+    seen.guard(out)
+}
+
+/// "Export Presentation…" for presentation `src`.
+fn export_item(ui: &Ui, src: &str) -> (String, Option<Then>) {
+    let (ui, src) = (ui.clone(), src.to_string());
+    item("Export Presentation…", move |ws: &Workspace| {
+        background(ws, move || ui.native_export_presentation(&src).map_err(|e| e.to_string()), |ws, r| match r {
+            Ok(v) if v["cancelled"].as_bool() == Some(true) => {}
+            Ok(v) => ws.set_status(format!("Exported “{}”", v["name"].as_str().unwrap_or("")).into()),
+            Err(e) => super::fail(ws, format!("Presentation not exported: {e}")),
+        });
+    })
+}
+
 fn many_slides_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, slides: &[crate::deck::Slide], picks: Vec<usize>) -> Vec<(String, Option<Then>)> {
+    if let Some(list) = src.strip_prefix("op:").and_then(crate::oplist::find).filter(|l| l.is_dated()) {
+        let mut out: Vec<_> = move_to_section(ui, state, &list, None, &picks).into_iter().collect();
+        out.push(line());
+        let whole: Vec<usize> = {
+            let groups: HashSet<usize> = picks.iter().filter_map(|&i| slides.get(i)).map(|s| s.item).collect();
+            slides.iter().enumerate().filter(|(_, s)| groups.contains(&s.item)).map(|(i, _)| i).collect()
+        };
+        let mut remove = |label: String, cards: Vec<usize>| {
+            let (ui, state, src) = (ui.clone(), state.clone(), src.to_string());
+            out.push(item(&label, move |ws: &Workspace| super::drops::take_out(&ui, ws, &state, &src, &cards)));
+        };
+        let more = whole.len() > picks.len();
+        // Part of a group that only goes as a whole (trivia, a PDF): only whole groups can go.
+        if whole.iter().all(|i| picks.contains(i) || by_slide(&slides[*i].source)) {
+            remove(format!("Remove {} Slides", picks.len()), picks);
+        }
+        if more {
+            remove("Remove Their Whole Groups".into(), whole);
+        }
+        return super::services::Seen::now(src).guard(out);
+    }
     if let Some(list) = src.strip_prefix("op:") {
         // Playlist items behind the picked slides (each once), removed last-first.
         let stored = super::playlists::listed_items(&ui.native_library(), list);
@@ -2023,14 +2277,14 @@ fn many_slides_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &s
         }
         let from = if crate::oplist::find(&list).is_some_and(|l| l.presentation().is_some()) { "Presentation" } else { "Playlist" };
         out.push(item(&format!("Remove {count} from {from}"), move |ws: &Workspace| {
-            for k in &ks {
-                if let Err(e) = ui1.native_playlist_change("remove", serde_json::json!({ "playlist": list, "index": k })) {
-                    super::fail(ws, e.to_string());
-                    break;
-                }
-            }
             state1.borrow_mut().slide_picks.clear();
-            fill(&ui1, ws, &state1, true);
+            super::services::change(&ui1, ws, &state1, &format!("op:{list}"), &format!("Removed {count} items"), |l| {
+                anyhow::ensure!(ks.iter().all(|k| *k < l.items.len()), "Those items changed. Try again.");
+                for k in &ks {
+                    l.items.remove(*k);
+                }
+                Ok(())
+            });
         }));
         return out;
     }
@@ -2177,7 +2431,7 @@ pub(super) fn library_action(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>
     let Some(src) = src else { return false };
     // The menu may build submenus: they're not wanted here.
     super::submenu::begin();
-    let items = entry_menu(ui, ws, state, &src, 200.0, 200.0);
+    let items = entry_menu(ui, ws, state, &src);
     super::submenu::begin();
     let found = items.into_iter().find(|(l, _)| starts.iter().any(|s| l.split('\t').next().unwrap_or("").starts_with(s)));
     match found {
@@ -2219,32 +2473,12 @@ fn add_to_library(ui: &Ui, ws: &Workspace, paths: &[String]) {
     ws.set_status(if done == 1 { "Added to your Library".into() } else { format!("Added {done} files to your Library").into() });
 }
 
-fn many_files_menu(ui: &Ui, ws: &Workspace, list: &str, x: f32, y: f32) -> Vec<(String, Option<Then>)> {
+fn many_files_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, list: &str) -> Vec<(String, Option<Then>)> {
     let paths = file_picks(list);
     let n = paths.len();
     let named: Vec<(String, String)> = paths.iter().map(|p| (std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), format!("media:{p}"))).collect();
-    let mut out = vec![{
-        let named = named.clone();
-        item(&format!("Add {n} to Playlist…"), move |ws: &Workspace| {
-            let lists = targets();
-            if lists.is_empty() {
-                return ws.set_status("Make a service first (New service…).".into());
-            }
-            let items = lists
-                .into_iter()
-                .map(|(key, label)| {
-                    let named = named.clone();
-                    item(&label.clone(), move |ws: &Workspace| {
-                        for (name, src) in &named {
-                            add_to_playlist(ws, &key, name, src);
-                        }
-                        ws.set_status(format!("Added {} to “{label}”", named.len()).into());
-                    })
-                })
-                .collect();
-            open_menu(ws, x, y, items);
-        })
-    }];
+    let items = named.iter().map(|(name, src)| (name.clone(), src.clone())).collect();
+    let mut out = vec![places::add_menu(state, &format!("Add {n} to Service"), true, places::putting(ui, state, items))];
     // Shared with you: they can be added to your Library, not taken off a list.
     if list == "media" && paths.iter().all(|p| crate::sharedsync::is_shared(std::path::Path::new(p))) {
         let (ui, paths) = (ui.clone(), paths.clone());

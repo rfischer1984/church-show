@@ -70,6 +70,65 @@ pub(super) fn parent(label: &str, build: Build) -> (String, Option<super::menus:
     (format!(">{label}"), None)
 }
 
+/// Rows as the items of a menu of its own.
+pub(super) fn as_menu(rows: Vec<Row>) -> Vec<(String, Option<super::menus::Then>)> {
+    rows.into_iter()
+        .map(|r| match (r.kind, r.sub, r.run) {
+            (_, Some(build), _) => parent(&r.label, build),
+            (_, _, Some(run)) => (r.label, Some(Box::new(move |ws: &Workspace| run(ws)) as super::menus::Then)),
+            (1, ..) => super::menus::line(),
+            _ => (format!("#{}", r.label), None),
+        })
+        .collect()
+}
+
+/// A menu row that opens a submenu with the items `make` gives ("More"). None when it gives none.
+pub(super) fn group(label: &str, make: impl FnOnce() -> Vec<(String, Option<super::menus::Then>)>) -> Option<(String, Option<super::menus::Then>)> {
+    // Submenus asked for while making the items are theirs, not the menu's.
+    let before = SUB.with(|s| std::mem::take(&mut s.borrow_mut().pending));
+    let items = make();
+    let mut builds = SUB.with(|s| std::mem::replace(&mut s.borrow_mut().pending, before)).into_iter();
+    let mut rows: Vec<Row> = Vec::new();
+    for (label, then) in items {
+        let label = label.split('\t').next().unwrap_or_default();
+        rows.push(match then {
+            Some(then) => {
+                let then = RefCell::new(Some(then));
+                let checked = label.starts_with("✓ ");
+                let row = Row::action(label.trim_start_matches("✓ "), move |ws| {
+                    let then = then.borrow_mut().take();
+                    if let Some(then) = then {
+                        then(ws);
+                    }
+                });
+                Row { checkable: checked, checked, ..row }
+            }
+            None if label == "-" => {
+                // Never two lines together, nor one at the top.
+                if rows.last().is_none_or(|r| r.kind == 1) {
+                    continue;
+                }
+                Row::line()
+            }
+            None => match (label.strip_prefix('>'), label.strip_prefix('#')) {
+                (Some(name), _) => match builds.next() {
+                    Some(build) => Row::opens(name, build),
+                    None => continue,
+                },
+                (_, Some(name)) => Row::note(name),
+                _ => continue,
+            },
+        });
+    }
+    while rows.last().is_some_and(|r| r.kind == 1) {
+        rows.pop();
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(parent(label, Rc::new(move |_| rows.clone())))
+}
+
 /// A menu is being built: forget submenus asked for by one that never opened.
 pub(super) fn begin() {
     SUB.with(|s| s.borrow_mut().pending.clear());

@@ -17,6 +17,12 @@ impl App {
             }
         });
         let (until, at) = plan.as_ref().and_then(Plan::countdown).map_or((None, 0), |(t, at)| (Some(t), at));
+        // A countdown item on Main: the time left fills the screen.
+        let item = live.filter(|_| self.raw_slides.get(self.index).is_some_and(|s| s.source.starts_with("countdown:")));
+        let (until, at) = match item {
+            Some(id) => (oplist::find(id).and_then(|l| l.start()).or(Some(0)), countdown::ITEM),
+            None => (until, at),
+        };
         countdown::set(until, at);
         let now = Instant::now();
         self.looping = match (plan, self.looping.take()) {

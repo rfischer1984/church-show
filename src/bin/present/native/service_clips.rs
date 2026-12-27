@@ -1,6 +1,6 @@
 //! Selected slides become independent presentations in a service and the library.
 
-use super::{State, Workspace, fail, fill_library, menus, submenu};
+use super::{State, Workspace, fail, fill_library, menus, places};
 use crate::oplist::{self, Entry, List};
 use churchshow::doc::{Doc, is_native_path};
 use std::cell::RefCell;
@@ -32,12 +32,34 @@ pub(super) fn edits_clips(id: &str) -> bool {
         && (crate::teams::team_of(id).is_none() || crate::teams::can_edit_service(id))
 }
 
+/// Whether the slides (or look) at `path` can be changed in place: a service's own copy, not a team's, and used once.
+/// Services copied before 0.89, or started from last service, can share a copy: it's copied again before a change.
+pub(super) fn is_own(ui: &Ui, path: &str) -> bool {
+    ui.native_is_service_clip(Path::new(path)) && !crate::teams::is_cache_path(Path::new(path)) && uses(oplist::read(), path) <= 1
+}
+
+/// How many items in `lists` (lanes too) show the slides at `path`, or have them as their look.
+fn uses(lists: Vec<List>, path: &str) -> usize {
+    let mut n = 0;
+    for mut list in lists {
+        let _ = list.for_each_entry(|e| {
+            let look = match e.src.strip_prefix("song:") {
+                Some(json) => serde_json::from_str::<crate::deck::SongSpec>(json).ok().and_then(|s| s.template),
+                None => e.template().map(str::to_string),
+            };
+            n += usize::from(e.src.strip_prefix("file:") == Some(path)) + usize::from(look.as_deref() == Some(path));
+            Ok(())
+        });
+    }
+    n
+}
+
 /// The service clip Edit opens for item `src` (named `name`): the item itself when it is one
 /// already, else a new copy. Returns its source and whether the copy is new.
 pub(super) fn clip_for(ui: &Ui, src: &str, name: &str) -> anyhow::Result<(String, bool)> {
     // A team's copy (in the team cache) isn't changed in place: it's copied again, and the new copy
     // goes to the team.
-    if let Some(path) = src.strip_prefix("file:").filter(|p| ui.native_is_service_clip(Path::new(p)) && !crate::teams::is_cache_path(Path::new(p))) {
+    if let Some(path) = src.strip_prefix("file:").filter(|p| is_own(ui, p)) {
         return Ok((format!("file:{path}"), false));
     }
     let path = ui.native_service_clip_of(src, name)?;
@@ -121,23 +143,23 @@ pub(super) fn add_selection(
     }
 }
 
-fn add(
-    ui: &Ui,
-    ws: &Workspace,
-    state: &Rc<RefCell<State>>,
-    target: &str,
-    after: Option<(usize, &Entry)>,
-    doc: Doc,
-) {
-    match ui.native_service_clip_create(target, after, doc) {
-        Ok(name) => {
-            fill_library(ui, ws, state);
-            let list = crate::oplist::find(crate::oplist::split_key(target.trim_start_matches("op:")).0);
-            let to = list.filter(|l| l.presentation().is_some()).map_or("the service".to_string(), |l| format!("“{}”", l.name));
-            ws.set_status(format!("Added “{name}” to {to}").into());
-        }
-        Err(error) => fail(ws, error.to_string()),
-    }
+/// Adds slides to the service at `target`, with one Undo. Asks which section when it has to (never when they go
+/// right after an item).
+fn add(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, target: &str, after: Option<(usize, &Entry)>, doc: Doc) {
+    let (ui, state) = (ui.clone(), state.clone());
+    let after = after.map(|(at, e)| (at, e.clone()));
+    let placed = after.is_some();
+    let put = move |ws: &Workspace, target: &str| {
+        let list = format!("op:{}", oplist::split_key(target).0);
+        let label = format!("Added {} to “{}”", super::panels::slides(doc.slides.len()), super::playlists::pl_label(target));
+        super::services::recorded(&ui, ws, &state, &list, &label, || {
+            ui.native_service_clip_create(target, after.as_ref().map(|(at, e)| (*at, e)), doc.clone())?;
+            fill_library(&ui, ws, &state);
+            Ok(())
+        });
+    };
+    let target = target.trim_start_matches("op:");
+    if placed { put(ws, target) } else { places::settle(ws, target, put) }
 }
 
 pub(super) fn paste(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, doc: Doc) -> bool {
@@ -199,54 +221,29 @@ fn item_at_slide<'a>(
     Some((at, entry))
 }
 
-pub(super) fn add_menu(
-    ui: &Ui,
-    state: &Rc<RefCell<State>>,
-    src: &str,
-    indices: Vec<usize>,
-) -> (String, Option<menus::Then>) {
-    let (ui, state, src) = (ui.clone(), state.clone(), src.to_string());
-    let run = Rc::new(move |ws: &Workspace, target: &str| {
-        add_selection(&ui, ws, &state, &src, &indices, target)
-    });
-    submenu::parent(
-        "Add to Service",
-        Rc::new(move |_| {
-            let services = oplist::service_destinations();
-            if services.is_empty() {
-                return vec![submenu::Row::note("No upcoming services")];
-            }
-            services
-                .into_iter()
-                .map(|service| {
-                    let run = run.clone();
-                    if service.sections.is_empty() {
-                        return submenu::Row::action(&service.label, move |ws| {
-                            run(ws, &service.id)
-                        });
-                    }
-                    submenu::Row::opens(
-                        &service.label,
-                        Rc::new(move |_| {
-                            service
-                                .sections
-                                .iter()
-                                .map(|section| {
-                                    let run = run.clone();
-                                    let target = format!("{}#{}", service.id, section.key);
-                                    submenu::Row::action(&section.name, move |ws| run(ws, &target))
-                                })
-                                .collect()
-                        }),
-                    )
-                })
-                .collect()
-        }),
-    )
+/// "Add to Service" for slides of a presentation (a playlist can't hold loose slides).
+pub(super) fn add_menu(ui: &Ui, state: &Rc<RefCell<State>>, src: &str, indices: Vec<usize>) -> (String, Option<menus::Then>) {
+    let (ui, state1, src) = (ui.clone(), state.clone(), src.to_string());
+    places::add_menu(state, "Add to Service", false, Rc::new(move |ws, target| add_selection(&ui, ws, &state1, &src, &indices, target)))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_copy_two_services_share_is_counted_in_items_looks_and_lanes() {
+        use super::{Entry, List};
+        let song = |t: &str| format!("song:{}", serde_json::json!({ "song": { "id": "s", "title": "S", "lyrics": "a" }, "template": t }));
+        let mut look = Entry::new("Verse", "scripture:{}");
+        look.set_template(Some("/c/a.bcog"));
+        let list = |items: Vec<Entry>| List { items, ..Default::default() };
+        let one = list(vec![Entry::new("A", "file:/c/a.bcog"), Entry::new("B", "file:/c/b.bcog")]);
+        assert_eq!(super::uses(vec![one.clone()], "/c/a.bcog"), 1);
+        assert_eq!(super::uses(vec![one.clone(), one.clone()], "/c/a.bcog"), 2, "last week and this week");
+        assert_eq!(super::uses(vec![one.clone(), list(vec![look])], "/c/a.bcog"), 2, "a look");
+        assert_eq!(super::uses(vec![one, list(vec![Entry::new("S", &song("/c/b.bcog"))])], "/c/b.bcog"), 2, "a song's look");
+        assert_eq!(super::uses(Vec::new(), "/c/a.bcog"), 0);
+    }
+
     use super::*;
     use churchshow::doc::{Group, Slide};
     use churchshow::library::{

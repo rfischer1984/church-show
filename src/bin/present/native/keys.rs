@@ -316,7 +316,7 @@ pub(super) fn edit_slides(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, p
 /// Delete (and Cut): takes the chosen slides out of the presentation; Undo brings them back.
 fn remove_slides(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, verb: &str) -> bool {
     let Some((src, path)) = own_current(ui, ws, state) else {
-        ws.set_status("Slides can be removed from a Church Show presentation. In a service, right-click the item.".into());
+        ws.set_status("Slides can be removed from a Church Show presentation. In a service, right-click the slide and choose Remove This Slide.".into());
         return true;
     };
     let places = chosen_slides(ws, state);
@@ -488,13 +488,10 @@ fn paste(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) -> bool {
             true
         }
         Some(Clip::Items(items)) => {
-            // Onto the playlist or service shown, like dragging them there.
-            let Some(list) = state.borrow().current.as_deref().and_then(|c| c.strip_prefix("op:")).map(|l| l.split('#').next().unwrap_or(l).to_string()) else {
-                ws.set_status("Open a playlist or service to paste into.".into());
-                return true;
-            };
-            for (name, src) in &items {
-                super::playlists::add_to_playlist(ws, &list, name, src);
+            // Into the section or lane shown. A service shown whole asks which section.
+            match super::services::target(state) {
+                Some(target) => super::places::add(ui, ws, state, &target, items),
+                None => ws.set_status("Open a playlist or service to paste into.".into()),
             }
             true
         }

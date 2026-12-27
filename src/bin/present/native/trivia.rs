@@ -288,19 +288,18 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) {
             let src = format!("trivia:{}", serde_json::to_string(&edit.spec).unwrap_or_default());
             match edit.target {
                 Target::New { list, key } => {
-                    super::services::change(&ui, &ws, &state, &list, |l| {
-                        l.add_in(crate::oplist::Entry::new("Bible Trivia", &src), Some(&key));
+                    super::services::change(&ui, &ws, &state, &list, "Added Bible Trivia", |l| l.add_in(crate::oplist::Entry::new("Bible Trivia", &src), Some(&key)));
+                }
+                Target::Game { .. } => {}
+                Target::Item { list, index, name } => {
+                    let op = format!("op:{list}");
+                    super::services::recorded(&ui, &ws, &state, &op, &format!("Changed “{name}”"), || {
+                        ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": index, "name": name, "src": src }))?;
+                        ui.invalidate(&op);
+                        menus::fill(&ui, &ws, &state, true);
                         Ok(())
                     });
                 }
-                Target::Game { .. } => {}
-                Target::Item { list, index, name } => match ui.native_playlist_change("update", serde_json::json!({ "playlist": list, "index": index, "name": name, "src": src })) {
-                    Ok(()) => {
-                        ui.invalidate(&format!("op:{list}"));
-                        menus::fill(&ui, &ws, &state, true);
-                    }
-                    Err(e) => super::fail(&ws, e.to_string()),
-                },
             }
         });
     }

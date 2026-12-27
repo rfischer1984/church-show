@@ -379,7 +379,7 @@ pub(super) fn edit_picked(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State
     };
     if new_src != entry.src {
         let src_for = new_src.clone();
-        services::change(ui, ws, state, &format!("op:{id}"), move |l| {
+        services::change(ui, ws, state, &format!("op:{id}"), "Made this lane's own copy", move |l| {
             l.edit_lane(&key, &lane, |x| {
                 let item = x.items.get_mut(i).ok_or_else(|| anyhow::anyhow!("that item isn't there any more"))?;
                 item.src = src_for;
@@ -489,18 +489,19 @@ fn add_qr(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, target: QrTa
     match target {
         QrTarget::Lane { list, key, screen } => {
             let lane = crate::lanelist::known(&screen);
-            services::change(ui, ws, state, &format!("op:{list}"), |l| l.lane_add(&key, &lane, entry))
+            services::change(ui, ws, state, &format!("op:{list}"), "Added the QR code", |l| l.lane_add(&key, &lane, entry));
         }
-        QrTarget::Section { list, key } => services::change(ui, ws, state, &format!("op:{list}"), |l| {
-            l.add_in(entry, Some(&key));
-            Ok(())
-        }),
-        QrTarget::Start { index, screen } => super::screens_settings::edit_start(ws, index, &screen, |l| {
-            l.mode = LaneMode::Items;
-            l.items.push(entry);
-        }),
+        QrTarget::Section { list, key } => {
+            services::change(ui, ws, state, &format!("op:{list}"), "Added the QR code", |l| l.add_in(entry, Some(&key)));
+        }
+        QrTarget::Start { index, screen } => {
+            super::screens_settings::edit_start(ws, index, &screen, |l| {
+                l.mode = LaneMode::Items;
+                l.items.push(entry);
+            });
+            ws.set_status("Added the QR code".into());
+        }
     }
-    ws.set_status("Added the QR code".into());
 }
 
 /// A button in the open lane's panel.
@@ -529,11 +530,13 @@ fn lane_do(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, what: &str,
         "stop" => ui.native_lane_stop(&screen, value == "clear"),
         // Clear slide / Clear media on the lane's tab: this lane's screens only.
         "laneclear" => ui.native_lane_clear(&screen, value == "media"),
-        "countdown" => services::change(ui, ws, state, &src, |l| l.lane_add(&k, &s, Entry::new("Countdown", "countdown:"))),
+        "countdown" => {
+            services::change(ui, ws, state, &src, "Added the countdown", |l| l.lane_add(&k, &s, Entry::new("Countdown", "countdown:")));
+        }
         "template" => {
             let (ui1, state, src, k, s) = (ui.clone(), state.clone(), src.clone(), k.clone(), s.clone());
             super::menus::pick_template(ui, ws, "Template for this lane", "Restyles every slide this lane shows. Same as Settings uses the lane's template from Settings → Lanes; None keeps each slide's own look.", "Use", &[("Same as Settings", ""), ("None", crate::deck::NO_TEMPLATE)], move |ws, path| {
-                services::change(&ui1, ws, &state, &src, |l| l.edit_lane(&k, &s, |x| {
+                services::change(&ui1, ws, &state, &src, "Changed the lane's template", |l| l.edit_lane(&k, &s, |x| {
                     x.template = path;
                     Ok(())
                 }));
@@ -545,20 +548,22 @@ fn lane_do(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, what: &str,
                 "blank" => LaneMode::Blank,
                 _ => LaneMode::Items,
             };
-            services::change(ui, ws, state, &src, |l| l.edit_lane(&k, &s, |x| {
+            services::change(ui, ws, state, &src, "Changed the lane", |l| l.edit_lane(&k, &s, |x| {
                 x.mode = mode;
                 Ok(())
             }));
         }
-        "keep" => services::change(ui, ws, state, &src, |l| l.edit_lane(&k, &s, |x| {
-            x.keep = value == "1";
-            Ok(())
-        })),
+        "keep" => {
+            services::change(ui, ws, state, &src, "Changed the lane", |l| l.edit_lane(&k, &s, |x| {
+                x.keep = value == "1";
+                Ok(())
+            }));
+        }
         "remove" => {
             // The tile picked is no longer where it was: Edit waits for a new click.
             LANE_PICKED.with(|p| p.borrow_mut().take());
             ws.set_lane_picked(-1);
-            services::change(ui, ws, state, &src, |l| l.edit_lane(&k, &s, |x| {
+            services::change(ui, ws, state, &src, "Removed from the lane", |l| l.edit_lane(&k, &s, |x| {
                 anyhow::ensure!(i < x.items.len(), "that item isn't there any more");
                 x.items.remove(i);
                 Ok(())
@@ -568,7 +573,7 @@ fn lane_do(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, what: &str,
             LANE_PICKED.with(|p| p.borrow_mut().take());
             ws.set_lane_picked(-1);
             let j = if what == "up" { i.wrapping_sub(1) } else { i + 1 };
-            services::change(ui, ws, state, &src, |l| l.edit_lane(&k, &s, |x| {
+            services::change(ui, ws, state, &src, "Moved in the lane", |l| l.edit_lane(&k, &s, |x| {
                 anyhow::ensure!(i < x.items.len() && j < x.items.len(), "can't move further");
                 x.items.swap(i, j);
                 Ok(())
@@ -580,7 +585,7 @@ fn lane_do(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, what: &str,
             let name = crate::lanelist::read().into_iter().find(|d| d.id == s).map_or_else(|| "this".to_string(), |d| d.name);
             menus::ask(ws, &format!("Remove the {name} lane in this section?\nIts items go with it, and its screens show Main here."), "Remove", move |ws| {
                 LANE.with(|l| l.borrow_mut().take());
-                services::change(&ui, ws, &state, &src, |l| l.remove_lane(&k, &s));
+                services::change(&ui, ws, &state, &src, "Removed the lane", |l| l.remove_lane(&k, &s));
             });
         }
         _ => {}

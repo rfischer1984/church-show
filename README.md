@@ -19,7 +19,6 @@ Church Show is in alpha. Things will change between versions, so run through you
 - **Phone remote.** Change slides from a phone or tablet on the same network. It needs a PIN, so nobody in the
   pews can take over.
 - **Live stream.** Slides go to vMix or OBS over NDI, and the stream can have its own look, such as lower thirds.
-  With vMix, you can also go live and switch between the camera and slides from Church Show.
 
 ## Different screens, different content
 

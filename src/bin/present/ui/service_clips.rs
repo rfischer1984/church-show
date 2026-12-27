@@ -334,7 +334,7 @@ mod tests {
         list.add_in(
             Entry::new("Clip", &format!("presentation:{}", clip.id)),
             Some(&key),
-        );
+        ).unwrap();
         assert!(super::clip_is_referenced(&path, &super::list_sources(&[list])).unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }

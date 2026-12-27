@@ -211,8 +211,13 @@ fn path() -> PathBuf {
     churchshow::platform::app_dir().join("vmix.json")
 }
 
+/// False switches vMix and OBS off and hides them: no thread starts, nothing is sent, and no button, menu line or
+/// Settings page shows. The saved vmix.json stays as it is. Off since 0.89.0.
+pub const FEATURE: bool = false;
+
 pub fn read() -> Config {
-    read_checked().unwrap_or_default()
+    let saved = read_checked().unwrap_or_default();
+    if FEATURE { saved } else { Config { software: Software::Off, ..saved } }
 }
 
 fn read_checked() -> anyhow::Result<Config> {
@@ -693,7 +698,12 @@ static HANDLE: OnceLock<Handle> = OnceLock::new();
 
 /// The app-wide handle; the background thread starts the first time it is asked for.
 pub fn handle() -> &'static Handle {
-    HANDLE.get_or_init(|| spawn(read(), controller))
+    HANDLE.get_or_init(|| if FEATURE { spawn(read(), controller) } else { quiet() })
+}
+
+/// A handle nobody listens to: what it's sent goes nowhere.
+fn quiet() -> Handle {
+    Handle { tx: mpsc::channel().0, shared: Arc::new(Mutex::new(Shared { software: Software::Off, ..Shared::default() })) }
 }
 
 /// Starts the background thread with a way to make a controller from the settings (tests give a fake).

@@ -341,7 +341,7 @@ fn create_service(ui: &Arc<Ui>, a: &Value) -> Out {
     if let Some(t) = time {
         chrono::NaiveTime::parse_from_str(t, "%H:%M").map_err(|_| format!("“{t}” isn't a time like 10:30."))?;
     }
-    let id = ui.native_service_create(name, date, time, crate::oplist::Start::Sections, None, None).map_err(plain)?;
+    let id = ui.native_service_create(name, date, time, crate::oplist::Start::Sections, None).map_err(plain)?;
     let place = if team(&id) { "in the team library" } else { "on this computer" };
     Ok(format!("Made the service “{name}” {place}. Its id is {id}."))
 }

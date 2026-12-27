@@ -317,6 +317,8 @@ export global SettingsData {
     // Listen (native/listen.rs): where the sound comes from, its level, and a test recording. Act at once (no Save).
     // Listen (voice to text) is hidden since 0.78.0; set true to bring back its Settings group and live-pane button.
     out property <bool> listen-feature: false;
+    // False hides the Streaming page (vMix and OBS). Off since 0.89.0 (FEATURE in vmix.rs).
+    in property <bool> stream-feature: false;
     // Sync: this computer has a sync server (built in or typed in Settings → Account). Updates: this build has an update server (tools/release-servers.sh).
     in property <bool> sync-feature: false;
     in property <bool> updates-feature: false;
@@ -723,8 +725,8 @@ export component SettingsPanel inherits CloseKeys {
                         { icon: "campaign", label: "Alerts", sec: 8 },
                         { icon: "bolt", label: "Quick Actions", sec: 13 },
                         { icon: "speaker_notes", label: "Stage", sec: 9 },
-                        { icon: "videocam", label: "Streaming", sec: 10 },
                     ]: Nav { icon: s.icon; label: s.label; on: SettingsData.section == s.sec; clicked => { SettingsData.section = s.sec; } }
+                    if SettingsData.stream-feature: Nav { icon: "videocam"; label: "Streaming"; on: SettingsData.section == 10; clicked => { SettingsData.section = 10; } }
                     Nav { icon: "account_circle"; label: "Account"; on: SettingsData.section == 5; clicked => { SettingsData.section = 5; } }
                     Nav { icon: "info"; label: "About"; on: SettingsData.section == 6; clicked => { SettingsData.section = 6; } }
                     }

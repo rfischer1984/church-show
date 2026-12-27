@@ -4,6 +4,25 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.0 alpha — 2026-12-27
+
+- New: Every section of a service now shows in the service, even an empty one. An empty section has a box to drop things in, and it lights up when you're over it.
+- New: Right-click a slide in a service to remove just that slide, duplicate it, change its background or move it to another section. Your library doesn't change.
+- New: Add to Service lists the sections of the open service first, then your other services and their sections.
+- New: Change a service's day or start time. Right-click the service and choose Date and Time.
+- New: Give a section a start time, like Worship at 12:00 PM. It shows beside the section's name. It's for planning only and never changes your screens.
+- New: Duplicate a service from its right-click menu.
+- New: Undo now covers everything you add, move, remove, rename or change in a service, including a removed section.
+- Improved: The right-click menus for slides, groups, sections and services are shorter. The rest is under More.
+- Improved: Copy to Next Week now copies the slides made for that service too, so changing one week doesn't change the other.
+- Improved: Importing a presentation into a service lists the open service first and waits for you to choose a section.
+- Fixed an issue where something added or dropped went to another section or another service. If Church Show can't tell which section you want, it now asks.
+- Fixed an issue where a section couldn't take anything until it already had something in it.
+- Fixed an issue where changing a slide could also change it in last week's service, when this week's was started from it.
+- Fixed an issue where a menu left open while a teammate changed the service could act on the wrong slide. Nothing happens now, and Church Show asks you to try again.
+- Fixed an issue where a countdown inside a section didn't show on the Main screen.
+- Removed: The vMix and OBS controls are off for now. Your vMix settings are kept.
+
 ## 0.88.0 alpha — 2026-12-27
 
 - New: Changes from your other computers and your team now arrive within a few seconds. Before, they could take 30 seconds. This needs Church Show Sync 0.23.0 or later on your sync server. With an older server, syncing works as before.
