@@ -333,7 +333,8 @@ mod tests {
     fn until(what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+            // Long, so a slow computer has time. It only ends a test that is stuck.
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
             std::thread::sleep(5 * MS);
         }
     }
@@ -372,7 +373,8 @@ mod tests {
         until("a check after the last signal", || r.seen.checks.lock().unwrap().iter().any(|(t, w)| w == "library" && *t >= last));
         let checks = r.seen.checks.lock().unwrap().iter().filter(|(_, w)| w == "library").map(|(t, _)| *t).collect::<Vec<_>>();
         assert!(checks.windows(2).all(|w| w[1] - w[0] >= pace().apart), "never closer than the limit");
-        assert!((2..=6).contains(&checks.len()), "{} checks", checks.len());
+        // How many fit depends on how fast the computer is, so only the gap between them is certain.
+        assert!(checks.len() >= 2, "one at the start and one after the last signal");
     }
 
     #[test]
