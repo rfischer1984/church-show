@@ -8,10 +8,22 @@ Church Show is in alpha. Things will change between versions, so run through you
 
 ![Church Show with a Sunday service open: the lyrics to Amazing Grace, with the current and next slides on the right](docs/screenshots/show.png)
 
+## Download
+
+Get the newest installer from the [Releases page](https://github.com/rfischer1984/church-show/releases).
+
+- **Mac with Apple silicon.** Open the `.dmg` file and drag Church Show to Applications. Apple hasn't checked this
+  app yet, so the Mac blocks it the first time. Go to System Settings → Privacy & Security and click Open Anyway.
+- **Windows 10 or 11.** Run the `Setup.exe` file. If Windows shows a blue warning, click More info, then Run anyway.
+
+These installers don't check for updates. Come back to the Releases page for new versions. The
+[changelog](CHANGELOG.md) lists what changed in each one.
+
 ## What it does
 
 - **Plan the service.** Lay out Pre-Service, Worship, Message and the rest, then drop in what each part needs. If the
-  pastor changes the order, drag things around.
+  pastor changes the order, drag things around. Right-click a slide, a group or a section for more, and Undo takes
+  back a change.
 - **Song lyrics.** Paste in the words and Church Show splits them into slides. Put a picture behind them if you like.
 - **Bible verses.** Type John 3:16 and it's ready to show. The King James Version is built in, and you can import others.
 - **Sermon slides.** Build them in Church Show, or import the PowerPoint or Keynote file you were handed.
@@ -32,6 +44,13 @@ and this week's announcements while the front screens stay on the song. You stil
 Type the reference, and the passage comes up verse by verse. Show it right away, or add it to the service for later.
 
 ![Psalm 23 looked up at the bottom, and as slides in the Message part of the service](docs/screenshots/scripture.png)
+
+## Put words on a picture
+
+Click a picture in the service, then Edit. Add a text box, type, and choose the font, size and color. Go back to Show
+and the slide in your service has the words. The picture in your library stays as it was.
+
+![Edit open on a sunrise picture, with a text box that says Welcome to church](docs/screenshots/edit.png)
 
 ## Building
 
