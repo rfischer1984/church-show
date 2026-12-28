@@ -2598,7 +2598,8 @@ export component Workspace inherits Window {
                                     maximum: 420;
                                     value: root.thumb-width / 1px;
                                     changed(v) => { root.thumb-width = v * 1px; }
-                                    released(v) => { root.thumb-size-done(); }
+                                    // The slider takes the keyboard when it is pressed: the arrows and Undo go back to the show.
+                                    released(v) => { root.thumb-size-done(); keys.focus(); }
                                 }
                                 // A service: switch between items listed in the sidebar and items as groups in the grid.
                                 if root.layout-switch && root.is-service && !root.lane-open: Btn {

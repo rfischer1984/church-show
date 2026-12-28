@@ -81,7 +81,8 @@ export component MultiviewWindow inherits Window {
                     maximum: 640;
                     value: root.tile-size / 1px;
                     changed(v) => { root.tile-size = v * 1px; }
-                    released(v) => { root.size-done(); }
+                    // The slider takes the keyboard when it is pressed: the show's keys work here too.
+                    released(v) => { root.size-done(); keys.focus(); }
                 }
                 if root.big >= 0: Btn { height: 34px; icon: "arrow_back"; label: "All Screens"; clicked => { root.big = -1; } }
                 Btn { height: 34px; label: "Close"; clicked => { root.shut(); } }
