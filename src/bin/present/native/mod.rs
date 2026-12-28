@@ -1238,7 +1238,7 @@ impl CustomApplicationHandler for Bridge {
             match event {
                 winit::event::WindowEvent::HoveredFile(_) => {
                     if let Some(ws) = self.ws() {
-                        ws.set_drop_note("Drop to import".into());
+                        ws.set_drop_note("Drop to add to the Library".into());
                     }
                 }
                 winit::event::WindowEvent::HoveredFileCancelled => {
@@ -1562,6 +1562,8 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
     let mut block_items: Vec<u64> = vec![u64::MAX; blocks.len()];
     let mut block = 0;
     let mut pos = 0;
+    // The items with words on a slide.
+    let worded: std::collections::HashSet<usize> = slides.iter().filter(|s| !s.text.trim().is_empty()).map(|s| s.item).collect();
     let cards: Vec<SlideCard> = slides
         .iter()
         .enumerate()
@@ -1639,7 +1641,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
                 // Services: the item's first card, and whether pictures dropped into its box join its slides.
                 item_head: (0..=i).rev().take_while(|j| slides[*j].item == s.item).last().unwrap_or(i) as i32,
                 item_joins: has_sections && joins_ok && drops::takes_slides(&s.source),
-                onto: drops::Onto::of(&s.source, s.scene.is_some()) as i32,
+                onto: drops::Onto::of(&s.source, s.scene.is_some(), worded.contains(&s.item)) as i32,
                 head_count: slides.iter().filter(|x| x.item == s.item).count() as i32,
                 // "John 3:16 (KJV)": the name, and the version as a small badge.
                 head: if has_sections && item_start { head_name(items.get(s.item).map_or("", |n| n.as_str())).0.into() } else { SharedString::default() },
@@ -1724,7 +1726,8 @@ pub(super) fn lay_out_blocks(ws: &Workspace, cols: i32) {
                 live: false,
                 card: c.index,
                 joins: c.item_joins,
-                backs: c.onto == drops::Onto::Group as i32,
+                // Any of its slides: the first one can be a picture.
+                backs: slides.iter().any(|x| x.item_head == c.item_head && x.onto == drops::Onto::Group as i32),
                 last_in_block: l.panels.get(k + 1).is_none_or(|n| n.block != p.block),
             };
             // The headers' live marks follow the cards (mark_live keeps them up to date).

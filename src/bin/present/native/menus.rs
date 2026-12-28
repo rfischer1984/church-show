@@ -1685,6 +1685,21 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     open(ws, item_src);
 }
 
+/// The message when only pictures, videos, PDFs or sounds came in (their `kinds`): how many, and where they are now.
+fn added_to_library(kinds: &[&str]) -> Option<String> {
+    let first = *kinds.first()?;
+    let n = kinds.len();
+    let (one, many, place) = match first {
+        _ if kinds.iter().any(|k| *k != first) => ("file", "files", "the Library"),
+        "image" => ("picture", "pictures", "Library > Backgrounds"),
+        "video" => ("video", "videos", "Library > Videos"),
+        "pdf" => ("PDF", "PDFs", "Library > Slide decks"),
+        "audio" => ("audio file", "audio files", "Audio"),
+        _ => ("file", "files", "the Library"),
+    };
+    Some(format!("Added {n} {} to {place}", if n == 1 { one } else { many }))
+}
+
 /// After files were dropped on the window (like the regular workspace): a project opens,
 /// the last presentation is shown, songs open in Lyrics, and a summary says what came in.
 pub(super) fn after_import(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, mail: &Arc<super::Mailbox>) {
@@ -1706,7 +1721,8 @@ pub(super) fn after_import(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
     fill(ui, ws, state, false);
     let pres: Vec<&serde_json::Value> = items.iter().filter(|x| x["kind"] == "presentation").collect();
     let songs: Vec<&serde_json::Value> = items.iter().filter(|x| x["kind"] == "song").collect();
-    let media = items.iter().filter(|x| x["kind"].as_str().is_some_and(|k| k != "presentation" && k != "song")).count();
+    let kinds: Vec<&str> = items.iter().filter_map(|x| x["kind"].as_str()).filter(|k| *k != "presentation" && *k != "song").collect();
+    let media = kinds.len();
     let errors: Vec<&str> = items.iter().filter_map(|x| x["error"].as_str()).collect();
     if let Some(last) = pres.last()
         && let Some(src) = last["src"].as_str()
@@ -1725,7 +1741,9 @@ pub(super) fn after_import(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
         parts.push(n(songs.len(), "song", "songs"));
         ws.invoke_show_song(last["id"].as_str().unwrap_or_default().into());
     }
-    if !parts.is_empty() {
+    if let Some(text) = added_to_library(&kinds).filter(|_| parts.len() == 1 && errors.is_empty()) {
+        ws.set_status(text.into());
+    } else if !parts.is_empty() {
         let extra = if errors.is_empty() { String::new() } else { format!(" — {} couldn't be used", errors.len()) };
         ws.set_status(format!("Imported {}{extra}", parts.join(" and ")).into());
     } else if let Some(e) = errors.first() {
@@ -2658,6 +2676,14 @@ mod tests {
 
     fn view(kind: Kind) -> View {
         View { kind, version: "0.36.4".into(), notes: String::new(), size: 10, done: 0, message: String::new(), failed_check: false, asked: false, quiet: false }
+    }
+
+    #[test]
+    fn dropped_files_say_where_they_went() {
+        assert_eq!(super::added_to_library(&["image"]).as_deref(), Some("Added 1 picture to Library > Backgrounds"));
+        assert_eq!(super::added_to_library(&["image"; 3]).as_deref(), Some("Added 3 pictures to Library > Backgrounds"));
+        assert_eq!(super::added_to_library(&["image", "video"]).as_deref(), Some("Added 2 files to the Library"));
+        assert_eq!(super::added_to_library(&[]), None);
     }
 
     #[test]

@@ -2040,7 +2040,7 @@ export component Workspace inherits Window {
     // Messages: 2.2 s, problems 4.5 s, with Undo 10 s; a new one starts over.
     in-out property <string> err-text;
     property <bool> status-error: root.status != "" && root.status == root.err-text;
-    status-timer := Timer { interval: root.undo-on ? 10s : root.status-error ? 4.5s : 2.2s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
+    status-timer := Timer { interval: root.undo-on ? 10s : root.status-error ? 4.5s : 4s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
     changed status => { if (root.status != "") { status-timer.restart(); } }
     // Opening the sheet starts with every shortcut listed.
     changed keys-open => { if (root.keys-open) { root.keys-query = ""; root.keys-search(""); } else { keys.focus(); } }
@@ -2861,7 +2861,7 @@ export component Workspace inherits Window {
                                     property <bool> headed: root.blocks.length > 1 || (root.blocks.length == 1 && root.blocks[0].src != "" && !root.is-presentation);
                                     property <length> head-h: root.focus-on && root.loop-bar-on ? 84px : self.headed || root.focus-on ? 34px : 0px;
                                     // The space over each item's panel, wide enough to drop something between two of them.
-                                    property <length> item-gap: 10px;
+                                    property <length> item-gap: 18px;
                                     // A service item's header row (the space over it, its panel's top bar and the gap under it).
                                     property <length> item-h: 46px + self.item-gap;
                                     // Where a row of cards starts: under its section heading (several sections), the item
@@ -3060,7 +3060,7 @@ export component Workspace inherits Window {
                                         // A new item here: a line in the gap above the box, or under it.
                                         if root.drag-active && root.drop-src == self.aim && (self.zone == 1 || self.zone == 2): Rectangle {
                                             x: 8px;
-                                            y: item-box.zone == 1 ? -10px : parent.height + 7px;
+                                            y: item-box.zone == 1 ? -15px : parent.height + 12px;
                                             width: parent.width - 16px;
                                             height: 3px;
                                             border-radius: 2px;

@@ -819,8 +819,20 @@ fn load_covers(ui: &Ui, ws: &Workspace, covers: Vec<(usize, String)>) {
     });
 }
 
+thread_local! {
+    /// When a Library folder was last opened.
+    static PLACE_OPENED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a click on a file is the second click of a double-click on its folder, this long after the folder
+/// opened under the pointer. It must not put the file on the screens.
+fn second_click(since_opened: std::time::Duration) -> bool {
+    since_opened < std::time::Duration::from_millis(600)
+}
+
 /// Opens `place` in the Library (a row click, or a test step).
 fn open_place(ui: &Ui, ws: &Workspace, panels: &Rc<RefCell<Panels>>, place: Place) {
+    PLACE_OPENED.set(Some(std::time::Instant::now()));
     ui.native_set_pref("library_place", &place.key());
     let tab = place.tab();
     if tab == 0 {
@@ -2463,6 +2475,9 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     {
         let (ui, state, proxy, weak) = (ui.clone(), state.clone(), proxy.clone(), ws.as_weak());
         ws.on_media_click(move |path| match {
+            if PLACE_OPENED.get().is_some_and(|opened| second_click(opened.elapsed())) {
+                return;
+            }
             // A PDF opens like a presentation: its pages as slides.
             if churchshow::pdfpages::is_pdf(std::path::Path::new(path.as_str())) {
                 if let Some(ws) = weak.upgrade() {
@@ -3095,6 +3110,15 @@ fn new_service_choice(ws: &Workspace) -> (Option<String>, Option<String>, crate:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_double_click_on_a_folder_does_not_play_the_file_under_the_pointer() {
+        let ms = std::time::Duration::from_millis;
+        assert!(super::second_click(ms(150)));
+        // Windows allows half a second between the two clicks.
+        assert!(super::second_click(ms(500)));
+        assert!(!super::second_click(ms(700)));
+    }
+
     #[test]
     fn date_and_time_opens_on_the_weeks_the_service_is_in() {
         let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();

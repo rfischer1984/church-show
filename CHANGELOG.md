@@ -4,6 +4,15 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.1 alpha — 2026-12-28
+
+- New: Drop a picture between two verses of a song. The service gets its own copy of the song, and the song in Lyrics doesn't change.
+- Improved: The space between groups is bigger again, so it's easier to hit.
+- Improved: Dropping files on the window says where they went, such as Library > Backgrounds. Messages stay up longer.
+- Fixed an issue where a picture on the title bar of a Bible passage you had changed was added as a slide. It is now the background of the group. Presentations with words work the same way.
+- Fixed an issue where the message about copying to the Team Library covered Undo after a drop.
+- Fixed an issue where double-clicking a folder in the Library also showed the picture under the pointer.
+
 ## 0.90.0 alpha — 2026-12-28
 
 - New: Drop a picture or video anywhere on the title bar of a song or a Bible passage to make it the background of the whole group. This also works when the group is closed.

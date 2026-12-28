@@ -86,7 +86,8 @@ pub(super) fn gap_for(ui: &Ui, state: &Rc<RefCell<State>>, current: &str, card: 
 pub(super) enum Onto {
     /// The background of the item's slides.
     Background = 0,
-    /// The same, for a song or a Bible passage: its header and the rest of its box take the picture too.
+    /// The same, for a song, a Bible passage or a presentation with words (a passage changed in a service is one):
+    /// its header and the rest of its box take the picture too.
     Group = 1,
     /// Takes the place of the item, a picture or video (one behind it would never show).
     Replace = 2,
@@ -95,8 +96,9 @@ pub(super) enum Onto {
 }
 
 impl Onto {
-    /// `words`: the slide is drawn by Church Show, so a background shows behind it.
-    pub(super) fn of(src: &str, words: bool) -> Onto {
+    /// `drawn`: the slide is drawn by Church Show, so a background shows behind it. `words`: one of the item's
+    /// slides has words (a presentation of nothing but pictures takes more of them instead).
+    pub(super) fn of(src: &str, drawn: bool, words: bool) -> Onto {
         use churchshow::media::MediaKind;
         if let Some(p) = src.strip_prefix("media:") {
             return match MediaKind::of_path(std::path::Path::new(p)) {
@@ -104,9 +106,9 @@ impl Onto {
                 _ => Onto::Nothing,
             };
         }
-        match words {
+        match drawn {
             false => Onto::Nothing,
-            true if src.starts_with("song:") || src.starts_with("scripture:") => Onto::Group,
+            true if src.starts_with("song:") || src.starts_with("scripture:") || (words && super::service_clips::is_presentation(src)) => Onto::Group,
             true => Onto::Background,
         }
     }
@@ -128,17 +130,14 @@ pub(super) fn card_zone(x: f32, y: f32, w: f32, h: f32, list_view: bool, onto: i
 
 /// Where something in hand is over an item's box `h` tall (`y` from its top), off its slides: 0 not over it, 1 a new
 /// item before it, 2 a new item after it, 3 on the box, 4 on the box and it's the item's background (`back`: one
-/// picture or video in hand, over a song or passage). `open`: its slides show. `last`: the last item of its section.
+/// picture or video in hand, over a group with words). `open`: its slides show. `last`: the last item of its section.
 pub(super) fn box_zone(y: f32, h: f32, open: bool, last: bool, back: bool) -> i32 {
-    // The space between two boxes is 18 to 20 px. It belongs to the box under it, but for the last bit.
-    const ABOVE: f32 = 18.0;
+    // The space between two boxes is 26 to 28 px. It belongs to the box under it, but for the last bit.
+    const ABOVE: f32 = 26.0;
     let below = if last { 24.0 } else { 2.0 };
-    // One picture: only the header's own edge ends the space above, and the strip under the slides belongs to the space below.
-    let (top, bottom) = match (back, open) {
-        (false, _) => (18.0, h),
-        (true, true) => (0.0, h - 6.0),
-        (true, false) => (0.0, h),
-    };
+    // For a background only the header's own edge ends the space above. The strip under the slides belongs to the space below.
+    let top = if back { 0.0 } else { 18.0 };
+    let bottom = if open { h - 6.0 } else { h };
     if y < -ABOVE || y >= h + below {
         0
     } else if y < top {
@@ -165,7 +164,7 @@ pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cur
     let Some(at) = item_of(ui, current, card) else { return };
     let Some(entry) = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).cloned()) else { return };
     let item = entry.name.clone();
-    let replace = Onto::of(&entry.src, true) == Onto::Replace;
+    let replace = Onto::of(&entry.src, true, true) == Onto::Replace;
     let seen = services::Seen::now(current);
     let go = {
         let (ui, state, current, path, name, item) = (ui.clone(), state.clone(), current.to_string(), path.to_string(), name.to_string(), item.clone());
@@ -271,7 +270,7 @@ pub(super) enum Into {
     Words(String),
 }
 
-/// Pictures, videos or words dropped into item `pos` (a presentation, Bible passage or picture) go in
+/// Pictures, videos or words dropped into item `pos` (a presentation, song, Bible passage or picture) go in
 /// by slide `offset` (after it, or before it), on the service's own copy of it (the library and the
 /// Bible don't change, like Edit). A picture item's copy is a presentation with the picture as slide 1. `remove` are items that moved in (an image tile dragged there): they leave the list. Undo
 /// puts the copy and the list back.
@@ -280,8 +279,13 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
     let Some(list) = crate::oplist::find(&id) else { return };
     let Some(entry) = list.items.get(pos).cloned() else { return };
     let ready = (|| -> anyhow::Result<String> {
-        anyhow::ensure!(super::service_clips::edits_clips(&id) && takes_slides(&entry.src),
+        let song = entry.src.starts_with("song:");
+        anyhow::ensure!(super::service_clips::edits_clips(&id) && (song || takes_slides(&entry.src)),
             "“{}” can't take slides in the middle. Drop it before or after it instead.", entry.name);
+        // A song's slides come from Lyrics, so the service gets its own copy of them (the song doesn't change).
+        if song {
+            return Ok(format!("file:{}", ui.native_service_clip_of(&entry.src, &entry.name)?.display()));
+        }
         Ok(super::presentations::editable(ui, &id, &entry.src, &entry.name)?.0)
     })();
     let clip = match ready {
@@ -1153,7 +1157,7 @@ mod tests {
 
     /// The box's zone with one picture in hand.
     fn box_of(src: &str, y: f32, open: bool) -> i32 {
-        super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true) == Onto::Group)
+        super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true, true) == Onto::Group)
     }
 
     #[test]
@@ -1180,15 +1184,16 @@ mod tests {
         for src in [SONG, PASSAGE, PICTURE] {
             for open in [true, false] {
                 let h = if open { 200.0 } else { 36.0 };
-                assert_eq!(box_of(src, -18.0, open), 1);
+                assert_eq!(box_of(src, -26.0, open), 1);
                 assert_eq!(box_of(src, -1.0, open), 1);
-                // Closed boxes are 20 px apart: the next box takes the last 18, this one the first 2.
+                // Closed boxes are 28 px apart: the next box takes the last 26, this one the first 2.
                 assert_eq!(box_of(src, h + 1.0, open), 2);
                 assert_eq!(box_of(src, h + 2.0, open), 0);
             }
         }
         // Under a song's slides, and under the last group of a section.
         assert_eq!(box_of(SONG, 195.0, true), 2);
+        assert_eq!(box_of(PICTURE, 195.0, true), 2);
         assert_eq!(super::box_zone(220.0, 200.0, true, true, true), 2);
     }
 
@@ -1200,7 +1205,7 @@ mod tests {
 
     #[test]
     fn one_picture_on_a_slide_goes_onto_its_middle_and_beside_its_edges() {
-        let at = |x: f32, y: f32, src: &str| super::card_zone(x, y, 200.0, 120.0, false, Onto::of(src, true) as i32);
+        let at = |x: f32, y: f32, src: &str| super::card_zone(x, y, 200.0, 120.0, false, Onto::of(src, true, true) as i32);
         for src in [SONG, PASSAGE, PICTURE] {
             assert_eq!(at(100.0, 60.0, src), 3, "{src}");
             assert_eq!(at(10.0, 60.0, src), 1, "{src}");
@@ -1219,11 +1224,23 @@ mod tests {
     #[test]
     fn what_cannot_go_onto_a_slide_goes_before_or_after_it() {
         // A song or several pictures in hand (-1), and one picture over a PDF's page.
-        for onto in [-1, Onto::of("media:/a/Notes.pdf", false) as i32] {
+        for onto in [-1, Onto::of("media:/a/Notes.pdf", false, false) as i32] {
             assert_eq!(super::card_zone(90.0, 60.0, 200.0, 120.0, false, onto), 1);
             assert_eq!(super::card_zone(110.0, 60.0, 200.0, 120.0, false, onto), 2);
         }
-        assert_eq!(Onto::of("file:/a/Welcome.bcog", true), Onto::Background);
+    }
+
+    #[test]
+    fn a_passage_changed_in_a_service_still_takes_a_background_by_its_header() {
+        // A picture was put between two of its slides, so it's a presentation now.
+        let changed = "file:/a/John 3-16.bcog";
+        assert_eq!(Onto::of(changed, true, true), Onto::Group);
+        for open in [true, false] {
+            assert_eq!(box_of(changed, 18.0, open), 4);
+        }
+        // Nothing but pictures: one more goes into it.
+        assert_eq!(Onto::of("file:/a/Photos.bcog", true, false), Onto::Background);
+        assert_eq!(super::box_zone(30.0, 200.0, true, false, false), 3);
     }
 
     #[test]

@@ -1263,7 +1263,9 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
 
 fn show_copy_notice(ws: &Workspace, take: impl FnOnce() -> anyhow::Result<bool>) {
     let status = ws.get_status();
-    if !status.is_empty() && status == ws.get_err_text() {
+    // Not over a problem or a message with Undo: it waits for the next round.
+    let undo = !ws.get_undo_label().is_empty() && status == ws.get_undo_text();
+    if !status.is_empty() && (undo || status == ws.get_err_text()) {
         return;
     }
     if matches!(take(), Ok(true)) {
@@ -1407,6 +1409,13 @@ mod tests {
         show_copy_notice(&ws, take);
         assert!(pending.get());
         assert_eq!(ws.get_status(), "Another change failed");
+
+        ws.set_status("Background set".into());
+        ws.set_undo_text("Background set".into());
+        ws.set_undo_label("Undo".into());
+        show_copy_notice(&ws, take);
+        assert!(pending.get());
+        assert_eq!(ws.get_status(), "Background set", "Undo stays");
 
         ws.set_status("Added a presentation".into());
         show_copy_notice(&ws, take);
