@@ -30,7 +30,7 @@ pub(super) struct Tile {
     pub status: &'static str,
     /// 0 live, 1 not presenting, 2 a problem.
     pub level: i32,
-    /// Show Main and Clear (not for Main or Stage).
+    /// Show Main and Clear (not for Stage, or a main screen in no lane).
     pub buttons: bool,
     pub details: String,
 }
@@ -75,8 +75,19 @@ pub(super) fn build(s: &serde_json::Value, settings: &Settings, lanes: &[(String
     let channels = s["channels"].as_array().cloned().unwrap_or_default();
     let main_state = s.get("main_channel").filter(|c| c.is_object()).unwrap_or(s);
     let main_showing = showing(main_state);
-    // "In the Kids lane", or what it shows when it's in no lane.
-    let lane_of = |lane: &str, fallback: &str| lanes.iter().find(|l| l.0 == lane).map_or_else(|| fallback.to_string(), |l| format!("In the {} lane", l.1));
+    // "In the Kids lane" while that lane plays on it, else what it shows.
+    let lane_of = |lane: &str, playing: bool, fallback: &str| {
+        lanes.iter().find(|l| playing && l.0 == lane).map_or_else(|| fallback.to_string(), |l| format!("In the {} lane", l.1))
+    };
+    // A screen showing Main names the item on it, as Main's tile does.
+    let shows = |c: &serde_json::Value| {
+        if c["items"].as_array().is_none_or(Vec::is_empty) && c["src"] == s["src"] {
+            let mut c = c.clone();
+            c["items"] = s["items"].clone();
+            return showing(&c);
+        }
+        showing(c)
+    };
     let status = |gap: Option<ScreenGap>, on: bool| match gap {
         Some(ScreenGap::Disconnected) => ("Disconnected", 2),
         Some(ScreenGap::NoNdi) => ("No NDI", 2),
@@ -91,11 +102,12 @@ pub(super) fn build(s: &serde_json::Value, settings: &Settings, lanes: &[(String
         id: crate::MAIN_SCREEN.into(),
         name: main_name,
         color: settings.main_color.clone(),
-        lane: lane_of(&settings.main_lane, "Main"),
+        lane: lane_of(&settings.main_lane, !s["main_lane"].is_null(), "Main"),
         what: main_showing.clone(),
         status: st,
         level,
-        buttons: false,
+        // In a lane (Settings → Lanes) it can be put back on Main, or cleared, like the others.
+        buttons: !settings.main_lane.is_empty(),
         details: format!("Display: {main_display}\nTemplate: {}", template_name(settings.main_template.as_ref())),
     }];
     for o in settings.outputs.iter().filter(|o| o.enabled) {
@@ -122,8 +134,8 @@ pub(super) fn build(s: &serde_json::Value, settings: &Settings, lanes: &[(String
             id: o.id.clone(),
             name: o.name.clone(),
             color: o.color.clone(),
-            lane: lane_of(&o.lane, if o.own { "Own slides" } else { "Shows Main" }),
-            what: channel.map_or_else(|| main_showing.clone(), showing),
+            lane: lane_of(&o.lane, channel.is_some_and(|c| !c["lane"].is_null()), if o.own { "Own slides" } else { "Shows Main" }),
+            what: channel.map_or_else(|| main_showing.clone(), shows),
             status: st,
             level,
             buttons: true,
@@ -530,7 +542,7 @@ mod tests {
             "screens": ["Display 1 · Built-in", "Display 2 · TV"],
             "title": "Amazing Grace", "shown": 1, "at": 1, "at_cleared": false, "count": 6,
             "outputs": [{"id": "right", "running": true}, {"id": "far", "running": false}, {"id": "stream", "running": false}],
-            "channels": [],
+            "channels": [{"id": "right", "lane": "items", "src": "lane:x", "items": ["Logo"], "item": 0, "at": 0, "count": 1}],
         });
         let tiles = build(&s, &settings, &[("kids".into(), "Kids".into())]);
         let got: Vec<(&str, &str, i32)> = tiles.iter().map(|t| (t.id.as_str(), t.status, t.level)).collect();
@@ -540,6 +552,21 @@ mod tests {
         assert_eq!(tiles[2].lane, "Shows Main");
         assert!(!tiles[0].buttons && tiles[1].buttons && !tiles[4].buttons);
         assert!(tiles[1].details.contains("Display 2 · TV"));
+    }
+
+    #[test]
+    fn a_screen_whose_lane_is_not_playing_says_it_shows_main_and_names_the_item() {
+        let mut right = output("right", "display", None);
+        right.lane = "kids".into();
+        let settings = Settings { outputs: vec![right], main_lane: "kids".into(), ..Default::default() };
+        let s = json!({
+            "src": "op:1", "title": "Sunday · December 27", "items": ["Welcome", "Evergreen"], "item": 1, "at": 1, "count": 2, "main_lane": null,
+            "channels": [{"id": "right", "src": "op:1", "title": "Sunday · December 27", "items": [], "item": 1, "at": 1, "count": 2, "follow": true}],
+        });
+        let tiles = build(&s, &settings, &[("kids".into(), "Kids".into())]);
+        assert_eq!((tiles[0].lane.as_str(), tiles[1].lane.as_str()), ("Main", "Shows Main"));
+        assert_eq!((tiles[0].what.as_str(), tiles[1].what.as_str()), ("Evergreen · Slide 2 of 2", "Evergreen · Slide 2 of 2"));
+        assert!(tiles[0].buttons, "a main screen in a lane has Show Main and Clear");
     }
 
     #[test]

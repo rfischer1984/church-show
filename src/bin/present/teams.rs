@@ -579,6 +579,16 @@ pub fn can_edit_file(path: &Path) -> bool {
     !is_cache_path(path) || current(|_, workspace| workspace.can_edit_file(path)).unwrap_or(false)
 }
 
+/// Whether the presentation at `path` is a team service's copy you can edit, with no other copy of it in that service.
+pub fn edits_alone(path: &Path) -> bool {
+    is_cache_path(path) && current(|_, workspace| workspace.edits_alone(path)).unwrap_or(false)
+}
+
+/// The team service whose files `path` is one of.
+pub fn service_of_file(path: &Path) -> Option<String> {
+    current(|_, workspace| workspace.service_of_file(path)).flatten()
+}
+
 pub fn presentation_changed(path: &Path, document: &Doc) -> Result<()> {
     let store = store()?;
     store.mutate(|workspace| workspace.replace_presentation(&store.root, path, document))

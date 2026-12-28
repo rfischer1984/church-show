@@ -38,6 +38,22 @@ pub(super) fn is_own(ui: &Ui, path: &str) -> bool {
     ui.native_is_service_clip(Path::new(path)) && !crate::teams::is_cache_path(Path::new(path)) && uses(oplist::read(), path) <= 1
 }
 
+/// Whether Edit can work on the slides (or look) at `path` as they are: this service's own copy, used once. A team
+/// service keeps its own copy of every presentation in the team cache, so Edit doesn't need to make another.
+pub(super) fn edits_as_is(ui: &Ui, path: &str) -> bool {
+    is_own(ui, path) || (crate::teams::edits_alone(Path::new(path)) && uses(oplist::read(), path) <= 1)
+}
+
+/// A clip just made for a team's service: the team keeps its own copy (`stored`), so the first one isn't needed.
+pub(super) fn drop_spare(made: &str, stored: &str) {
+    let path = |src: &str| std::path::PathBuf::from(src.strip_prefix("file:").unwrap_or(src));
+    let (made, stored) = (path(made), path(stored));
+    if made != stored && crate::teams::is_cache_path(&stored) && !crate::teams::is_cache_path(&made)
+        && let Err(e) = std::fs::remove_file(&made) {
+            eprintln!("Service clip cleanup: {e}");
+        }
+}
+
 /// How many items in `lists` (lanes too) show the slides at `path`, or have them as their look.
 fn uses(lists: Vec<List>, path: &str) -> usize {
     let mut n = 0;

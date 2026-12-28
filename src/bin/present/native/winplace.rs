@@ -27,26 +27,47 @@ pub(super) fn to_front(w: &slint::Window) {
 pub(super) fn settle(ui: &std::sync::Arc<crate::ui::Ui>, ws: &Workspace) {
     #[cfg(windows)]
     {
-        let (ui, weak) = (ui.clone(), ws.as_weak());
-        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            let Some(ws) = weak.upgrade() else { return };
-            if ui.native_pref(MAXIMIZED).as_deref() == Some("true") {
-                ws.window().set_maximized(true);
-            } else {
-                ws.window().with_winit_window(keep_clear);
-            }
-            READY.set(true);
-        });
+        let maximized = ui.native_pref(MAXIMIZED).as_deref() == Some("true");
+        place_soon(ws.as_weak(), maximized, 0);
     }
     #[cfg(not(windows))]
     let _ = (ui, ws);
+}
+
+/// Windows makes the window a moment after it's asked for, and can still move or resize it while it opens: it's
+/// put in place once it's there, and looked at a few times more before its place counts as the operator's.
+#[cfg(windows)]
+fn place_soon(weak: slint::Weak<Workspace>, maximized: bool, placed: u32) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(if placed == 0 { 20 } else { 200 }), move || {
+        let Some(ws) = weak.upgrade() else { return };
+        let there = ws.window().with_winit_window(|w| {
+            if !w.is_visible().unwrap_or(true) {
+                return false;
+            }
+            if maximized {
+                if !w.is_maximized() {
+                    w.set_maximized(true);
+                }
+            } else if !w.is_maximized() {
+                keep_clear(w);
+            }
+            true
+        }) == Some(true);
+        let placed = placed + u32::from(there);
+        if placed < 5 {
+            place_soon(weak, maximized, placed);
+        } else {
+            READY.set(true);
+        }
+    });
 }
 
 /// The workspace's size changed: whether it is maximized is remembered.
 pub(super) fn resized(ui: Option<&std::sync::Arc<crate::ui::Ui>>, ws: &Workspace) {
     #[cfg(windows)]
     if READY.get() && !ws.window().is_minimized() && let Some(ui) = ui {
-        let now = ws.window().is_maximized();
+        // Asked of Windows: Slint hears of the change after this.
+        let Some(now) = ws.window().with_winit_window(|w| w.is_maximized()) else { return };
         if NOTED.replace(Some(now)) != Some(now) {
             ui.native_set_pref(MAXIMIZED, if now { "true" } else { "false" });
         }

@@ -100,10 +100,9 @@ fn run(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &Proxy, act: 
         let _ = proxy.send_event(Ev::Menu(id.into()));
     };
     let editing = ws.get_editing();
-    // In Edit only these apply; the rest are for the slides and lists of Show. Undo and Redo are
-    // Show's (what was done to slides and the library): in Edit a field has its own, and the
-    // history could put a presentation back over what Edit changed.
-    if editing && !matches!(act, Act::NewPresentation | Act::NewService | Act::FindLibrary | Act::Import | Act::Scripture | Act::Lyrics | Act::Close | Act::Sheet | Act::Menu(_) | Act::Duplicate) {
+    // In Edit only these apply; the rest are for the slides and lists of Show. Undo and Redo take
+    // back what was changed on the slides being edited (menus::undo_step), never what was done in Show.
+    if editing && !matches!(act, Act::Undo | Act::Redo | Act::NewPresentation | Act::NewService | Act::FindLibrary | Act::Import | Act::Scripture | Act::Lyrics | Act::Close | Act::Sheet | Act::Menu(_) | Act::Duplicate) {
         return false;
     }
     match act {

@@ -19,6 +19,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("web/workspace.html");
 /// The order-file key for Church Show's own presentations folder.
+mod edit_steps;
 mod service_clips;
 mod thumbs;
 pub(crate) use thumbs::thumb_threads;
@@ -192,6 +193,8 @@ struct EditSession {
     journal: PathBuf,
     version: u64,
     thumbs: HashMap<(String, u32, u64, Option<usize>), Arc<Vec<u8>>>,
+    /// Undo and Redo in Edit.
+    steps: edit_steps::Steps,
 }
 
 #[derive(Clone, serde::Serialize, Deserialize)]
@@ -682,7 +685,7 @@ impl Ui {
         let draft = match recovered {
             Some((doc, journal)) => {
                 let base = std::fs::read(&doc.path).unwrap_or_default();
-                Some(EditSession { src:format!("file:{}",doc.path.display()), doc, dirty:true, base, journal, version:1, thumbs:HashMap::new() })
+                Some(EditSession { src:format!("file:{}",doc.path.display()), doc, dirty:true, base, journal, version:1, thumbs:HashMap::new(), steps:Default::default() })
             }
             None => None,
         };
@@ -2250,7 +2253,7 @@ impl Ui {
             None => (churchshow::doc::DocFile::open(Path::new(path)).map_err(|e| error(500, e))?, crate::recovery::new_journal(&recovery, Path::new(path)), false),
         };
         let base = std::fs::read(&doc.path).map_err(|e| error(500,e))?;
-        let e = EditSession { src: format!("file:{}", doc.path.display()), doc, dirty, base, journal, version: 1, thumbs: HashMap::new() };
+        let e = EditSession { src: format!("file:{}", doc.path.display()), doc, dirty, base, journal, version: 1, thumbs: HashMap::new(), steps: Default::default() };
         let v = Self::edit_doc_json(&e);
         *g = Some(e);
         Ok(v)
@@ -2274,6 +2277,7 @@ impl Ui {
         let mut g = self.edit.lock().unwrap();
         let Some(e) = g.as_mut() else { return Err((409, "nothing open for editing".into())) };
         Self::require_team_edit(&e.doc.path).map_err(|err| (403, err.to_string()))?;
+        let before = e.doc.doc.clone();
         let d = &mut e.doc.doc;
         let res: anyhow::Result<serde_json::Value> = match what {
             "text" => d.set_text(&r.cue, r.element, r.text.as_deref().unwrap_or("")).map(|_| serde_json::json!({})),
@@ -2349,6 +2353,7 @@ impl Ui {
         };
         match res {
             Ok(mut v) => {
+                e.steps.changed(what, &r.cue, r.element, before);
                 e.dirty = true;
                 e.version += 1;
                 if let Err(err) = (crate::recovery::Draft { path:e.doc.path.clone(), base:e.base.clone(), doc:e.doc.doc.clone() }).store(&e.journal) {
@@ -2433,9 +2438,19 @@ impl Ui {
             if let Err(err) = crate::recovery::clear(&e.journal) { eprintln!("Recovery cleanup: {err}"); }
         }
         let src = e.src.clone();
+        let path = e.doc.path.clone();
         drop(g);
         self.invalidate(&src);
         if reload {
+            // The operator's own change to a team service goes to the screens at once, without Apply.
+            if crate::teams::is_cache_path(&path) && let Some(service) = crate::teams::service_of_file(&path) {
+                crate::team_live::release_own_change(&service);
+                // (After it: "changed this item · Apply" looks again.)
+                let _ = self.proxy.send_event(Ev::Reload(src));
+                let _ = self.proxy.send_event(Ev::TeamChanged);
+                self.sync.poke();
+                return Ok(());
+            }
             // Leaving Edit: other computers get it now (not after every keystroke's save).
             self.sync.poke();
             let _ = self.proxy.send_event(Ev::Reload(src));
@@ -2976,6 +2991,7 @@ impl Ui {
                 if let Err(err) = crate::recovery::clear(&e.journal) { eprintln!("Recovery cleanup: {err}"); }
                 e.version += 1;
                 e.thumbs.clear();
+                e.steps = Default::default();
                 Ok(Self::edit_doc_json(e))
             }
             Err(err) => Err((500, err.to_string())),
@@ -2985,6 +3001,27 @@ impl Ui {
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_edit_revert(&self) -> anyhow::Result<serde_json::Value> {
         self.edit_revert_value().map_err(|(_, m)| anyhow::anyhow!(m))
+    }
+    /// Undo (or Redo) in Edit: the presentation as it was before (or after) the last change, and the slide that
+    /// changed. None: nothing to undo.
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_edit_step(&self, redo: bool) -> anyhow::Result<Option<(serde_json::Value, String)>> {
+        let mut g = self.edit.lock().unwrap();
+        let e = g.as_mut().ok_or_else(|| anyhow::anyhow!("nothing open for editing"))?;
+        Self::require_team_edit(&e.doc.path)?;
+        let Some(cue) = e.steps.go(&mut e.doc.doc, redo) else { return Ok(None) };
+        e.dirty = true;
+        e.version += 1;
+        e.thumbs.clear();
+        crate::recovery::Draft { path: e.doc.path.clone(), base: e.base.clone(), doc: e.doc.doc.clone() }.store(&e.journal)?;
+        Ok(Some((Self::edit_doc_json(e), cue)))
+    }
+    /// Edit was opened: Undo starts from here.
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_edit_start_undo(&self) {
+        if let Some(e) = self.edit.lock().unwrap().as_mut() {
+            e.steps = Default::default();
+        }
     }
     /// The font families slides can use.
     #[cfg(feature = "native-workspace")]

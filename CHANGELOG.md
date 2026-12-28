@@ -4,6 +4,30 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.2 alpha — 2026-12-27
+
+- New: Undo and Redo work in Edit. Ctrl+Z (⌘Z on Mac) takes back the last change to the slides, such as a text box you just added.
+- New: Multiview is in the Screens menu, and its button stays in the top bar when the window is half a screen wide.
+- Improved: Editing a slide that is on your screens updates the screens when you go back to Show.
+- Improved: Edit no longer makes another copy of a team service's slides each time you open it.
+- Improved: Filter Library says when nothing matches. An X clears it, and so does Esc.
+- Improved: Multiview says a screen is in a lane only while that lane plays, and names the slide on every screen. A main screen in a lane has Show Main and Clear.
+- Improved: The Next caption counts slides the same way as Now.
+- Improved: New Service lists the sections it will make.
+- Improved: A lane that starts when you click one of its tiles now says "Click a tile".
+- Improved: If the stage window is hidden behind the main window, the Stage button brings it to the front. Click again to close it.
+- Fixed an issue where words typed on a picture in a team service didn't reach the service.
+- Fixed an issue where the arrow keys, B and Esc did nothing after you typed in Edit and went back to Show.
+- Fixed an issue where a screen kept Main's picture when you started its lane.
+- Fixed an issue where your own edit to a slide on the screens asked you to press Apply.
+- Fixed an issue where pictures in a team service still showed a long code instead of their name after the service changed.
+- Fixed an issue where a deleted service left its group headings in the middle of the window.
+- Fixed an issue where the profile button was cut off in Edit.
+- Fixed an issue on Windows where Check warned about the font Helvetica Neue and the Font menu was empty. Arial is used in its place.
+- Fixed an issue on Windows where Show in File Explorer didn't select the file.
+- Fixed an issue on Windows where the window could open under the taskbar, or not maximized when you had left it maximized.
+- Fixed an issue on Windows where Settings said Return instead of Enter.
+
 ## 0.89.1 alpha — 2026-12-27
 
 - New: Deleting a service that is on your screens now says so first, and that the screens will go blank.

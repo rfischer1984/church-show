@@ -41,6 +41,19 @@ pub struct Stage {
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
 }
 
+/// Whether the stage window is minimized, or its middle is behind the workspace. `button`: "stage_button:x,y,w,h",
+/// the workspace's place in pixels.
+pub fn hidden_behind(window: &Window, button: &str) -> bool {
+    if window.is_minimized() == Some(true) {
+        return true;
+    }
+    let n: Vec<i64> = button.trim_start_matches("stage_button:").split(',').filter_map(|x| x.parse().ok()).collect();
+    let (&[x, y, w, h], Ok(at)) = (n.as_slice(), window.outer_position()) else { return false };
+    let size = window.outer_size();
+    let middle = (at.x as i64 + size.width as i64 / 2, at.y as i64 + size.height as i64 / 2);
+    (x..x + w).contains(&middle.0) && (y..y + h).contains(&middle.1)
+}
+
 impl Stage {
     pub fn new(el: &ActiveEventLoop, fullscreen_on: Option<usize>) -> Stage {
         let mut attrs = Window::default_attributes().with_window_icon(crate::web::app_icon())

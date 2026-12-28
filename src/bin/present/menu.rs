@@ -193,6 +193,7 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
         &[
             &item("present", "Present / Stop Presenting", Some((CMD, Code::Enter))),
             &item("stage", "Stage Display", None),
+            &item("multiview", "Multiview", None),
             &sep(),
             &item("configure_screens", "Configure Screens…", Some((CMD | Modifiers::ALT, Code::Comma))),
             &item("remote", "Phone Remote…", None),

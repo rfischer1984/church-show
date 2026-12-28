@@ -590,7 +590,15 @@ export component Editor inherits Rectangle {
                                 horizontal-alignment: root.align == "right" ? right : root.align == "center" ? center : left;
                                 vertical-alignment: root.valign == "top" ? top : root.valign == "bottom" ? bottom : center;
                                 edited => { root.text-edited(self.text); }
-                                key-pressed(e) => { if (e.text == Key.Escape) { root.typing = -1; return accept; } reject }
+                                key-pressed(e) => {
+                                    if (e.text == Key.Escape) { root.typing = -1; return accept; }
+                                    // Undo and Redo work on the slide, the words with it.
+                                    if (e.modifiers.control || e.modifiers.meta) {
+                                        if (e.text == "z" || e.text == "Z") { root.typing = -1; root.action(e.modifiers.shift ? "redo" : "undo", ""); return accept; }
+                                        if (e.text == "y" || e.text == "Y") { root.typing = -1; root.action("redo", ""); return accept; }
+                                    }
+                                    reject
+                                }
                                 changed has-focus => { if (!self.has-focus && parent.typing-here) { root.typing = -1; } }
                             }
                             // Measures the words at the box's own size (for Auto-size above).

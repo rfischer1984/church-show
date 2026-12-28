@@ -1,6 +1,6 @@
 [package]
 name = "churchshow"
-version = "0.89.1"
+version = "0.89.2"
 edition = "2024"
 description = "Presentation software for churches and events"
 license = "GPL-3.0-or-later"

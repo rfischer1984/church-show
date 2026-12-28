@@ -933,7 +933,9 @@ impl Renderer {
             |n: &str| db.faces().find(|f| f.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(n)));
         let base = name.split('-').next().unwrap_or(name);
         let stripped = base.trim_end_matches("PSMT").trim_end_matches("MT");
-        let face = by_ps(name).or_else(|| by_family(name)).or_else(|| by_family(base)).or_else(|| by_family(stripped));
+        // Church Show's usual font comes with a Mac. Windows has its look-alike.
+        let twin = if base.replace(' ', "").to_ascii_lowercase().starts_with("helvetica") { "Arial" } else { stripped };
+        let face = by_ps(name).or_else(|| by_family(name)).or_else(|| by_family(base)).or_else(|| by_family(stripped)).or_else(|| by_family(twin));
         let r = match face {
             Some(f) => ResolvedFont {
                 family: f.families.first().map(|(n, _)| n.clone()),

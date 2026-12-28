@@ -153,6 +153,12 @@ pub(super) struct Workspace {
     pub lists: BTreeMap<String, List>,
 }
 
+/// A file name that is only the file's code in the team cache ("9b93….jpg").
+fn is_code_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Workspace {
     pub fn open(root: &Path, scope: Scope, directory: Directory) -> Result<Self> {
         let root = scope.root(root);
@@ -409,7 +415,13 @@ impl Workspace {
     pub fn file_name(&self, code: &str) -> Option<String> {
         let pending = self.state.pending.values().flat_map(|p| std::iter::once(&p.first).chain(&p.following)).filter_map(|e| e.body.as_ref());
         let saved = self.state.services.values().map(|s| &s.body);
-        pending.chain(saved).find_map(|b| b.files.get(code)).map(|f| f.name.clone()).filter(|n| !n.is_empty())
+        let bodies: Vec<_> = pending.chain(saved).collect();
+        let added = bodies.iter().filter_map(|b| b.files.get(code)).map(|f| &f.name).find(|n| !n.is_empty() && !is_code_name(n));
+        // Services saved before 0.89.2 can have lost it: the name of the item that shows the file.
+        added.cloned().or_else(|| {
+            let shows = |e: &&crate::oplist::Entry| e.src.strip_prefix("media:blob:") == Some(code) && !is_code_name(&e.name);
+            bodies.iter().flat_map(|b| b.list.items.iter()).find(shows).map(|e| e.name.clone())
+        })
     }
 
     pub fn default_team(&self) -> Option<String> {
@@ -660,6 +672,33 @@ impl Workspace {
             .is_ok_and(|path| self.edit_target(&path).is_ok())
     }
 
+    /// `path` is in its service now, can be edited, and is the only presentation there with its identity.
+    pub fn edits_alone(&self, path: &Path) -> bool {
+        let Ok(path) = path.canonicalize() else { return false };
+        let Ok((list, target)) = self.edit_target(&path) else { return false };
+        let Ok(own) = Doc::load(&path) else { return false };
+        target == path
+            && assets::presentation_paths(list)
+                .iter()
+                .filter(|p| Doc::load(p).is_ok_and(|doc| doc.id == own.id))
+                .count() == 1
+    }
+
+    pub fn service_of_file(&self, path: &Path) -> Option<String> {
+        self.readable_service(&path.canonicalize().ok()?).map(|list| list.id.clone())
+    }
+
+    /// A file already in the team cache is stored under its code there: it keeps the name it was added with.
+    fn keep_names(&self, mut body: Body) -> Body {
+        for (code, info) in &mut body.files {
+            if is_code_name(&info.name)
+                && let Some(name) = self.file_name(code) {
+                    info.name = name;
+                }
+        }
+        body
+    }
+
     fn copies_new_song(&self, list: &List) -> bool {
         if self.state.copy_notice != CopyNotice::Unseen {
             return false;
@@ -746,6 +785,7 @@ impl Workspace {
             },
             None,
         )?;
+        let body = self.keep_names(body);
         let local = assets::project_local(&self.root, &body)?;
         let mut state = self.state.clone();
         if copied.get() {
@@ -850,7 +890,8 @@ impl Workspace {
                         replacement,
                     )
                 })
-                .transpose()?;
+                .transpose()?
+                .map(|body| self.keep_names(body));
             let projection = body
                 .as_ref()
                 .map(|b| assets::project_local(&self.root, b))

@@ -3016,6 +3016,8 @@ pub(super) fn open_new_service(ws: &Workspace) {
     show_days(ws);
     ws.set_svc_time("10:30 AM".into());
     ws.set_svc_start(0);
+    let sections: Vec<String> = crate::servicesections::read().into_iter().map(|s| s.name).collect();
+    ws.set_svc_sections(if sections.is_empty() { String::new() } else { format!("{}.", sections.join(", ")) }.into());
     ws.set_new_name(service_name(ws).into());
     super::templates::new_service_options(ws, &service_name(ws));
     ws.set_adding(true);

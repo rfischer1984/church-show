@@ -529,7 +529,10 @@ component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback edited();
     callback accepted();
+    // An X that empties it.
+    in property <bool> clearable;
     public function focus-select() { input.focus(); input.select-all(); }
+    public function clear() { input.text = ""; root.edited(); }
     out property <bool> focused: input.has-focus;
     height: 36px;
     border-radius: 10px;
@@ -553,6 +556,15 @@ component Field inherits Rectangle {
                 single-line: true;
                 edited => { root.edited(); }
                 accepted => { root.accepted(); }
+            }
+        }
+        if root.clearable && input.text != "": Rectangle {
+            width: 18px;
+            Icon { name: "close"; font-size: 16px; color: ct.has-hover ? Theme.text : Theme.faint; }
+            ct := TouchArea {
+                accessible-role: button;
+                accessible-label: "Clear";
+                clicked => { root.clear(); }
             }
         }
     }
@@ -1734,6 +1746,8 @@ export component Workspace inherits Window {
     in-out property <int> svc-day;
     in-out property <string> svc-time: "10:30";
     in-out property <int> svc-start;
+    // The sections a new service starts with (Settings → Services).
+    in property <string> svc-sections;
     in property <[string]> svc-templates;
     in property <int> svc-template-index;
     callback svc-pick-template(int);
@@ -1782,6 +1796,8 @@ export component Workspace inherits Window {
     property <bool> compact: root.win-w <= 1180px;
     // Snapped to half of a 1920 screen or so: the top bar and the service's heading show less, so nothing is cut off.
     property <bool> narrow: root.win-w < 1200px;
+    // The top bar drops its longest words (Edit has more in it).
+    property <bool> bar-tight: root.win-w < (root.editing ? 1500px : 1360px);
     property <length> want-l: max(160px, root.layout-left < 0 ? (root.compact ? 210px : 250px) : root.layout-left);
     property <length> want-r: max(250px, root.layout-right < 0 ? (root.compact ? 300px : 380px) : root.layout-right);
     property <length> room: max(410px, root.win-w - 36px - 280px);
@@ -1886,7 +1902,12 @@ export component Workspace inherits Window {
     in-out property <string> ed-template-path;
     in-out property <string> ed-template-name;
     callback ed-template-save();
-    changed editing => { if (!root.editing) { root.ed-template-path = ""; } }
+    // The keyboard goes back to the show's keys: a text box typed in, hidden now, would keep it.
+    changed editing => {
+        if (!root.editing) { root.ed-template-path = ""; }
+        root.ed-typing = -1;
+        keys.focus();
+    }
     in property <[EditSlide]> ed-slides <=> ed.slides;
     in property <string> ed-cue <=> ed.cue;
     in property <image> ed-picture <=> ed.picture;
@@ -2034,8 +2055,8 @@ export component Workspace inherits Window {
             if ((e.modifiers.control || e.modifiers.meta) && e.text == Key.Return && !root.overlay-open && !root.quit-asking) {
                 if (root.shortcut(e.text, true, e.modifiers.shift, e.modifiers.alt, self.has-focus)) { return accept; }
             }
-            // Esc in the library's filter gives the keyboard back to the show. The next Esc clears the screens.
-            if (e.text == Key.Escape && root.filter-focused && !root.overlay-open && !root.drag-active && !root.quit-asking) { self.focus(); return accept; }
+            // Esc in the library's filter empties it and gives the keyboard back to the show. The next Esc clears the screens.
+            if (e.text == Key.Escape && root.filter-focused && !root.overlay-open && !root.drag-active && !root.quit-asking) { if (root.lib-filter != "") { libf.clear(); } self.focus(); return accept; }
             reject
         }
         key-pressed(e) => {
@@ -2164,7 +2185,7 @@ export component Workspace inherits Window {
                 if root.app-menu-button: Btn { y: 12px; width: 32px; height: 32px; border-radius: 16px; ghost: true; icon: "menu"; clicked => { root.app-menu(self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
                 // A narrow window drops the name and button words so Present always fits.
                 HorizontalLayout {
-                    min-width: root.win-w < 1360px ? 32px : 200px;
+                    min-width: root.bar-tight ? 32px : 200px;
                     spacing: 9px;
                     alignment: start;
                     VerticalLayout {
@@ -2180,7 +2201,7 @@ export component Workspace inherits Window {
                             Image { width: 26px; height: 26px; source: @image-url("brand.png"); }
                         }
                     }
-                    if root.win-w >= 1360px: Text { text: "Church Show"; font-size: Theme.brenton ? 19px : 15px; font-weight: 700; letter-spacing: -0.4px; color: Theme.text; vertical-alignment: center; }
+                    if !root.bar-tight: Text { text: "Church Show"; font-size: Theme.brenton ? 19px : 15px; font-weight: 700; letter-spacing: -0.4px; color: Theme.text; vertical-alignment: center; }
                 }
                 // Show | Edit
                 Rectangle {
@@ -2203,8 +2224,8 @@ export component Workspace inherits Window {
                         }
                     }
                 }
-                if root.editing && (!root.narrow || root.ed-dirty): Text { text: root.ed-readonly ? "Read-only: this file has data Church Show can't re-save exactly" : root.ed-dirty ? "Saving…" : "Saved"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; }
-                if root.editing && !root.ed-readonly: Btn { y: 13px; ghost: true; icon: "history"; label: root.win-w < 1360px ? "" : "Earlier Versions"; accessible-role: button; accessible-label: "Earlier Versions"; clicked => { root.ed-revert-ask(); } }
+                if root.editing && (!root.narrow || root.ed-dirty): Text { text: root.ed-readonly ? "Read-only: this file has data Church Show can't re-save exactly" : root.ed-dirty ? "Saving…" : "Saved"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                if root.editing && !root.ed-readonly: Btn { y: 13px; ghost: true; icon: "history"; label: root.bar-tight ? "" : "Earlier Versions"; accessible-role: button; accessible-label: "Earlier Versions"; clicked => { root.ed-revert-ask(); } }
                 if SettingsData.sync-feature: SyncPill { y: 12px; small: root.narrow; state: root.sync-state; open: root.sync-open; clicked => { root.sync-x = self.absolute-position.x; root.sync-open = !root.sync-open; } }
                 Rectangle { horizontal-stretch: 1; }
                 // (In a narrow window the mark on the profile bubble says so.)
@@ -2213,7 +2234,7 @@ export component Workspace inherits Window {
                 alerts-tool := HeadTool { small: root.narrow; icon: "campaign"; label: "Alerts"; on: root.alerts-on; clicked => { root.open-menu("alerts"); } }
                 HeadTool { small: root.narrow; icon: "speaker_notes"; label: "Stage"; on: root.stage-on; clicked => { root.open-menu("stage"); } }
                 HeadTool { small: root.narrow; icon: "smartphone"; label: "Remote"; on: root.remote-on; clicked => { root.open-menu("remote"); } }
-                if root.win-w >= 1200px: HeadTool { icon: "grid_view"; label: "Multiview"; on: root.mv-open; clicked => { root.open-multiview(); } }
+                if root.win-w >= (root.editing ? 1060px : 940px): HeadTool { small: root.narrow; icon: "grid_view"; label: "Multiview"; on: root.mv-open; clicked => { root.open-multiview(); } }
                 HeadTool { small: root.narrow; icon: "playlist_add_check"; label: "Check"; on: root.ready-open; dot: root.ready-dot; clicked => { root.ready-check(); } }
                 // Streaming stays compact beside the main Present action (not there when Streaming software is None).
                 if root.gl-on: Rectangle {
@@ -2332,7 +2353,7 @@ export component Workspace inherits Window {
                             padding: 9px;
                             spacing: 6px;
                             if TeamsData.libraries.length > 1: TeamSwitcher {}
-                            libf := Field { icon: "search"; placeholder: "Filter library"; text <=> root.lib-filter; edited => { root.lib-filter-changed(); } }
+                            libf := Field { icon: "search"; clearable: true; placeholder: "Filter library"; text <=> root.lib-filter; edited => { root.lib-filter-changed(); } }
                             libl := ListView {
                                 vertical-stretch: 1;
                                 for e[i] in root.entries: erow := Rectangle {
@@ -4632,7 +4653,7 @@ export component Workspace inherits Window {
                             }
                         }
                         if root.naming == 3 && root.svc-day != 14 && root.svc-template-index == 0: Text {
-                            text: root.svc-start == 0 ? "Pre-Service, Service and Post-Service, ready to fill." : root.svc-start == 1 ? "A copy of the most recent service before this day." : "Nothing in it yet.";
+                            text: root.svc-start == 0 ? root.svc-sections : root.svc-start == 1 ? "A copy of the most recent service before this day." : "Nothing in it yet.";
                             color: Theme.faint;
                             font-size: 11.5px;
                             wrap: word-wrap;

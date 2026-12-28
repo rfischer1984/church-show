@@ -422,6 +422,8 @@ pub struct App {
     raw_slides: Vec<Slide>,
     /// Bumped whenever the live deck's slides change.
     deck_gen: u64,
+    /// When the Stage button last brought the stage window to the front.
+    stage_raised: Option<Instant>,
     /// Main screen shows pictures/video.
     main_media: bool,
     /// Testing: no workspace window (server only).
@@ -1931,6 +1933,20 @@ impl App {
                     self.open_output(el)
                 }
             }
+            // The Stage button, with the workspace's place: a stage window hidden behind it (or minimized) comes to the
+            // front. A second click soon after closes it.
+            button if button.starts_with("stage_button:") => {
+                let hidden = self.stage.as_ref().is_some_and(|st| stage::hidden_behind(&st.window, button));
+                let again = self.stage_raised.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+                if let Some(st) = self.stage.as_ref().filter(|_| hidden && !again) {
+                    st.window.set_minimized(false);
+                    st.window.focus_window();
+                    self.stage_raised = Some(Instant::now());
+                } else {
+                    self.stage_raised = None;
+                    self.menu_pick(el, "stage");
+                }
+            }
             "stage" => {
                 self.stage = if self.stage.is_some() { None } else { Some(stage::Stage::new(el, None)) };
                 self.redraw_all();
@@ -3374,6 +3390,7 @@ fn main() -> anyhow::Result<()> {
         extras_now: Cell::new(false),
         raw_slides,
         deck_gen: 1,
+        stage_raised: None,
         main_media: main_look.media,
         no_window,
         main_hold: None,

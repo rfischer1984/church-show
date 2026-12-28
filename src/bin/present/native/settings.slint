@@ -805,8 +805,8 @@ export component SettingsPanel inherits CloseKeys {
                                 Row { first: true; label: "Let AI assistants see and change services"; help: "Claude or ChatGPT on this computer can read your services, songs and Bible, and add, move and change items. They can't change the service that's on the screens, or a team service you can only view."; Switch { on: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_access", v ? "true" : "false"); } } }
                                 Row { label: "Let them run the show"; help: "They can also put an item on the screens, go to the next or previous slide, and clear."; Switch { on: SettingsData.assistant-run-show; enabled: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_run_show", v ? "true" : "false"); } } }
                                 Row { label: "Claude app"; help: "Copy, then in Claude: Settings → Developer → Edit Config. Paste into claude_desktop_config.json (keep anything already there), save, and restart Claude."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-app"); } } }
-                                Row { label: "Claude Code"; help: "Copy, paste into Terminal and press Return."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-code"); } } }
-                                Row { label: "ChatGPT (Codex)"; help: "Copy, paste into Terminal and press Return. Codex in the ChatGPT app and in Terminal both use it."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("codex"); } } }
+                                Row { label: "Claude Code"; help: "Copy, paste into Terminal and press " + (SettingsData.mac ? "Return" : "Enter") + "."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-code"); } } }
+                                Row { label: "ChatGPT (Codex)"; help: "Copy, paste into Terminal and press " + (SettingsData.mac ? "Return" : "Enter") + ". Codex in the ChatGPT app and in Terminal both use it."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("codex"); } } }
                                 Mono { text: "Helper: " + SettingsData.assistant-helper + " --mcp"; }
                             }
                             if SettingsData.listen-feature: Group { text: "Listen"; }
@@ -1173,7 +1173,7 @@ export component SettingsPanel inherits CloseKeys {
                                 }
                                 if SettingsData.template-editing: Row {
                                     label: "Add a section";
-                                    help: "Type a name and press Return.";
+                                    help: "Type a name and press " + (SettingsData.mac ? "Return" : "Enter") + ".";
                                     Field { width: 180px; placeholder: "Offering"; read-only: SettingsData.template-busy; accepted(text) => { SettingsData.template-section-add(text); } }
                                 }
                                 if SettingsData.templates-available: Row {
@@ -1218,7 +1218,7 @@ export component SettingsPanel inherits CloseKeys {
                                 Row {
                                     first: SettingsData.svc-sections.length == 0;
                                     label: "Add a section";
-                                    help: "Type a name and press Return. Church Show picks the type from the name. Click the type to change it.";
+                                    help: "Type a name and press " + (SettingsData.mac ? "Return" : "Enter") + ". Church Show picks the type from the name. Click the type to change it.";
                                     svc-add-field := Field { width: 180px; placeholder: "Offering"; accepted(t) => { SettingsData.svc-add(t); } }
                                 }
                             }
@@ -1431,7 +1431,7 @@ export component SettingsPanel inherits CloseKeys {
                                 Row {
                                     first: SettingsData.stage-msgs.length == 0;
                                     label: "Add a message";
-                                    help: "Type it and press Return, such as 5 minutes or Wrap up.";
+                                    help: "Type it and press " + (SettingsData.mac ? "Return" : "Enter") + ", such as 5 minutes or Wrap up.";
                                     Field { width: 220px; placeholder: "Wrap up"; accepted(t) => { SettingsData.stage-add(t); } }
                                 }
                                 Row {
@@ -1517,7 +1517,7 @@ export component SettingsPanel inherits CloseKeys {
                                 Row {
                                     first: SettingsData.vm-rows.length == 0;
                                     label: "Add a section";
-                                    help: "Type its name and press Return.";
+                                    help: "Type its name and press " + (SettingsData.mac ? "Return" : "Enter") + ".";
                                     Field { width: 180px; placeholder: "Offering"; accepted(t) => { SettingsData.vm-row-add(t); } }
                                 }
                             }

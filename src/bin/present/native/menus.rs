@@ -214,6 +214,10 @@ pub(super) fn fill(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, reload: 
             entries.push(e("Import…", "", 5));
         }
     }
+    // Rows only (a heading, "Upcoming", "New service…" aren't something that matched).
+    if local_open && !q.is_empty() && !entries.iter().any(|e| e.kind == 1 || e.kind == 2) {
+        entries.insert(1, e(&format!("Nothing in the library matches “{}”.", ws.get_lib_filter().trim()), "", 7));
+    }
     drop(m);
     let current = state.borrow().current.clone();
     let shown_row = super::presentations::shown(state);
@@ -430,6 +434,10 @@ pub(super) fn forget_presentation(file: &str) {
 
 /// Ctrl+Z, or the message's Undo: takes back the newest change.
 pub(super) fn undo_step(ws: &Workspace) {
+    // In Edit: what was changed on the slides being edited.
+    if ws.get_editing() {
+        return ws.invoke_ed_action("undo".into(), "".into());
+    }
     let step = menus().borrow_mut().history.undo();
     match step {
         Some((_, undo)) => {
@@ -449,6 +457,9 @@ pub(super) fn undo_step(ws: &Workspace) {
 
 /// Ctrl+Y or Ctrl+Shift+Z, or the message's Redo: does the newest undone change again.
 pub(super) fn redo_step(ws: &Workspace) {
+    if ws.get_editing() {
+        return ws.invoke_ed_action("redo".into(), "".into());
+    }
     let step = menus().borrow_mut().history.redo();
     match step {
         Some((_, redo)) => {
@@ -1496,6 +1507,19 @@ pub(super) fn edit_playlist_slide(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<St
     edit_slide_as(ui, ws, state, i, SlideEdit::Copy)
 }
 
+/// Item `k` of a list as it's stored now.
+fn stored_item(ui: &Ui, list: &str, k: usize) -> serde_json::Value {
+    super::playlists::listed_items(&ui.native_library(), list).get(k).cloned().unwrap_or_default()
+}
+
+/// The template a stored item (a song or a presentation) has of its own.
+fn item_look(item: &serde_json::Value) -> Option<String> {
+    match item["src"].as_str().and_then(|s| s.strip_prefix("song:")) {
+        Some(json) => serde_json::from_str::<crate::deck::SongSpec>(json).ok().and_then(|s| s.template),
+        None => item["template"].as_str().map(str::to_string),
+    }
+}
+
 pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, i: usize, how: SlideEdit) {
     let Some(src) = state.borrow().current.clone() else { return };
     let Some(list) = src.strip_prefix("op:").map(str::to_string) else { return };
@@ -1528,14 +1552,22 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
                 if !made {
                     return;
                 }
+                // A team's service keeps its own copy of the file: that one is edited, not the one just made.
+                let Some(kept) = stored_item(&ui, &list, k)["src"].as_str().map(str::to_string) else {
+                    return super::fail(ws, format!("“{name}” is no longer in this service. Open the service again."));
+                };
+                service_clips::drop_spare(&new_src, &kept);
+                return super::open_editor(&ui, ws, &state, &kept, local, None);
             }
-            let cue = (new_src == item_src).then_some(cue);
-            super::open_editor(&ui, ws, &state, &new_src, local, cue);
+            super::open_editor(&ui, ws, &state, &new_src, local, Some(cue));
         }
     };
     // In a service (not a team's, whose items come from the team library), slides are edited on
     // the service's own copy: the library presentation and the Bible stay as they are.
     if how == SlideEdit::Copy && EditKind::of(&item_src) == EditKind::Clip && service_clips::edits_clips(&list) {
+        if item_src.strip_prefix("file:").is_some_and(|p| service_clips::edits_as_is(ui, p)) {
+            return open(ws, item_src);
+        }
         return match super::presentations::editable(ui, &list, &item_src, &name) {
             Ok((clip, new)) => {
                 if new {
@@ -1555,12 +1587,7 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     let service = crate::oplist::find(&list).is_some_and(|l| l.is_service());
     let song = item_src.starts_with("song:");
     if service && (how == SlideEdit::Look || (how == SlideEdit::Copy && song)) {
-        let own = if let Some(j) = item_src.strip_prefix("song:") {
-            serde_json::from_str::<crate::deck::SongSpec>(j).ok().and_then(|s| s.template)
-        } else {
-            it["template"].as_str().map(str::to_string)
-        };
-        if let Some(look) = own.filter(|t| service_clips::is_own(ui, t)) {
+        if let Some(look) = item_look(&it).filter(|t| ui.native_is_service_clip(std::path::Path::new(t)) && service_clips::edits_as_is(ui, t)) {
             return super::open_editor(ui, ws, state, &format!("file:{look}"), 0, None);
         }
         let path = match ui.native_look_of(&item_src, &name) {
@@ -1582,7 +1609,10 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
         }
         ui.invalidate(&format!("op:{list}"));
         fill(ui, ws, state, false);
-        super::open_editor(ui, ws, state, &format!("file:{look}"), 0, None);
+        // A team's service keeps its own copy of the look: that one is edited.
+        let kept = item_look(&stored_item(ui, &list, k)).unwrap_or_else(|| look.clone());
+        service_clips::drop_spare(&look, &kept);
+        super::open_editor(ui, ws, state, &format!("file:{kept}"), 0, None);
         let words = if song { "the words still come from Lyrics" } else { "the words still come from the presentation" };
         ws.set_status(format!("Editing the look of “{name}” in this service. Every slide follows this one; {words}.").into());
         return;

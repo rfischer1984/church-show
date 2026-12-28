@@ -300,12 +300,35 @@ pub fn choose_folder(prompt: &str) -> Option<PathBuf> {
 pub fn reveal(path: &Path) {
     #[cfg(windows)]
     {
-        // Explorer reads its command line itself: only the path goes in quotes, or a path with spaces opens Documents.
         use std::os::windows::process::CommandExt;
-        let _ = quiet("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display().to_string().replace('/', "\\"))).spawn();
+        let path = PathBuf::from(path.display().to_string().replace('/', "\\"));
+        std::thread::spawn(move || {
+            if select_in_explorer(&path).is_err() {
+                // Explorer reads its command line itself: only the path goes in quotes, or a path with spaces opens Documents.
+                let _ = quiet("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+            }
+        });
     }
     #[cfg(not(windows))]
     let _ = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+}
+
+/// Opens the file's folder with the file selected, also when that folder is open already.
+#[cfg(windows)]
+fn select_in_explorer(path: &Path) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+    // SAFETY: COM is started and ended on this thread, and the item list is freed once.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let item = ILCreateFromPathW(&windows::core::HSTRING::from(path));
+        let shown = if item.is_null() { Err(windows::core::Error::from_thread()) } else { SHOpenFolderAndSelectItems(item, None, 0) };
+        if !item.is_null() {
+            ILFree(Some(item));
+        }
+        CoUninitialize();
+        shown
+    }
 }
 
 /// Seconds since 1970 by this computer's clock.

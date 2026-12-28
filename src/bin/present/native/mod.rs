@@ -155,6 +155,9 @@ pub(super) fn open_editor(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<Re
             ws.set_ed_itab(0);
             ws.set_ed_typing(-1);
             ws.set_ed_selected(-1);
+            // What Undo offered was about the service; in Edit it takes back changes to the slides.
+            ui.native_edit_start_undo();
+            ws.set_undo_label("".into());
             ws.set_editing(true);
             // Its recovered edits are in front of the operator now.
             if ws.get_recovery_src() == src {
@@ -377,7 +380,13 @@ fn ed_select(ws: &Workspace, state: &Rc<RefCell<State>>, element: i32) {
     ws.set_ed_bold(l["bold"].as_bool() == Some(true));
     ws.set_ed_italic(l["italic"].as_bool() == Some(true));
     ws.set_ed_align(l["align"].as_str().unwrap_or("center").into());
-    ws.set_ed_font(l["font"].as_str().unwrap_or("").into());
+    let font = l["font"].as_str().unwrap_or("");
+    // A font from another computer isn't in this one's list: it's added, so the menu names it.
+    let fonts = ws.get_ed_fonts();
+    if !font.is_empty() && !fonts.iter().any(|f| f == font) {
+        ws.set_ed_fonts(ModelRc::new(VecModel::from(std::iter::once(font.into()).chain(fonts.iter()).collect::<Vec<SharedString>>())));
+    }
+    ws.set_ed_font(font.into());
     ws.set_ed_swatch(l["color"].as_str().and_then(hex).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255)));
     ws.set_ed_valign(l["valign"].as_str().unwrap_or("middle").into());
     ws.set_ed_autosize(l["autosize"].as_bool() == Some(true));
@@ -893,6 +902,7 @@ impl Bridge {
                     _ => {}
                 }
             }
+            "multiview" => ws.invoke_open_multiview(),
             "alerts" => {
                 // Right under the Alerts button.
                 screens::alerts_menu(&ui, &ws, &proxy, ws.get_alerts_x(), 52.0);
@@ -1382,6 +1392,7 @@ pub(super) fn empty_slides(ws: &Workspace, state: &Rc<RefCell<State>>) {
     ws.set_loop_bar_on(false);
     ws.set_renaming_head(-1);
     ws.set_blocks(ModelRc::new(VecModel::<SlideBlock>::default()));
+    ws.set_item_heads(ModelRc::new(VecModel::<ItemHead>::default()));
     ws.set_block_rows(0);
     ws.set_block_heads(0);
     ws.set_slides(ModelRc::new(VecModel::<SlideCard>::default()));
@@ -1424,6 +1435,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
             ws.set_grid_empty_text(e.to_string().into());
             ws.set_is_file(false);
             ws.set_is_playlist(false);
+            ws.set_item_heads(ModelRc::new(VecModel::<ItemHead>::default()));
             ws.set_slides(ModelRc::new(VecModel::<SlideCard>::default()));
             return;
         }
@@ -2113,8 +2125,16 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
     vmixui::wire(&ws);
     {
         let proxy = proxy.clone();
+        let weak = ws.as_weak();
         ws.on_open_menu(move |id| {
-            let _ = proxy.send_event(Ev::Menu(id.to_string()));
+            let id = match weak.upgrade().filter(|_| id == "stage") {
+                Some(ws) => {
+                    let (at, size) = (ws.window().position(), ws.window().size());
+                    format!("stage_button:{},{},{},{}", at.x, at.y, size.width, size.height)
+                }
+                None => id.to_string(),
+            };
+            let _ = proxy.send_event(Ev::Menu(id));
         });
     }
     // Project buttons work like the File menu.
@@ -2704,6 +2724,23 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                     }
                     let n = r["added"].as_u64().unwrap_or(0);
                     ws.set_status(format!("Added {label} after this slide ({n} slide{})", if n == 1 { "" } else { "s" }).into());
+                }
+            }
+            "undo" | "redo" => {
+                ws.invoke_ed_flush();
+                let redo = what == "redo";
+                match ui.native_edit_step(redo) {
+                    Ok(Some((doc, cue))) => {
+                        if ed_slide(&doc, &cue).is_some() {
+                            st.borrow_mut().cue = cue;
+                        }
+                        ed_select(&ws, st, -1);
+                        ed_apply(ui, &ws, st, doc);
+                        save_soon(ui, &ws);
+                        ws.set_status(if redo { "Done again" } else { "Undone" }.into());
+                    }
+                    Ok(None) => ws.set_status(if redo { "Nothing to redo" } else { "Nothing to undo" }.into()),
+                    Err(e) => fail(&ws, e.to_string()),
                 }
             }
             "picscale" => {

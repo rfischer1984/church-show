@@ -1002,3 +1002,49 @@ fn planner_acknowledgment_waits_for_all_nested_media_and_uses_native_session() {
     assert!(!publisher.team_acknowledged("worship", "sunday", 8));
     api.join().unwrap();
 }
+
+#[test]
+fn a_file_keeps_its_name_and_a_services_own_copy_is_edited_in_place() {
+    let sandbox = Sandbox::new();
+    let picture = sandbox.0.join("02-Evergreen.png");
+    std::fs::write(&picture, b"a picture").unwrap();
+    let clip = sandbox.0.join("01-Nativity 16.bcog");
+    Doc::new("Nativity").write_to(&clip).unwrap();
+    let mut list = sample();
+    list.items.push(Entry::new("02-Evergreen", &format!("media:{}", picture.display())));
+    list.items.push(Entry::new("Nativity", &format!("file:{}", clip.display())));
+    let id = list.id.clone();
+    let cache = sandbox.0.join("cache");
+    let mut workspace = open(&cache, scope("anna", "one"));
+    workspace.queue_new(&cache, "worship", list).unwrap();
+    let code = |workspace: &cache::Workspace| {
+        let src = workspace.lists[&id].items[1].src.clone();
+        Path::new(src.strip_prefix("media:").unwrap()).file_stem().unwrap().to_string_lossy().into_owned()
+    };
+    assert_eq!(workspace.file_name(&code(&workspace)).as_deref(), Some("02-Evergreen.png"));
+
+    // Any later change exports the service again, from the files in the cache.
+    let before = workspace.lists[&id].clone();
+    let mut after = before.clone();
+    after.items.push(section("Closing"));
+    workspace.queue_changes(&cache, &[before], &[after]).unwrap();
+    assert_eq!(workspace.file_name(&code(&workspace)).as_deref(), Some("02-Evergreen.png"));
+
+    let own = path(&workspace.lists[&id].items[2]).to_owned();
+    assert!(workspace.edits_alone(&own));
+    assert_eq!(workspace.service_of_file(&own).as_deref(), Some(id.as_str()));
+    assert!(!workspace.edits_alone(&clip), "not the service's copy");
+    // The same presentation twice in the service: Edit makes a copy for one of them.
+    let before = workspace.lists[&id].clone();
+    let mut twice = before.clone();
+    let mut again = twice.items[2].clone();
+    let mut doc = Doc::load(&own).unwrap();
+    doc.name = "Other words".into();
+    let other = sandbox.0.join("other.bcog");
+    doc.write_to(&other).unwrap();
+    again.src = format!("file:{}", other.display());
+    again.extra.clear();
+    twice.items.push(again);
+    workspace.queue_changes(&cache, &[before], &[twice]).unwrap();
+    assert!(!workspace.edits_alone(path(&workspace.lists[&id].items[2])));
+}

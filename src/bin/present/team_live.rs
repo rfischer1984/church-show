@@ -69,11 +69,14 @@ type Marker = (String, usize, String, Option<LibraryScope>, Option<String>);
 struct Playback {
     markers: Vec<Marker>,
     pins: Vec<Pin>,
+    /// The operator changed what is up: nothing holds it until the screens have the new version.
+    own_change: bool,
 }
 
 static PLAYBACK: Mutex<Playback> = Mutex::new(Playback {
     markers: Vec::new(),
     pins: Vec::new(),
+    own_change: false,
 });
 
 /// Today's projections keep what the presenter already showed until Apply or the next item.
@@ -320,7 +323,8 @@ pub(crate) fn release_own_change(service: &str) {
     let lists = Libraries::for_pins(&pins);
     let mut playback = PLAYBACK.lock().unwrap_or_else(|err| err.into_inner());
     if release_service(&mut playback.pins, &lists, service) {
-        playback.markers.clear();
+        // The markers stay until the screens are refreshed: without them the old version would be held again first.
+        playback.own_change = true;
     }
 }
 
@@ -653,27 +657,29 @@ impl crate::App {
                             entry.as_ref().is_some_and(|(_, _, item)| pin.matches(item))
                         })
                     });
-                if pin.is_some() {
+                // The picture or video that is up is this item's.
+                let live = self.raw_slides.get(self.index);
+                let its_media = live
+                    .and_then(|slide| slide.media.as_ref())
+                    .and_then(|media| media.path.as_ref())
+                    .is_some_and(|path| self.media.as_ref().is_some_and(|layer| layer.r.path.as_ref() == Some(path)));
+                let media_gone = its_media && next.is_none_or(|index| fresh[index].media.is_none());
+                // Edit made the picture a slide with words: that slide is what's shown now.
+                let got_words = its_media
+                    && live.is_some_and(|slide| slide.scene.is_none())
+                    && next.is_some_and(|index| fresh[index].scene.is_some());
+                if pin.is_some() || got_words {
                     let src = self.src.clone();
                     let cleared = self.slide_cleared;
-                    if let Some(old_path) = self
-                        .raw_slides
-                        .get(self.index)
-                        .and_then(|slide| slide.media.as_ref())
-                        .and_then(|media| media.path.as_ref())
-                        && self
-                            .media
-                            .as_ref()
-                            .is_some_and(|layer| layer.r.path.as_ref() == Some(old_path))
-                        && next.is_none_or(|index| fresh[index].media.is_none())
-                    {
+                    if media_gone {
                         self.media = None;
                         self.media_hidden = None;
                         self.media_prev = None;
                         self.media_fade = None;
                     }
                     self.open_src_with_black(&src, next.unwrap_or(self.index), true);
-                    if cleared {
+                    // (A picture item has no slide up, so its words weren't cleared.)
+                    if cleared && !got_words {
                         self.slide_cleared = true;
                         self.shown = None;
                     }
@@ -692,6 +698,9 @@ impl crate::App {
                     self.load_item_choices();
                     crate::deck::apply_look(&mut fresh, &settings.look_for(crate::MAIN_SCREEN));
                     self.slides = fresh;
+                    // The slide that is up is drawn again: its words may have changed.
+                    self.slide_layer = None;
+                    self.composed = None;
                     self.update_remote_slides();
                     self.compute_routes();
                     self.redraw_all();
@@ -705,6 +714,13 @@ impl crate::App {
                 self.shown = None;
                 self.deck_gen += 1;
                 self.update_remote_slides();
+            }
+        }
+        {
+            // The operator's change is up now: from here on it's held against changes from elsewhere.
+            let mut playback = PLAYBACK.lock().unwrap_or_else(|err| err.into_inner());
+            if std::mem::take(&mut playback.own_change) {
+                playback.markers.clear();
             }
         }
         self.lane_recheck = true;

@@ -398,6 +398,8 @@ impl Channel {
                 if let Some(p) = pic {
                     self.media = Some((p, m.scale));
                     self.own_media = Some(path.clone());
+                    // Its own picture now: Main's, still playing underneath, mustn't be put back over it.
+                    self.media_key = None;
                     self.media_off = false;
                 }
             }
@@ -677,6 +679,22 @@ mod tests {
         assert_eq!(c.place_up(), Some(1), "not the words shown before it");
         sync(&mut c, 2, Some(pic));
         assert_eq!(c.place_up(), Some(0), "another picture is up over the words");
+    }
+
+    #[test]
+    fn a_lanes_picture_stays_up_while_mains_picture_goes_on_underneath() {
+        let mut r = Renderer::new();
+        let slides = words_then_pictures().slides;
+        let path = |i: usize| slides[i].media.as_ref().unwrap().path.clone().unwrap();
+        let main = (path(1).display().to_string(), r.images.get(&path(1)).unwrap(), ScaleMode::default());
+        let mut c = screen("main");
+        c.sync("media:a", 1, &slides, "", None, 1, true, false, Some(main.clone()), Default::default(), Instant::now());
+        // The lane plays its own picture; Main's keeps being offered on every pass.
+        c.advance(2, &mut r);
+        c.keep_media_playing(Some(main));
+        let own = r.images.get(&path(2)).unwrap();
+        assert!(Arc::ptr_eq(&c.media.as_ref().unwrap().0, &own), "the lane's picture, not Main's");
+        assert_eq!(c.place_up(), Some(2));
     }
 
     #[test]

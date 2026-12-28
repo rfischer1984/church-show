@@ -343,8 +343,8 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         let media = x.media.as_ref().and_then(|m| m.path.as_deref()).map(crate::teams::media_name).unwrap_or_default();
         let words = [x.text.as_str(), x.group.as_str(), media.as_str()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
         let name = items.get(x.item).filter(|n| !n.is_empty()).unwrap_or(title);
-        let of_item: Vec<usize> = sl.iter().enumerate().filter(|(_, y)| y.item == x.item).map(|(k, _)| k).collect();
-        let place = of_item.iter().position(|k| *k == at).map(|k| format!("Slide {} of {}", k + 1, of_item.len())).unwrap_or_default();
+        // Counted like Now's: over the whole service or presentation.
+        let place = format!("Slide {} of {}", at + 1, sl.len());
         let label = [name.as_str(), if x.scene.is_some() { x.group.as_str() } else { "" }, place.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         Some((at, words.chars().take(220).collect::<String>(), label))
     });

@@ -616,11 +616,11 @@ fn tab_status(w: &TabWatch, s: &serde_json::Value) -> (&'static str, LaneTone) {
     match (presenting, running, w.auto) {
         (true, true, _) => ("Playing", LaneTone::Live),
         (true, false, true) => ("Stopped", LaneTone::Stopped),
-        (true, false, false) => ("Waiting for a tile", LaneTone::Waiting),
+        (true, false, false) => ("Click a tile", LaneTone::Waiting),
         // Not presenting: the lane plays in the preview only.
         (false, true, _) => ("In preview", LaneTone::Quiet),
         (false, false, true) => ("Stopped", LaneTone::Quiet),
-        (false, false, false) => ("Waits for a tile", LaneTone::Quiet),
+        (false, false, false) => ("Click a tile", LaneTone::Quiet),
     }
 }
 
