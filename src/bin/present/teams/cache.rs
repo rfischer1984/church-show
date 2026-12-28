@@ -411,17 +411,28 @@ impl Workspace {
         Ok(())
     }
 
-    /// The name a team file was added with, by its code.
+    /// The name a team file was added with, by its code. It always has the ending the file needs to open.
     pub fn file_name(&self, code: &str) -> Option<String> {
         let pending = self.state.pending.values().flat_map(|p| std::iter::once(&p.first).chain(&p.following)).filter_map(|e| e.body.as_ref());
         let saved = self.state.services.values().map(|s| &s.body);
         let bodies: Vec<_> = pending.chain(saved).collect();
-        let added = bodies.iter().filter_map(|b| b.files.get(code)).map(|f| &f.name).find(|n| !n.is_empty() && !is_code_name(n));
-        // Services saved before 0.89.2 can have lost it: the name of the item that shows the file.
-        added.cloned().or_else(|| {
-            let shows = |e: &&crate::oplist::Entry| e.src.strip_prefix("media:blob:") == Some(code) && !is_code_name(&e.name);
-            bodies.iter().flat_map(|b| b.list.items.iter()).find(shows).map(|e| e.name.clone())
-        })
+        let names = || bodies.iter().filter_map(|b| b.files.get(code)).map(|f| &f.name).filter(|n| !n.is_empty() && !is_code_name(n));
+        if let Some(whole) = names().find(|n| assets::known_ending(n).is_some()) {
+            return Some(whole.clone());
+        }
+        // Services saved before 0.89.4 can have lost the name or its ending: the name of an item that shows the file.
+        let item = || {
+            bodies.iter().find_map(|b| {
+                let lanes = b.list.sections().into_iter().flat_map(|s| s.lanes).flat_map(|l| l.items);
+                b.list.items.iter().cloned().chain(lanes).find(|e| e.src.strip_prefix("media:blob:") == Some(code) && !is_code_name(&e.name)).map(|e| e.name)
+            })
+        };
+        let name = names().next().cloned().or_else(item)?;
+        if assets::known_ending(&name).is_some() {
+            return Some(name);
+        }
+        let coded = bodies.iter().filter_map(|b| b.files.get(code)).find_map(|f| assets::known_ending(&f.name)).map(str::to_owned);
+        Some(format!("{name}.{}", coded.unwrap_or_else(|| assets::ending(&self.root, code, &name))))
     }
 
     pub fn default_team(&self) -> Option<String> {
@@ -691,7 +702,7 @@ impl Workspace {
     /// A file already in the team cache is stored under its code there: it keeps the name it was added with.
     fn keep_names(&self, mut body: Body) -> Body {
         for (code, info) in &mut body.files {
-            if is_code_name(&info.name)
+            if (is_code_name(&info.name) || assets::known_ending(&info.name).is_none())
                 && let Some(name) = self.file_name(code) {
                     info.name = name;
                 }

@@ -637,7 +637,7 @@ fn set_item_look(ui: &Arc<Ui>, a: &Value) -> Out {
     } else if look.eq_ignore_ascii_case("own") {
         let p = match item_look(&e).filter(|t| ui.native_is_service_clip(Path::new(t)) && !crate::teams::is_cache_path(Path::new(t))) {
             Some(own) => own,
-            None => ui.native_look_of(&e.src, &e.name).map_err(plain)?.display().to_string(),
+            None => ui.native_look_of(&e.src, &e.name, 0).map_err(plain)?.display().to_string(),
         };
         (Some(p), "its own look (style it in Church Show: right-click the item, Edit Look…)".to_string())
     } else {

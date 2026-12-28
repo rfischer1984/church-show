@@ -47,11 +47,8 @@ impl App {
         let clock = chrono::Local::now();
         // Clocks count in microseconds at best: the last digits of the nanoseconds never change.
         let roll = clock.timestamp_subsec_micros() as usize;
-        let Some(step) = run.tick(Instant::now(), clock.timestamp(), main, roll) else { return false };
-        self.go(step.to);
-        if step.started_over {
-            self.loop_started_over();
-        }
+        let Some(to) = run.tick(Instant::now(), clock.timestamp(), main, roll) else { return false };
+        self.go(to);
         self.publish();
         true
     }

@@ -1362,6 +1362,7 @@ export component Workspace inherits Window {
     callback audio-pause();
     callback audio-fade();
     in property <string> next-text;
+    in property <string> next-sub;
     // The next slide's picture (empty until it is drawn).
     in property <image> next-picture;
     in property <[ScreenProblem]> screen-problems;
@@ -3728,7 +3729,7 @@ export component Workspace inherits Window {
                                 vertical-stretch: 1;
                                 padding: 16px;
                                 Text { text: "Choose a book"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
-                                Text { text: "Then a chapter, then click a verse. Drag across verses, Shift-click or " + (SettingsData.mac ? "⌘" : "Ctrl") + "-click to pick several. Drag them onto a playlist, or right-click."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                                Text { text: "Then a chapter, then click a verse. Drag across verses, Shift-click or " + (SettingsData.mac ? "⌘" : "Ctrl") + "-click to pick several. Drag them into a service, or right-click."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
                             }
                             if root.tab == 1 && root.sc-mode != 0: vsv := ScrollView {
                                 vertical-stretch: 1;
@@ -4016,12 +4017,13 @@ export component Workspace inherits Window {
                                 if root.next-picture.width > 0: Image { width: parent.width; height: parent.height; source: root.next-picture; image-fit: contain; }
                                 if root.next-picture.width == 0: Text {
                                     width: parent.width - 16px;
-                                    text: root.next-text == "" ? "Nothing next" : root.next-text;
+                                    text: root.next-text == "" ? "Nothing next" : root.next-text + "\n" + root.next-sub;
                                     color: Theme.faint; font-size: 11px; wrap: word-wrap; overflow: elide;
                                     horizontal-alignment: center; vertical-alignment: center;
                                 }
                             }
-                            Text { text: root.next-picture.width > 0 ? root.next-text : ""; color: Theme.dim; font-size: 11px; overflow: elide; }
+                            Text { text: root.next-picture.width > 0 ? root.next-text : ""; color: Theme.text; font-size: 13px; font-weight: 700; overflow: elide; }
+                            Text { text: root.next-picture.width > 0 ? root.next-sub : ""; color: Theme.dim; font-size: 11px; overflow: elide; }
                         }
                         VerticalLayout {
                             width: (parent.width - 10px) / 2;

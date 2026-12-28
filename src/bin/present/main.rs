@@ -722,7 +722,10 @@ impl App {
             self.slide_cleared = false;
         } else if let Some(m) = self.raw_slides.get(self.index).and_then(|s| s.media.as_ref()) {
             let visual = m.kind != MediaKind::Audio && m.path.is_some();
-            self.media_replaces_trivia(visual, fade);
+            // The last slide's words don't stay over it.
+            if visual && self.shown.is_some() {
+                self.take_words_down(fade);
+            }
         }
         if !preserve_black && self.black {
             self.begin_black_fade();
@@ -781,18 +784,6 @@ impl App {
                 }
                 Err(e) => eprintln!("warning: can't play the trivia sound: {e}"),
             }
-        }
-    }
-
-    /// A loop started over: a picture or video that's first doesn't keep the last round's words over it.
-    fn loop_started_over(&mut self) {
-        let picture = self.slides.get(self.index).is_some_and(|s| s.scene.is_none() && s.media.as_ref().is_some_and(|m| m.kind != MediaKind::Audio));
-        if picture && self.main_media && self.media.is_some() && self.shown.is_some() {
-            self.slide_effect = Default::default();
-            self.begin_slide_fade(self.default_transition);
-            self.shown = None;
-            self.slide_cleared = false;
-            self.changed();
         }
     }
 
@@ -1142,8 +1133,13 @@ impl App {
                 s["lane_now"] = self.lane_now(&c.id);
                 s
             }).collect::<Vec<_>>(),
-            // The main screen's own state while it plays a lane (the live preview's labels and lights say that, not Main's).
-            "main_channel": self.lanes.running(MAIN_SCREEN).and_then(|_| self.channels.iter().find(|c| c.id == MAIN_SCREEN)).map(|c| c.state()),
+            // The main screen's own state while it plays a lane or was cleared by itself ("held"): the live preview's
+            // labels say that, not Main's.
+            "main_channel": self.main_screen_apart().map(|c| {
+                let mut s = c.state();
+                s["held"] = c.is_held().into();
+                s
+            }),
             // The main screen on a lane: "blank", or the lane item it shows.
             "main_lane": self.lanes.running(MAIN_SCREEN).and_then(|(_, blank)| {
                 if blank {
@@ -1435,15 +1431,21 @@ impl App {
     }
 
     /// Video-style trivia counts as media: a picture or video going up (`visual`) replaces it, the way one
-    /// picture replaces another. Words stay over a picture.
+    /// picture replaces another. Words stay over a picture shown from the library.
     fn media_replaces_trivia(&mut self, visual: bool, fade: bool) {
         if visual && self.trivia_up() {
-            self.slide_effect = Default::default();
-            if fade {
-                self.begin_slide_fade(self.default_transition);
-            }
-            self.shown = None;
+            self.take_words_down(fade);
         }
+    }
+
+    /// Main's slide goes away for the picture or video that takes its place.
+    fn take_words_down(&mut self, fade: bool) {
+        self.slide_effect = Default::default();
+        if fade {
+            self.begin_slide_fade(self.default_transition);
+        }
+        self.shown = None;
+        self.slide_cleared = false;
     }
 
     /// Something is on Main now: a slide (not cleared or black) or a picture or video.
@@ -1516,9 +1518,8 @@ impl App {
         let Some(o) = &self.output else { return };
         let size = o.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
-        // The main screen plays its lane, or its lane's Clear holds it blank: its channel's picture instead of Main's.
-        let held = self.channels.iter().any(|c| c.id == MAIN_SCREEN && c.is_held());
-        let lane_frame = if self.lanes.has(MAIN_SCREEN) || held {
+        // The main screen plays its lane, or its own Clear holds it blank: its channel's picture instead of Main's.
+        let lane_frame = if self.main_screen_apart().is_some() {
             self.channels.iter_mut().find(|c| c.id == MAIN_SCREEN).map(|c| c.frame(&mut self.renderer, size.width, size.height, false).clone())
         } else {
             None
@@ -2264,8 +2265,22 @@ impl App {
         shown.filter(|i| self.slides.get(*i).is_some_and(|s| self.item_routes.get(s.item).cloned().flatten().is_none_or(|l| l.iter().any(|x| x == id))))
     }
 
+    /// The main screen's channel while it doesn't show Main: it plays its lane, or it was cleared by itself.
+    fn main_screen_apart(&self) -> Option<&channel::Channel> {
+        self.channels.iter().find(|c| c.id == MAIN_SCREEN && (c.is_held() || self.lanes.has(MAIN_SCREEN)))
+    }
+
     /// Brings following screens up to date with the main show.
     fn sync_followers(&mut self) {
+        let apart = self.main_screen_apart().is_some();
+        self.sync_channels();
+        // Cleared by itself until now: the main window draws Main again.
+        if apart && self.main_screen_apart().is_none() {
+            self.redraw_main();
+        }
+    }
+
+    fn sync_channels(&mut self) {
         if self.channels.is_empty() {
             return;
         }
@@ -2328,8 +2343,7 @@ impl App {
             // (`paint_output`), only when its picture changed.
             if id == MAIN_SCREEN && self.output.is_none() {
                 // Not presenting: the main screen's lane only feeds the live preview (a few times a second).
-                let held = self.channels[ci].is_held();
-                if !self.lanes.has(MAIN_SCREEN) && !held {
+                if self.main_screen_apart().is_none() {
                     if self.last_main_lane_preview.is_some() {
                         self.forget_main_lane_preview();
                     }
@@ -2352,7 +2366,7 @@ impl App {
                 continue;
             }
             if id == MAIN_SCREEN {
-                let size = self.output.as_ref().filter(|_| self.lanes.has(MAIN_SCREEN)).map(|o| o.window.inner_size());
+                let size = self.output.as_ref().filter(|_| self.main_screen_apart().is_some()).map(|o| o.window.inner_size());
                 if let Some(size) = size {
                     let c = &mut self.channels[ci];
                     c.frame(&mut self.renderer, size.width.max(1), size.height.max(1), false);

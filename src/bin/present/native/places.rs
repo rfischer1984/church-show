@@ -39,9 +39,12 @@ fn section_rows(list: &List, focus: Option<&str>, put: &Put) -> Vec<Row> {
     list.places(focus).iter().map(|s| row(&section_label(list, s), format!("{}#{}", list.id, s.key()))).collect()
 }
 
+fn playlists_here() -> impl Iterator<Item = List> {
+    oplist::listed().into_iter().filter(|l| !l.is_service() && crate::teams::can_edit_service(&l.id))
+}
+
 fn playlist_rows(put: &Put) -> Vec<Row> {
-    let lists = oplist::listed().into_iter().filter(|l| !l.is_service() && crate::teams::can_edit_service(&l.id));
-    let mut rows: Vec<Row> = lists
+    let mut rows: Vec<Row> = playlists_here()
         .map(|l| {
             let put = put.clone();
             Row::action(&l.label(), move |ws| put(ws, &l.id))
@@ -113,7 +116,8 @@ fn rows(state: &Rc<RefCell<State>>, put: &Put, playlists: bool) -> Vec<Row> {
     if services.is_empty() {
         out.push(Row::note("No upcoming services"));
     }
-    if playlists {
+    // Lists with no day, once there are any (New Service makes the first one).
+    if playlists && playlists_here().next().is_some() {
         if !rest.is_empty() || services.is_empty() {
             out.push(Row::line());
         }

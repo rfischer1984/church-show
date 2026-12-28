@@ -895,7 +895,7 @@ fn show_folder(ui: &Ui, ws: &Workspace, p: &Panels) {
             p.shared.iter().find(|x| &x.space == space).map(|x| x.name.clone()).unwrap_or_default(),
             "Shared with you. Add a file to your Library to keep your own copy.",
             "",
-            "Click a file to show it, or drag it onto a playlist, service or slide. Right-click a file and choose Add to My Library to keep your own copy; files here go away if the person stops sharing them.",
+            "Click a file to show it, or drag it into a service or onto a slide. Right-click a file and choose Add to My Library to keep your own copy; files here go away if the person stops sharing them.",
         ),
         Place::Home => (
             "Library".to_string(),
@@ -905,7 +905,7 @@ fn show_folder(ui: &Ui, ws: &Workspace, p: &Panels) {
         ),
         Place::Kind(kind) => {
             let k = KINDS.iter().find(|x| x.0 == *kind).unwrap();
-            (k.1.to_string(), k.3, k.4, "Files you add go in the folder for their type: pictures in Backgrounds, videos in Videos and PDFs in Slide decks. Click one to show it, or drag it onto a playlist, service or slide. Right-click for more.")
+            (k.1.to_string(), k.3, k.4, "Files you add go in the folder for their type: pictures in Backgrounds, videos in Videos and PDFs in Slide decks. Click one to show it, or drag it into a service or onto a slide. Right-click for more.")
         }
         Place::Folder(id) => (
             p.folders.iter().find(|f| &f.0 == id).map(|f| f.1.clone()).unwrap_or_default(),
@@ -917,7 +917,7 @@ fn show_folder(ui: &Ui, ws: &Workspace, p: &Panels) {
             "Trivia".into(),
             "Saved games to use in any service.",
             "",
-            "New Game saves a trivia game here. Drag a game onto a service or playlist, or right-click it to add it, edit it or show it. A service gets its own copy, so editing the game later doesn't change services already planned. Edit Questions adds questions of your own, used with the built-in Bible questions.",
+            "New Game saves a trivia game here. Drag a game into a service, or right-click it to add it, edit it or show it. A service gets its own copy, so editing the game later doesn't change services already planned. Edit Questions adds questions of your own, used with the built-in Bible questions.",
         ),
         _ => (String::new(), "", "", ""),
     };
@@ -1860,6 +1860,11 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             };
             ws.set_drag_joins(joins);
             ws.set_drop_src("".into());
+            // The list was drawn again after the last drop: the box it aimed at can't say it's over.
+            ws.set_box_aim("".into());
+            ws.set_box_aim_join(-1);
+            ws.set_join_item(-1);
+            ws.set_hover_card(-1);
             ws.set_drag_active(true);
             // Esc has the keys, to call the drag off.
             ws.invoke_take_keys();
@@ -1931,7 +1936,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                     None if shown => super::services::target(&state),
                     None => None,
                 };
-                let Some(to) = to else { return super::fail(&ws, "Drop it on a service or playlist.") };
+                let Some(to) = to else { return super::fail(&ws, "Drop it on a service.") };
                 let gap = card.and_then(|c| super::drops::gap_for(&ui, &state, &current, Some(c), after));
                 return super::drops::send_list(&ui, &ws, &state, &src, &name, &to, gap);
             }
@@ -2025,7 +2030,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 // The playlist's id (from its source; the name shown is only a label).
                 // Onto the slides of a service: into the section shown on its own, if one is.
                 let list = if let Some(key) = target.strip_prefix("op:") { Some(key.to_string()) } else if (target == "slides:" || target.starts_with("card:")) && current.starts_with("op:") { super::services::target(&state) } else { None };
-                let Some(list) = list else { return super::fail(&ws, "Drop them on a service's section or on a playlist.") };
+                let Some(list) = list else { return super::fail(&ws, "Drop them on a service or one of its sections.") };
                 let items = serde_json::from_str::<Vec<serde_json::Value>>(&src).unwrap_or_default().iter()
                     .map(|it| (it["name"].as_str().unwrap_or("").to_string(), it["src"].as_str().unwrap_or("").to_string())).collect();
                 return super::places::add(&ui, &ws, &state, &list, items);
@@ -2083,7 +2088,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                     return super::places::add(&ui, &ws, &state, &list, vec![(name, item_src)]);
                 }
                 let Some(path) = current.strip_prefix("file:").map(str::to_string) else {
-                    return super::fail(&ws, "Pick a playlist or presentation on the left first, then drop things into it.");
+                    return super::fail(&ws, "Select a service or presentation on the left first, then drop things into it.");
                 };
                 if !path.to_ascii_lowercase().ends_with(".bcog") {
                     return super::fail(&ws, "Church Show can only change its own presentations (.bcog).");
@@ -2133,7 +2138,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                         }
                         None => Ok(()),
                     }).map(|()| format!("Added a slide with “{name}” to “{pname}”")),
-                    _ => return super::fail(&ws, "Drop it on a playlist."),
+                    _ => return super::fail(&ws, "Drop it on a service."),
                 };
                 match result {
                     Ok(msg) => added(&ui, &ws, &state, &current, msg),
@@ -2304,7 +2309,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             // Asks first (like the regular workspace).
             let title = ws.get_sg_title().trim().to_string();
             let (ui, panels) = (ui.clone(), panels.clone());
-            super::menus::ask(&ws, &format!("Delete “{title}” from your songs?\nPlaylists and presentations that use it keep their copy."), "Delete", move |ws| {
+            super::menus::ask(&ws, &format!("Delete “{title}” from your songs?\nServices and presentations that use it keep their copy."), "Delete", move |ws| {
             let id = panels.borrow().editing.clone();
             match ui.native_song_delete(&id) {
                 Ok(()) => {

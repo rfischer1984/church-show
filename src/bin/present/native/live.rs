@@ -5,7 +5,7 @@
 use super::{ScreenChoice, ScreenProblem, State, Workspace};
 use crate::Ev;
 use crate::proxy::Proxy;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,6 +35,8 @@ fn layer_lights(s: &serde_json::Value, pv: &str, ch: Option<&serde_json::Value>)
     match ch {
         None => main,
         Some(_) if pv != "main" && steer(s, pv) == "main" => main,
+        // Cleared by itself: the Clear buttons still act on what every other screen shows.
+        Some(c) if on(&c["held"]) => main,
         Some(c) => {
             let (black, cleared) = (on(&c["black"]), on(&c["cleared"]));
             // Main kept while the live item went to other screens stays lit.
@@ -325,7 +327,7 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
 
     // NEXT: the slide after this one (or this one again after clearing): its words and its picture, from the
     // slides Next moves (the previewed screen's own, or Main's), drawn the way the previewed screen shows them.
-    // Beside its picture it says what it is ("Revelation 3:14-22 (KJV) · Slide 9 of 9"), not its words again.
+    // Under its picture it says what it is, as Now does ("Revelation 3:14-22 (KJV)", then "Slide 9 of 9"), not its words again.
     let steered = steer(&s, &pv);
     let nx = chans.iter().find(|c| steered != "main" && c["id"] == steered.as_str()).unwrap_or(&s);
     let next_src = nx["src"].as_str().unwrap_or_default().to_string();
@@ -345,13 +347,15 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         let name = items.get(x.item).filter(|n| !n.is_empty()).unwrap_or(title);
         // Counted like Now's: over the whole service or presentation.
         let place = format!("Slide {} of {}", at + 1, sl.len());
-        let label = [name.as_str(), if x.scene.is_some() { x.group.as_str() } else { "" }, place.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        Some((at, words.chars().take(220).collect::<String>(), label))
+        let place = if x.scene.is_some() && !x.group.is_empty() && x.group != *name { format!("{place} · {}", x.group) } else { place };
+        Some((at, words.chars().take(220).collect::<String>(), name.clone(), place))
     });
     // The picture is drawn once per slide (and again when its words change), off the main thread.
     let look = if pv == "main" { String::new() } else { pv.clone() };
-    let next_at = next.as_ref().map(|(at, text, _)| (next_src.clone(), *at, text.clone(), look));
-    ws.set_next_text(SharedString::from(next.map(|x| x.2).unwrap_or_default()));
+    let next_at = next.as_ref().map(|(at, text, ..)| (next_src.clone(), *at, text.clone(), look));
+    let (next_name, next_place) = next.map(|x| (x.2, x.3)).unwrap_or_default();
+    ws.set_next_text(next_name.into());
+    ws.set_next_sub(next_place.into());
     next_picture(ui, ws, next_at);
     // Every screen and what it shows now (Show Main and Clear on each).
     super::screens::live_rows(ws, &s, &settings.main_name, &settings.main_color);

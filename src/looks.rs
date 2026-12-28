@@ -90,8 +90,28 @@ impl Template {
     /// The live slide `live`, laid out with this template.
     /// A slide without words (a picture, an announcement graphic) stays as it is, and a template
     /// without its own background keeps the slide's.
+    /// A box added in Edit to an item in a service isn't its words: they take the template, and it's left out
+    /// (unless the slide has nothing else).
     pub fn apply(&self, live: &Scene) -> Scene {
-        let texts: Vec<&Vec<Paragraph>> = live.boxes.iter().map(|b| &b.paragraphs).filter(|p| !plain(p).is_empty()).collect();
+        let all = live.boxes.iter().filter(|b| !b.added).all(|b| plain(&b.paragraphs).is_empty());
+        self.lay_out(live, |b| all || !b.added)
+    }
+
+    /// Like `apply`, and the boxes added in Edit stay where they are, as they are.
+    pub fn apply_keeping_added(&self, live: &Scene) -> Scene {
+        let mut out = self.lay_out(live, |b| !b.added);
+        if live.boxes.iter().filter(|b| !b.added).any(|b| !plain(&b.paragraphs).is_empty()) {
+            out.boxes.extend(live.boxes.iter().filter(|b| b.added).cloned().map(|mut b| {
+                b.scale(out.width / live.width, out.height / live.height);
+                b
+            }));
+        }
+        out
+    }
+
+    /// `words`: the boxes whose words the template takes.
+    fn lay_out(&self, live: &Scene, words: impl Fn(&crate::scene::TextBox) -> bool) -> Scene {
+        let texts: Vec<&Vec<Paragraph>> = live.boxes.iter().filter(|b| words(b)).map(|b| &b.paragraphs).filter(|p| !plain(p).is_empty()).collect();
         let main_i = texts.iter().enumerate().max_by_key(|(_, p)| plain(p).len()).map(|(i, _)| i);
         if main_i.is_none() {
             return live.clone();
@@ -187,6 +207,43 @@ mod tests {
         song.set_text(&sid, 0, "Amazing grace how sweet the sound").unwrap();
         let out = t.apply(&song.scene(&song.slides[0]));
         assert_eq!(out.boxes.len(), 2);
+    }
+
+    #[test]
+    fn a_box_added_in_a_service_stays_as_edit_shows_it() {
+        let text = |name: &str, size: f32, added: bool| {
+            let style = doc::Style { size, ..Default::default() };
+            let mut b = doc::TBox::new(name, 100.0, 100.0, 1000.0, 200.0, style.clone(), "center");
+            b.paragraphs = vec![doc::Para { align: "center".into(), runs: vec![doc::Run { text: name.into(), style }] }];
+            b.added = added;
+            b
+        };
+        let slide = |boxes: Vec<doc::TBox>| {
+            let mut d = Doc::new("Live");
+            d.slides.push(doc::Slide { boxes, ..doc::Slide::blank(d.size) });
+            d.scene(&d.slides[0])
+        };
+        let mut tpl = Doc::new("Big");
+        tpl.slides.push(doc::Slide { boxes: vec![text("Text", 118.0, false)], ..doc::Slide::blank(tpl.size) });
+        let t = Template::from_doc(tpl).unwrap();
+        let shown = |s: &Scene| s.boxes.iter().map(|b| (b.paragraphs[0].text(), b.paragraphs[0].runs[0].style.size)).collect::<Vec<_>>();
+
+        // A song or passage: its words take the template, the box doesn't, even with more words in it.
+        let song = slide(vec![text("Amazing", 80.0, false), text("Words added in Edit", 72.0, true)]);
+        assert_eq!(shown(&t.apply_keeping_added(&song)), [("Amazing".to_string(), 118.0), ("Words added in Edit".to_string(), 72.0)]);
+        // A live stream screen's own template shows the item's words.
+        assert_eq!(shown(&t.apply(&song)), [("Amazing".to_string(), 118.0)]);
+        // A picture with words added: nothing for the template to take.
+        let picture = slide(vec![text("Words added in Edit", 72.0, true)]);
+        assert_eq!(shown(&t.apply_keeping_added(&picture)), [("Words added in Edit".to_string(), 72.0)]);
+        assert_eq!(shown(&t.apply(&picture)), [("Words added in Edit".to_string(), 118.0)]);
+
+        // The song's words keep going in their own box when a slide like this one is its look.
+        let mut look = Doc::new("Look");
+        look.slides.push(doc::Slide { boxes: vec![text("Lyrics", 80.0, false), text("Text", 72.0, true)], ..doc::Slide::blank(look.size) });
+        assert_eq!(scripture::doc_roles(&look.slides[0]), (Some(0), None));
+        look.slides[0].boxes.remove(0);
+        assert_eq!(scripture::doc_roles(&look.slides[0]).0, Some(0), "the only box left takes them");
     }
 
     #[test]

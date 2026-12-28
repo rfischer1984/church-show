@@ -70,20 +70,20 @@ impl Plan {
         Duration::from_secs(own.unwrap_or(self.every).into())
     }
 
-    /// The slide after `shown`, and whether the loop starts over with it. None: it stays on this one.
-    fn next(&self, shown: usize, roll: usize) -> Option<(usize, bool)> {
+    /// The slide after `shown` (the first after the last). None: it stays on this one.
+    fn next(&self, shown: usize, roll: usize) -> Option<usize> {
         let round: Vec<usize> = self.slides.iter().filter(|s| s.1.is_some()).map(|s| s.0).collect();
         if self.opts.shuffle && round.len() > 1 {
             let others: Vec<usize> = round.into_iter().filter(|i| *i != shown).collect();
-            return Some((others[roll % others.len()], false));
+            return Some(others[roll % others.len()]);
         }
         let first = *round.first()?;
-        let Some(at) = round.iter().position(|i| *i == shown) else { return Some((first, false)) };
+        let Some(at) = round.iter().position(|i| *i == shown) else { return Some(first) };
         match (round.get(at + 1), self.opts.at_end) {
-            (Some(n), _) => Some((*n, false)),
+            (Some(n), _) => Some(*n),
             (None, 1) => None,
-            (None, 2) => self.after.map(|n| (n, false)),
-            (None, _) => Some((first, true)),
+            (None, 2) => self.after,
+            (None, _) => Some(first),
         }
     }
 }
@@ -99,13 +99,6 @@ pub struct Main {
     pub self_timed: bool,
     /// The video that's up: seconds in, and its length.
     pub video: Option<(f64, f64)>,
-}
-
-/// Where Main goes next.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Step {
-    pub to: usize,
-    pub started_over: bool,
 }
 
 /// The section going round.
@@ -157,8 +150,8 @@ impl Loop {
         }
     }
 
-    /// `clock` is the time of day (Unix seconds), `roll` any number (picks the slide when shuffling).
-    pub fn tick(&mut self, now: Instant, clock: i64, main: Main, roll: usize) -> Option<Step> {
+    /// The slide Main goes to now, if it's time. `clock` is the time of day (Unix seconds), `roll` any number (picks the slide when shuffling).
+    pub fn tick(&mut self, now: Instant, clock: i64, main: Main, roll: usize) -> Option<usize> {
         // Picked by hand.
         if main.at != self.shown {
             self.show(main.at, now);
@@ -172,18 +165,18 @@ impl Loop {
             && self.plan.start.is_some_and(|t| clock >= t)
             && let Some(to) = self.plan.after
         {
-            return Some(Step { to, started_over: false });
+            return Some(to);
         }
         if !self.plan.advance || main.self_timed || self.video_playing(now, main.video) || self.due.is_none_or(|t| now < t) {
             return None;
         }
-        let Some((to, started_over)) = self.plan.next(self.shown, roll) else {
+        let Some(to) = self.plan.next(self.shown, roll) else {
             self.due = None;
             return None;
         };
         let moves = to != self.shown;
         self.show(to, now);
-        moves.then_some(Step { to, started_over })
+        moves.then_some(to)
     }
 
     /// A video plays to its end first (once, if it repeats), and the next slide is due then.
@@ -242,7 +235,6 @@ mod tests {
         now: Instant,
         clock: i64,
         roll: usize,
-        restarts: usize,
     }
 
     impl Show {
@@ -250,7 +242,7 @@ mod tests {
             let mut plan = Plan::of(l, &slides(l), at).expect("a loop");
             plan.start = Some(START);
             let now = Instant::now();
-            Show { run: Loop::new(plan, at, now), main: Main { at, held: false, self_timed: false, video: None }, now, clock: START - 3600, roll: 0, restarts: 0 }
+            Show { run: Loop::new(plan, at, now), main: Main { at, held: false, self_timed: false, video: None }, now, clock: START - 3600, roll: 0 }
         }
         fn run(&mut self, secs: f64) -> Vec<usize> {
             let mut went = Vec::new();
@@ -260,11 +252,10 @@ mod tests {
                     *pos = (*pos + 0.1).min(*len);
                 }
                 self.roll += 1;
-                if let Some(s) = self.run.tick(self.now, self.clock, self.main, self.roll) {
-                    self.main.at = s.to;
+                if let Some(to) = self.run.tick(self.now, self.clock, self.main, self.roll) {
+                    self.main.at = to;
                     self.main.video = None;
-                    self.restarts += usize::from(s.started_over);
-                    went.push(s.to);
+                    went.push(to);
                 }
             }
             went
@@ -282,7 +273,6 @@ mod tests {
         let mut s = Show::new(&service(), 0);
         assert_eq!(s.run(9.0), NOWHERE);
         assert_eq!(s.run(22.0), [1, 2, 0]);
-        assert_eq!(s.restarts, 1);
     }
 
     #[test]
@@ -311,7 +301,6 @@ mod tests {
         set(&mut l, 0, "at_end", 2);
         let mut s = Show::new(&l, 2);
         assert_eq!(s.run(10.5), [3]);
-        assert_eq!(s.restarts, 0);
     }
 
     #[test]

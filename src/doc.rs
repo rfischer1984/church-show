@@ -146,6 +146,9 @@ pub struct TBox {
     /// reference); empty = decided automatically.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
+    /// Added in Edit to an item in a service: a section's, lane's or Main's template leaves it where it is, as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
 }
 /// Resizes a box (place, margins and text) by kx × ky; text by the smaller one.
 fn scale_box(b: &mut TBox, kx: f32, ky: f32) {
@@ -387,6 +390,7 @@ impl TBox {
                 _ => FitMode::None,
             },
             paragraphs: self.paragraphs.iter().map(|p| p.to_rtf()).collect(),
+            added: self.added,
         }
     }
 
@@ -408,6 +412,7 @@ impl TBox {
             align: align.into(),
             paragraphs: vec![],
             role: String::new(),
+            added: false,
         }
     }
 }

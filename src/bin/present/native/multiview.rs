@@ -510,6 +510,7 @@ pub(super) fn test_step(ws: &Workspace, what: &str, v: &str) {
                 w.invoke_move_tile(a.parse().unwrap_or(0), b.parse().unwrap_or(0));
             }
         }
+        "clear" => w.invoke_act(v.into(), "clear".into()),
         "snap" => {
             if let Ok(px) = w.window().take_snapshot() {
                 let _ = image::RgbaImage::from_raw(px.width(), px.height(), px.as_bytes().to_vec()).map(|img| img.save(v));

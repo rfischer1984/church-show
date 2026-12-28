@@ -583,7 +583,7 @@ pub fn check(src: &str, env: &mut Env) -> Report {
         sound_ready,
         match worded { 0 => "No slides with words.".into(), 1 => "The words fit on the 1 slide.".into(), n => format!("The words fit on all {n} slides.") },
         if fonts.is_empty() { "No fonts to check.".into() } else { "The fonts in this service are installed.".into() },
-        match passages { 0 => "No Bible passages.".into(), 1 => "The passage's Bible is installed.".into(), n => format!("The Bibles for all {n} passages are installed.") },
+        match passages { 0 => "No Bible passages to look up.".into(), 1 => "The passage's Bible is installed.".into(), n => format!("The Bibles for all {n} passages are installed.") },
         if seen.is_empty() { "No templates.".into() } else { "Every template is on this computer.".into() },
         sync_ready,
         computer_ready,

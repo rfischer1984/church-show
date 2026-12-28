@@ -427,7 +427,7 @@ fn apply_lane_template(lane: &crate::oplist::Lane, slides: &mut [Slide]) {
     let path = if lane.template.is_empty() { crate::lanelist::template(&lane.lane) } else { lane.template.clone() };
     if let Some(t) = section_template(&path) {
         for s in slides.iter_mut().filter(|s| takes_template(s)) {
-            restyle(s, Some(&t), &crate::settings::ScreenLook::default());
+            restyle(s, Some(&t), &crate::settings::ScreenLook::default(), true);
         }
     }
 }
@@ -492,7 +492,7 @@ pub(crate) fn load_template_choice(path: &str) -> Option<churchshow::looks::Temp
 pub(crate) fn with_template(slides: &[Slide], t: &churchshow::looks::Template) -> Vec<Slide> {
     let mut slides = slides.to_vec();
     for s in slides.iter_mut().filter(|s| takes_template(s)) {
-        restyle(s, Some(t), &crate::settings::ScreenLook::default());
+        restyle(s, Some(t), &crate::settings::ScreenLook::default(), true);
     }
     slides
 }
@@ -524,7 +524,12 @@ pub(crate) fn song_has_own_look(src: &str) -> bool {
     src.strip_prefix("song:")
         .and_then(|j| serde_json::from_str::<SongSpec>(j).ok())
         .and_then(|spec| spec.template)
-        .is_some_and(|t| Path::new(&t).parent().and_then(Path::file_name).is_some_and(|d| d == churchshow::library::SERVICE_CLIPS_FOLDER))
+        .is_some_and(|t| {
+            let t = Path::new(&t);
+            // A team's service keeps its copy with the team's files, under a code.
+            t.parent().and_then(Path::file_name).is_some_and(|d| d == churchshow::library::SERVICE_CLIPS_FOLDER)
+                || (crate::teams::is_cache_path(t) && churchshow::doc::Doc::load(t).is_ok_and(|d| churchshow::library::is_service_clip(&d)))
+        })
 }
 
 /// Each section's template (heading field "template") restyles the slides of its items on Main. An item
@@ -551,7 +556,7 @@ fn apply_section_templates(list: &crate::oplist::List, slides: &mut [Slide]) {
         // A section template that isn't on this computer (removed, or set on another one) falls back to Main's.
         let main = main.as_str();
         if let Some(t) = loaded.entry(path).or_insert_with(|| section_template(path).or_else(|| (path != NO_TEMPLATE && path != main).then(|| section_template(main)).flatten())) {
-            restyle(s, Some(t), &crate::settings::ScreenLook::default());
+            restyle(s, Some(t), &crate::settings::ScreenLook::default(), true);
         }
     }
 }
@@ -788,7 +793,7 @@ pub fn download_cloud_media(slides: &[Slide]) {
 pub fn apply_look(slides: &mut [Slide], look: &crate::settings::ScreenLook) {
     let tpl = load_template(look);
     for s in slides.iter_mut() {
-        restyle(s, tpl.as_ref().filter(|_| takes_template(s)), look);
+        restyle(s, tpl.as_ref().filter(|_| takes_template(s)), look, false);
     }
 }
 
@@ -820,7 +825,8 @@ fn load_template(look: &crate::settings::ScreenLook) -> Option<churchshow::looks
     })
 }
 
-fn restyle(s: &mut Slide, tpl: Option<&churchshow::looks::Template>, look: &crate::settings::ScreenLook) {
+/// `added`: boxes added in Edit stay (a section's, lane's or Main's template), or only the item's words show (a screen's).
+fn restyle(s: &mut Slide, tpl: Option<&churchshow::looks::Template>, look: &crate::settings::ScreenLook, added: bool) {
     use churchshow::scene::Paint;
     {
         if !look.media {
@@ -828,7 +834,7 @@ fn restyle(s: &mut Slide, tpl: Option<&churchshow::looks::Template>, look: &crat
         }
         let Some(sc) = &mut s.scene else { return };
         if let Some(t) = &tpl {
-            *sc = t.apply(sc);
+            *sc = if added { t.apply_keeping_added(sc) } else { t.apply(sc) };
             // A picture or video behind the slide stays visible: the template's own fill would hide it.
             if s.media.as_ref().is_some_and(|m| m.kind != churchshow::media::MediaKind::Audio) {
                 sc.background = None;

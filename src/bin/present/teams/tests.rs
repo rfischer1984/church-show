@@ -1048,3 +1048,46 @@ fn a_file_keeps_its_name_and_a_services_own_copy_is_edited_in_place() {
     workspace.queue_changes(&cache, &[before], &[twice]).unwrap();
     assert!(!workspace.edits_alone(path(&workspace.lists[&id].items[2])));
 }
+
+#[test]
+fn a_shared_picture_keeps_its_ending_and_one_that_lost_it_opens_again() {
+    let sandbox = Sandbox::new();
+    let picture = sandbox.0.join("02-Evergreen.png");
+    image::DynamicImage::new_rgb8(2, 2).save(&picture).unwrap();
+    let mut list = sample();
+    list.items.push(Entry::new("02-Evergreen", &format!("media:{}", picture.display())));
+    let id = list.id.clone();
+    let cache = sandbox.0.join("cache");
+    let mut workspace = open(&cache, scope("anna", "one"));
+    workspace.queue_new(&cache, "worship", list).unwrap();
+    let shown = |workspace: &cache::Workspace| PathBuf::from(workspace.lists[&id].items[1].src.strip_prefix("media:").unwrap());
+    let code = shown(&workspace).file_stem().unwrap().to_string_lossy().into_owned();
+    let add_section = |workspace: &mut cache::Workspace, name: &str| {
+        let before = workspace.lists[&id].clone();
+        let mut after = before.clone();
+        after.items.push(section(name));
+        workspace.queue_changes(&cache, &[before], &[after]).unwrap();
+    };
+    let stored = |workspace: &cache::Workspace| workspace.state.pending[&id].following.back().unwrap_or(&workspace.state.pending[&id].first).body.as_ref().unwrap().files[&code].name.clone();
+    let set = |workspace: &mut cache::Workspace, name: &str| {
+        let mut state = workspace.state.clone();
+        let queue = state.pending.get_mut(&id).unwrap();
+        for edit in std::iter::once(&mut queue.first).chain(&mut queue.following) {
+            edit.body.as_mut().unwrap().files.get_mut(&code).unwrap().name = name.into();
+        }
+        workspace.commit(state).unwrap();
+        workspace.reproject();
+    };
+
+    // The file's code (before 0.89.2), or a name with no ending (0.89.2 and 0.89.3).
+    for damaged in [format!("{code}.png"), code.clone(), "02-Evergreen".into(), "St.Paul".into()] {
+        set(&mut workspace, &damaged);
+        assert_eq!(shown(&workspace).extension().unwrap(), "png", "{damaged}");
+        assert!(crate::deck::load(&workspace.lists[&id].items[1].src).is_ok(), "{damaged}");
+        // Any later change puts the name right for everyone.
+        add_section(&mut workspace, "Closing");
+        let right = if damaged == "St.Paul" { "St.Paul.png" } else { "02-Evergreen.png" };
+        assert_eq!(stored(&workspace), right, "{damaged}");
+        assert!(crate::deck::load(&workspace.lists[&id].items[1].src).is_ok(), "{damaged}");
+    }
+}

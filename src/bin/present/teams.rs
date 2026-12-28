@@ -572,7 +572,19 @@ fn shared_name(path: &Path) -> Option<String> {
 
 /// A media file's name as people know it: "02-Christmas-Evergreen.jpg".
 pub fn media_name(path: &Path) -> String {
-    shared_name(path).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    use churchshow::media::MediaKind;
+    if let Some(name) = shared_name(path) {
+        return name;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let coded = is_cache_path(path) && path.file_stem().is_some_and(|s| s.len() == 64);
+    match MediaKind::of_path(path).filter(|_| coded) {
+        // Nobody knows its name any more: what it is, not its code.
+        Some(MediaKind::Image) => "Picture".into(),
+        Some(MediaKind::Video) => "Video".into(),
+        Some(MediaKind::Audio) => "Audio".into(),
+        None => name,
+    }
 }
 
 pub fn can_edit_file(path: &Path) -> bool {

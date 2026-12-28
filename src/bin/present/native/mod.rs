@@ -630,7 +630,7 @@ impl Bridge {
             let playback = matches!(ev, Ev::TeamChanged | Ev::TeamApplyLive | Ev::PersonalLibraryChanged);
             self.app.user_event(el, ev);
             if playback && let (Some(ws), Some(ui)) = (self.ws(), self.app.ui.as_ref()) {
-                teams::update_pending(&ws);
+                teams::update_pending(ui, &ws);
                 if !team_playback {
                     continue;
                 }

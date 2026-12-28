@@ -185,13 +185,13 @@ fn run(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &Proxy, act: 
         Act::Enter => enter(ui, ws, state),
         Act::Rename => {
             if !menus::library_action(ui, ws, state, &["Rename"]) {
-                say("Select a playlist or presentation in the library first.");
+                say("Select a service or presentation in the library first.");
             }
             true
         }
         Act::Trash => {
             if !menus::library_action(ui, ws, state, &["Remove", "Delete"]) {
-                say("Only Church Show presentations and your own playlists can be removed.");
+                say("Only Church Show presentations and your own services can be removed.");
             }
             true
         }
@@ -490,7 +490,7 @@ fn paste(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) -> bool {
             // Into the section or lane shown. A service shown whole asks which section.
             match super::services::target(state) {
                 Some(target) => super::places::add(ui, ws, state, &target, items),
-                None => ws.set_status("Open a playlist or service to paste into.".into()),
+                None => ws.set_status("Open a service to paste into.".into()),
             }
             true
         }

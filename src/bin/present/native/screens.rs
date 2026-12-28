@@ -661,6 +661,8 @@ pub(super) fn live_rows(ws: &Workspace, s: &serde_json::Value, main_name: &str, 
     let (main_what, main_lane) = match s["main_lane"].as_str() {
         Some("blank") => ("Blank (lane)".to_string(), true),
         Some(item) => (format!("{item} (lane)"), true),
+        // Cleared by itself while other screens show Main.
+        None if s["main_channel"].is_object() => ("Nothing showing".to_string(), false),
         None => (main_what, false),
     };
     rows.push(ScreenRow { id: crate::settings::MAIN_SCREEN.into(), name: main_name.into(), color: super::hex(main_color).unwrap_or_default(), what: format!("{main_what}{}", alert(!s["main_alert"].is_null())).into(), lane: main_lane });
@@ -722,7 +724,10 @@ fn set_screen_rows(ws: &Workspace, rows: Vec<ScreenRow>) {
 pub(super) fn alerts_menu(ui: &Arc<Ui>, ws: &Workspace, proxy: &Proxy, x: f32, y: f32) {
     let store = crate::alerts::read();
     let st = ui.native_state();
-    let mut items: Vec<(String, Option<menus::Then>)> = vec![("#Alert".into(), None)];
+    let mut items: Vec<(String, Option<menus::Then>)> = Vec::new();
+    if !store.kinds.is_empty() || !st["alert"].is_null() {
+        items.push(("#Alert".into(), None));
+    }
     for kind in store.kinds.iter().cloned() {
         let proxy = proxy.clone();
         let label = kind.name.clone();
@@ -746,7 +751,9 @@ pub(super) fn alerts_menu(ui: &Arc<Ui>, ws: &Workspace, proxy: &Proxy, x: f32, y
             let _ = proxy.send_event(Ev::AlertClear);
         }));
     }
-    items.push(menus::line());
+    if !items.is_empty() {
+        items.push(menus::line());
+    }
     items.push(("#Stage message".into(), None));
     for m in &store.stage_messages {
         let (proxy, seconds) = (proxy.clone(), store.stage_seconds);

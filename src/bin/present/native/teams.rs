@@ -1100,7 +1100,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         });
     }
     update(ui, ws, state);
-    update_pending(ws);
+    update_pending(ui, ws);
 }
 
 fn initials(name: &str) -> String {
@@ -1272,9 +1272,10 @@ fn show_copy_notice(ws: &Workspace, take: impl FnOnce() -> anyhow::Result<bool>)
 }
 
 /// Refreshes only after playback projection changes, including Apply and advancing live.
-pub(super) fn update_pending(ws: &Workspace) {
+pub(super) fn update_pending(ui: &Ui, ws: &Workspace) {
     let g = ws.global::<TeamsData>();
-    let pending = crate::team_live::pending_change();
+    // While the operator edits the item, what's new in it is their own: it goes up when they leave Edit.
+    let pending = crate::team_live::pending_change().filter(|id| ui.native_edit_service().as_ref() != Some(id));
     let text = pending.as_ref().map(|id| {
         let by = teams::service_info(id)
             .map(|view| view.updated_by)

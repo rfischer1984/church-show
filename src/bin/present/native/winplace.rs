@@ -47,6 +47,8 @@ fn place_soon(weak: slint::Weak<Workspace>, maximized: bool, placed: u32) {
             if maximized {
                 if !w.is_maximized() {
                     w.set_maximized(true);
+                } else {
+                    keep_restored_clear(w);
                 }
             } else if !w.is_maximized() {
                 keep_clear(w);
@@ -110,6 +112,37 @@ fn keep_clear(w: &winit::window::Window) {
         let to = fit(r(info.rcWork), r(at));
         if to != r(at) {
             let _ = SetWindowPos(h, None, to.0, to.1, to.2, to.3, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// The place a maximized window goes back to, kept clear of the taskbar the same way.
+#[cfg(windows)]
+fn keep_restored_clear(w: &winit::window::Window) {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, SetWindowPlacement, WINDOWPLACEMENT};
+    let Some(h) = handle(w) else { return };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut first = info;
+    let mut place = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: a live window of this process, and structures of the right size.
+    unsafe {
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            || !GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut first).as_bool()
+            || GetWindowPlacement(h, &mut place).is_err()
+        {
+            return;
+        }
+        // Windows counts this place from the corner of the main display's free area.
+        let (dx, dy) = (first.rcWork.left - first.rcMonitor.left, first.rcWork.top - first.rcMonitor.top);
+        let (work, at) = (info.rcWork, place.rcNormalPosition);
+        let area = (work.left - dx, work.top - dy, work.right - work.left, work.bottom - work.top);
+        let was = (at.left, at.top, at.right - at.left, at.bottom - at.top);
+        let to = fit(area, was);
+        if to != was {
+            place.rcNormalPosition = RECT { left: to.0, top: to.1, right: to.0 + to.2, bottom: to.1 + to.3 };
+            let _ = SetWindowPlacement(h, &place);
         }
     }
 }

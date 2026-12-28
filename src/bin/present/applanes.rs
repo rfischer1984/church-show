@@ -331,9 +331,10 @@ impl App {
         self.channels.iter().any(|c| self.lanes.has(&c.id) && c.slide_up())
     }
 
-    /// A screen is cleared (and its lane ends). The main screen with no lane playing clears Main's slide.
+    /// A screen is cleared (and its lane ends), and the others don't change. A main screen in no lane is Main itself:
+    /// its slide is cleared.
     pub(crate) fn screen_clear(&mut self, id: &str) {
-        if id == MAIN_SCREEN && !self.lanes.has(MAIN_SCREEN) {
+        if id == MAIN_SCREEN && !self.channels.iter().any(|c| c.id == MAIN_SCREEN) {
             // Video trivia counts as media: Clear on the main screen takes it down too.
             return self.cmd(if self.trivia_up() { Cmd::ClearMedia } else { Cmd::ClearSlide });
         }
@@ -341,6 +342,9 @@ impl App {
         let main = self.main_state_for(id);
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
             c.hold_clear(&mut self.renderer, main);
+        }
+        if id == MAIN_SCREEN {
+            self.redraw_main();
         }
         self.extras_changed();
     }

@@ -1533,14 +1533,14 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     let Some(list) = src.strip_prefix("op:").map(str::to_string) else { return };
     let Ok((_, _, slides)) = ui.native_deck(&src) else { return };
     let i = if i < slides.len() { i } else { 0 };
-    let Some(slide) = slides.get(i).cloned() else { return ws.set_status("This playlist is empty.".into()) };
+    let Some(slide) = slides.get(i).cloned() else { return ws.set_status("There are no slides here yet.".into()) };
     let stored = super::playlists::listed_items(&ui.native_library(), &list);
     let nth = {
         let mut seen = HashSet::new();
         slides.iter().filter(|s| s.source == slide.source && seen.insert(s.item)).position(|s| s.item == slide.item).unwrap_or(0)
     };
     let Some((k, it)) = stored.iter().enumerate().filter(|(_, e)| e["src"].as_str() == Some(slide.source.as_str())).nth(nth).map(|(k, e)| (k, e.clone())) else {
-        return ws.set_status("This item has changed — choose the playlist again.".into());
+        return ws.set_status("This item has changed. Select it again, then try once more.".into());
     };
     // Which of the item's own slides (counted from the slide picked, not by id: the same
     // presentation can be in the playlist twice).
@@ -1596,9 +1596,13 @@ pub(super) fn edit_slide_as(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     let song = item_src.starts_with("song:");
     if service && (how == SlideEdit::Look || (how == SlideEdit::Copy && song)) {
         if let Some(look) = item_look(&it).filter(|t| ui.native_is_service_clip(std::path::Path::new(t)) && service_clips::edits_as_is(ui, t)) {
-            return super::open_editor(ui, ws, state, &format!("file:{look}"), 0, None);
+            let look = format!("file:{look}");
+            if ui.native_edit_open(&look).is_ok() {
+                ui.native_edit_sample(&item_src, local);
+            }
+            return super::open_editor(ui, ws, state, &look, 0, None);
         }
-        let path = match ui.native_look_of(&item_src, &name) {
+        let path = match ui.native_look_of(&item_src, &name, local) {
             Ok(path) => path,
             Err(e) => return super::fail(ws, format!("Can't edit the look of “{name}”: {e}")),
         };

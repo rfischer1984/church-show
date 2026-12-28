@@ -112,6 +112,7 @@ pub(super) fn map(p: &Press, c: &Ctx) -> Option<Act> {
     if c.overlay {
         return match (p.ctrl, letter) {
             (true, Some('w')) => Some(Act::Close),
+            (true, Some('q')) if !p.alt => Some(Act::Menu("quit")),
             _ if is(p.text, Key::F1) || (p.ctrl && letter == Some('/')) => Some(Act::Sheet),
             _ => None,
         };
@@ -185,6 +186,7 @@ fn ctrl_act(p: &Press, letter: Option<char>) -> Option<Act> {
         'k' => Some(Act::Scripture),
         'l' => Some(Act::Lyrics),
         'w' => Some(Act::Close),
+        'q' if !p.alt => Some(Act::Menu("quit")),
         '=' | '+' => Some(Act::Bigger),
         '-' | '_' => Some(Act::Smaller),
         '0' => Some(Act::Normal),
@@ -216,7 +218,7 @@ const SHEET: &[(&str, &str, &str)] = &[
     ("Slides", "Ctrl+Alt+Arrows", "Move the selected slides one place"),
     ("Slides", "Ctrl+C", "Copy slides (or a song or presentation in the library)"),
     ("Slides", "Ctrl+X", "Cut slides"),
-    ("Slides", "Ctrl+V", "Paste slides, onto a playlist or service, or a picture into pictures and videos"),
+    ("Slides", "Ctrl+V", "Paste slides, into a service, or a picture into pictures and videos"),
     ("Slides", "Ctrl+D", "Duplicate the selected slides"),
     ("Slides", "Delete", "Remove the selected slides (Undo brings them back)"),
     ("Slides", "Alt-drag", "Drop a copy instead of moving"),
@@ -242,7 +244,7 @@ const SHEET: &[(&str, &str, &str)] = &[
     ("Windows", "Ctrl+W", "Close the window or panel you're in"),
     ("Windows", "Ctrl+,", "Settings"),
     ("Windows", "F1", "This sheet"),
-    ("Windows", "Alt+F4", "Quit (asks first only if something is on a screen)"),
+    ("Windows", "Ctrl+Q  /  Alt+F4", "Quit (asks first only if something is on a screen)"),
 ];
 
 /// Where a Mac's keys aren't just the Windows ones with symbols.
@@ -251,7 +253,7 @@ const MAC: &[(&str, &str)] = &[
     ("Delete", "⌫"),
     ("F2", "Return"),
     ("F1", "⌘/"),
-    ("Alt+F4", "⌘Q"),
+    ("Ctrl+Q  /  Alt+F4", "⌘Q"),
     ("Ctrl+C  /  X  /  V", "⌘C  /  X  /  V"),
     ("Ctrl+=  /  Ctrl+-  /  Ctrl+0", "⌘=  /  ⌘-  /  ⌘0"),
     ("Ctrl+1  /  Ctrl+2", "⌘1  /  ⌘2"),
@@ -382,6 +384,9 @@ mod tests {
         assert_eq!(p("k", false, false), Some(Act::Scripture));
         assert_eq!(p("l", false, false), Some(Act::Lyrics));
         assert_eq!(p("w", false, false), Some(Act::Close));
+        assert_eq!(p("q", false, false), Some(Act::Menu("quit")));
+        // AltGr+Q types "@" on some keyboards.
+        assert_eq!(p("q", false, true), None);
         assert_eq!(p("1", false, false), Some(Act::Menu("mode_show")));
         // And with the window's own keys they all work.
         assert_eq!(press("d", true, false, false), Some(Act::Duplicate));
@@ -401,6 +406,7 @@ mod tests {
         let c = Ctx { editing: false, overlay: true, plain_focus: true, area_claimed: true };
         let p = |t: &str, ctrl| map(&Press { text: t, ctrl, shift: false, alt: false }, &c);
         assert_eq!(p("w", true), Some(Act::Close));
+        assert_eq!(p("q", true), Some(Act::Menu("quit")));
         assert_eq!(p("n", true), None);
         assert_eq!(p(&k(Key::F1), false), Some(Act::Sheet));
     }

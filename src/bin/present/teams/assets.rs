@@ -68,6 +68,23 @@ fn extension(name: &str) -> &str {
         .unwrap_or("bin")
 }
 
+/// The ending of `name` if it is one Church Show opens ("jpg", "mp4", "bcog"), so "02-Evergreen" and "St.Paul" have none.
+pub(super) fn known_ending(name: &str) -> Option<&str> {
+    let path = Path::new(basename(name));
+    (churchshow::media::is_media_file(path) || doc::is_native_path(path)).then(|| extension(name))
+}
+
+/// The ending a file from the Team Library needs to open. A name saved without one (0.89.2 and 0.89.3 did that)
+/// gets it from the file itself.
+pub(super) fn ending(root: &Path, hash: &str, name: &str) -> String {
+    if let Some(known) = known_ending(name) {
+        return known.to_owned();
+    }
+    let mut head = [0u8; 16];
+    let read = blob_path(root, hash).ok().and_then(|p| File::open(p).ok()).and_then(|mut f| f.read(&mut head).ok()).unwrap_or(0);
+    churchshow::media::ending_of(&head[..read]).unwrap_or_else(|| extension(name)).to_owned()
+}
+
 pub(super) fn service_dir(root: &Path, service_id: &str) -> PathBuf {
     root.join("render").join(sha(service_id.as_bytes()))
 }
@@ -601,7 +618,7 @@ impl Import<'_> {
                 .context("The Team Library cache path is not valid text.")?
                 .to_owned());
         }
-        let path = dir.join(format!("{hash}.{}", extension(&info.name)));
+        let path = dir.join(format!("{hash}.{}", ending(self.cache, hash, &info.name)));
         if !path.is_file() {
             // Keep the download separate from the file handed to playback.
             let temp = path.with_extension(doc::new_id());

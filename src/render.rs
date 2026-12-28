@@ -1246,7 +1246,7 @@ mod tests {
         let style = Style { font: "Helvetica".into(), size: 72.0, color: super::Rgba(1.0, 1.0, 1.0, 1.0), bold: false, italic: false, script: Default::default() };
         let paragraphs = (0..lines).map(|i| Paragraph { align: Default::default(), runs: vec![Run { text: format!("Line {i} of the words"), style: style.clone() }] }).collect();
         let r = Rect { x: 160.0, y: 800.0, w: 1600.0, h: 200.0 };
-        Scene { width: 1920.0, height: 1080.0, background: None, boxes: vec![TextBox { bounds: r, text_rect: r, fill: None, opacity: 1.0, valign: Default::default(), fit, paragraphs }] }
+        Scene { width: 1920.0, height: 1080.0, background: None, boxes: vec![TextBox { bounds: r, text_rect: r, fill: None, opacity: 1.0, valign: Default::default(), fit, paragraphs, added: false }] }
     }
 
     #[test]

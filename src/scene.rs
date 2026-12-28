@@ -66,6 +66,20 @@ pub struct TextBox {
     pub valign: VAlign,
     pub fit: FitMode,
     pub paragraphs: Vec<Paragraph>,
+    /// Added in Edit to an item in a service (see `doc::TBox::added`).
+    pub added: bool,
+}
+
+impl TextBox {
+    /// The box on a slide of another size: place by kx × ky, text by the smaller one.
+    pub fn scale(&mut self, kx: f32, ky: f32) {
+        for r in [&mut self.bounds, &mut self.text_rect] {
+            (r.x, r.y, r.w, r.h) = (r.x * kx, r.y * ky, r.w * kx, r.h * ky);
+        }
+        for run in self.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            run.style.size *= kx.min(ky);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

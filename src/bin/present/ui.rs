@@ -1284,9 +1284,9 @@ impl Ui {
     }
     /// An item's own look (Edit Look…): a one-slide service clip, its first slide with words in the look
     /// it has now. The item uses it as its template, so its words still come from the song or presentation.
-    /// `item_src` is a "song:" source or a presentation; `template` is the look it shows now, if any.
+    /// `item_src` is a "song:" source or a presentation; `at` is the slide whose words show while it's edited.
     #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_look_of(&self, item_src: &str, name: &str) -> anyhow::Result<PathBuf> {
+    pub(crate) fn native_look_of(&self, item_src: &str, name: &str, at: usize) -> anyhow::Result<PathBuf> {
         let mut doc = if let Some(j) = item_src.strip_prefix("song:") {
             crate::deck::song_doc(&serde_json::from_str(j)?)?
         } else if let Some(p) = item_src.strip_prefix("file:") {
@@ -1294,7 +1294,8 @@ impl Ui {
         } else {
             anyhow::bail!("only songs and presentations have a look to edit");
         };
-        let at = doc.slides.iter().position(|s| s.boxes.iter().any(|b| !b.text().trim().is_empty()))
+        let words = |s: &churchshow::doc::Slide| s.boxes.iter().any(|b| !b.text().trim().is_empty());
+        let at = Some(at).filter(|i| doc.slides.get(*i).is_some_and(words)).or_else(|| doc.slides.iter().position(words))
             .ok_or_else(|| anyhow::anyhow!("it has no slide with words, so there's no look to set"))?;
         let mut slide = doc.slides.swap_remove(at);
         slide.group = None;
@@ -2283,6 +2284,7 @@ impl Ui {
         let Some(e) = g.as_mut() else { return Err((409, "nothing open for editing".into())) };
         Self::require_team_edit(&e.doc.path).map_err(|err| (403, err.to_string()))?;
         let before = e.doc.doc.clone();
+        let in_service = churchshow::library::is_service_clip(&before) || crate::teams::is_cache_path(&e.doc.path);
         let d = &mut e.doc.doc;
         let res: anyhow::Result<serde_json::Value> = match what {
             "text" => d.set_text(&r.cue, r.element, r.text.as_deref().unwrap_or("")).map(|_| serde_json::json!({})),
@@ -2358,6 +2360,12 @@ impl Ui {
         };
         match res {
             Ok(mut v) => {
+                if matches!(what, "addtext" | "addpicture" | "pastebox" | "duplicatebox")
+                    && let Some(i) = v["element"].as_u64()
+                    && let Some(b) = e.doc.doc.slides.iter_mut().find(|s| s.id == r.cue).and_then(|s| s.boxes.get_mut(i as usize)) {
+                        // In a service it stays as Edit shows it, whatever template the section or Main has.
+                        b.added = in_service;
+                    }
                 e.steps.changed(what, &r.cue, r.element, before);
                 e.dirty = true;
                 e.version += 1;
@@ -2378,6 +2386,23 @@ impl Ui {
         }
     }
 
+    /// A song's look is open in Edit: it shows the words of the song's slide `at` (they come from the song, so this
+    /// isn't a change to save).
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_edit_sample(&self, song_src: &str, at: usize) {
+        let words = (|| {
+            let doc = crate::deck::song_doc(&serde_json::from_str(song_src.strip_prefix("song:")?).ok()?).ok()?;
+            let slide = doc.slides.get(at)?;
+            Some(slide.boxes[churchshow::scripture::doc_roles(slide).0?].text())
+        })();
+        let mut open = self.edit.lock().unwrap();
+        if let (Some(words), Some(e)) = (words, open.as_mut().filter(|e| !e.dirty))
+            && let Some(slide) = e.doc.doc.slides.first()
+            && let (Some(main), id) = (churchshow::scripture::doc_roles(slide).0, slide.id.clone())
+            && e.doc.doc.set_text(&id, main, &words).is_ok() {
+                e.version += 1;
+            }
+    }
     /// For the native workspace: open a presentation for editing, change it, save it.
     #[cfg(feature = "native-workspace")]
     pub(crate) fn native_edit_open(&self, src: &str) -> anyhow::Result<serde_json::Value> {
@@ -2461,6 +2486,12 @@ impl Ui {
             let _ = self.proxy.send_event(Ev::Reload(src));
         }
         Ok(())
+    }
+    /// The team service whose slides are open in Edit.
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_edit_service(&self) -> Option<String> {
+        let path = self.edit.lock().unwrap().as_ref().map(|e| e.doc.path.clone()).filter(|p| crate::teams::is_cache_path(p))?;
+        crate::teams::service_of_file(&path)
     }
     /// Closes the edit session once its changes are saved.
     #[cfg(feature = "native-workspace")]

@@ -4,6 +4,24 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.4 alpha — 2026-12-28
+
+- Improved: The Next caption shows the item's name on one line and its slide count under it, so the count is no longer cut off.
+- Improved: A song opened in Edit shows the verse you selected.
+- Improved: Ctrl+Q quits Church Show on Windows.
+- Improved: The Add to Service menu shows Playlists only when you have a playlist. Hints and messages now say "service".
+- Improved: Check says "No Bible passages to look up" when a service's passages were edited and carry their own words.
+- Fixed an issue where adding a picture to a team service could make another picture in the service disappear. Pictures that already disappeared come back when you open the service in this version.
+- Fixed an issue where the last slide's words stayed on the screens over the next picture. Moving to a picture or video in a service now takes the words down.
+- Fixed an issue where a text box added in Edit to a song or a Bible passage didn't show on the slides.
+- Fixed an issue where a text box added in Edit showed much bigger on the screens, because it took the template's size.
+- Fixed an issue where Clear on the main window's tile in Multiview cleared every screen. It now clears that screen only.
+- Fixed an issue where a picture dropped at the end of a section went into another item.
+- Fixed an issue where your own edit to an item on the screens showed "changed this item" and Apply while you typed.
+- Fixed an issue where a window that was maximized went under the taskbar when you restored it.
+- Fixed an issue where a team picture's name showed as a long code in the Media box.
+- Fixed an issue where the Alerts menu showed a heading with nothing under it.
+
 ## 0.89.3 alpha — 2026-12-28
 
 - New: Every lane that has items starts when its section goes live, with Loop on or off, including the first time after Church Show opens. A lane you stop, or stop with Clear all, stays stopped until you click one of its tiles or go to another section.

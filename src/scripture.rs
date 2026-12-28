@@ -52,7 +52,9 @@ pub fn doc_roles(s: &crate::doc::Slide) -> (Option<usize>, Option<usize>) {
     // A box marked in the editor wins; then a telling name; then size. A box marked
     // for one role is never guessed for the other.
     let marked = |role: &str| s.boxes.iter().position(|b| b.role == role && !b.is_picture());
-    let open_for = |i: usize, other: &str| !s.boxes[i].is_picture() && s.boxes[i].role != other;
+    // A box added in Edit to an item in a service is never guessed, unless there's no other.
+    let only_added = s.boxes.iter().all(|b| b.added || b.is_picture());
+    let open_for = |i: usize, other: &str| !s.boxes[i].is_picture() && s.boxes[i].role != other && (only_added || !s.boxes[i].added);
     let named = |words: &[&str], other: &str| (0..s.boxes.len()).find(|i| open_for(*i, other) && words.iter().any(|w| s.boxes[*i].name.to_lowercase().contains(w)));
     let area = |i: usize| s.boxes[i].w * s.boxes[i].h;
     let verse = marked("body")

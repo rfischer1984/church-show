@@ -67,6 +67,36 @@ pub fn is_media_file(path: &Path) -> bool {
     MediaKind::of_path(path).is_some() || crate::pdfpages::is_pdf(path)
 }
 
+/// The file ending for a picture, video, sound or PDF whose name lost it, from the first bytes of the file.
+pub fn ending_of(head: &[u8]) -> Option<&'static str> {
+    let at = |i: usize, sign: &[u8]| head.get(i..i + sign.len()) == Some(sign);
+    Some(match () {
+        _ if at(0, b"\x89PNG") => "png",
+        _ if at(0, b"\xff\xd8\xff") => "jpg",
+        _ if at(0, b"GIF8") => "gif",
+        _ if at(0, b"BM") => "bmp",
+        _ if at(0, b"II*\0") || at(0, b"MM\0*") => "tiff",
+        _ if at(0, b"RIFF") && at(8, b"WEBP") => "webp",
+        _ if at(0, b"RIFF") && at(8, b"WAVE") => "wav",
+        _ if at(0, b"RIFF") && at(8, b"AVI ") => "avi",
+        _ if at(4, b"ftyp") && [&b"heic"[..], b"heix", b"mif1", b"msf1"].iter().any(|b| at(8, b)) => "heic",
+        _ if at(4, b"ftypM4A") => "m4a",
+        _ if at(4, b"ftypqt") || at(4, b"moov") || at(4, b"wide") => "mov",
+        _ if at(4, b"ftyp") => "mp4",
+        _ if at(0, b"\x1a\x45\xdf\xa3") => "mkv",
+        _ if at(0, b"\0\0\x01\xba") || at(0, b"\0\0\x01\xb3") => "mpg",
+        _ if at(0, b"\x30\x26\xb2\x75") => "wmv",
+        _ if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xf3") => "mp3",
+        _ if at(0, b"\xff\xf1") || at(0, b"\xff\xf9") => "aac",
+        _ if at(0, b"fLaC") => "flac",
+        _ if at(0, b"OggS") => "ogg",
+        _ if at(0, b"caff") => "caf",
+        _ if at(0, b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")) => "aiff",
+        _ if at(0, b"%PDF") => "pdf",
+        _ => return None,
+    })
+}
+
 /// The computer a Windows network path names (`\\\\server\\share\\…`, in any spelling), lower-cased. A device path
 /// Church Show never uses gives "?". None: a path on this computer. Reads only the text, never the disk.
 fn network_host(path: &Path) -> Option<String> {
