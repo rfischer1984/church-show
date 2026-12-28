@@ -1148,6 +1148,9 @@ fn drop_slides(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, t
                 None => {}
             }
         }
+        if super::drops::move_slides(ui, ws, state, &current, &cards, card, after, aim, copy) {
+            return;
+        }
         return super::drops::move_items(ui, ws, state, &current, &cards, card, after);
     }
     let path = match own {
@@ -1883,6 +1886,12 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 _ => false,
             };
             ws.set_drag_joins(joins);
+            // Slides with words go anywhere among their own group's slides, its start and end too.
+            let own = Some(()).filter(|_| item.0 == "slides").and_then(|()| {
+                let held: Vec<usize> = serde_json::from_str(&item.1).ok()?;
+                super::drops::held_group(&ui, state.borrow().current.as_deref()?, &held)
+            });
+            ws.set_drag_group(own.map_or(-1, |i| i as i32));
             ws.set_drop_src("".into());
             // The list was drawn again after the last drop: the box it aimed at can't say it's over.
             ws.set_box_aim("".into());
@@ -2216,12 +2225,22 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             ws.set_drop_on(false);
             ws.set_hover_card(-1);
             let Some(held) = dragged.borrow_mut().take() else { return };
-            // The label leaves the pointer first: saving the change can take a moment.
+            // The label leaves the pointer first, and a message says it's working: saving the change can take a moment.
             let (weak, land) = (weak.clone(), land.clone());
+            let busy = if matches!(held.0.as_str(), "slides" | "group" | "edit" | "lanetile") { "Moving…" } else { "Adding…" };
+            ws.set_status(if target.is_empty() { "" } else { busy }.into());
+            let let_go = std::time::Instant::now();
             slint::Timer::single_shot(Duration::from_millis(40), move || {
+                crate::slow("drop: waiting for the window", let_go);
+                let step = std::time::Instant::now();
                 if let Some(ws) = weak.upgrade() {
-                    land(ws, held, target, target_name, after, onto);
+                    land(ws.clone_strong(), held, target, target_name, after, onto);
+                    // Nothing changed, or a menu or question asks first.
+                    if ws.get_status() == busy {
+                        ws.set_status("".into());
+                    }
                 }
+                crate::slow("drop", step);
             });
         });
     }

@@ -8,6 +8,11 @@ Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0
 
 - New: Drop a picture or video on a slide with words, and a small menu asks where to use it: This Slide or Whole Group. Click away to cancel. A drop on the title bar still changes the whole group.
 - Improved: Remove Background on a slide takes the background off that slide only, also when it came from the whole group. Remove Group Background is in the Change Background menu.
+- Improved: A slide with words moves on its own when you drag it. Drop it between two slides of its group to change the order, in another group, or between two groups. A verse dragged out of a song is copied, and the song keeps it.
+- Improved: A drop that takes a moment says Adding… or Moving… until it's done.
+- Improved: When a step holds up the window, the log says which one and for how long.
+- Fixed an issue where dragging a verse to another place in its song or Bible passage did nothing.
+- Fixed an issue where the screens could change to another verse when a song on the screens got its own copy in the service. The words that are up stay up.
 
 ## 0.90.2 alpha — 2026-12-28
 

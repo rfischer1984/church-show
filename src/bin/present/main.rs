@@ -118,9 +118,11 @@ use churchshow::video::VideoPlayer;
 
 /// OPENPRESENTER_TIMING=1: logs when each screen shows a change (ms after it was asked for).
 static CHANGE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-/// OPENPRESENTER_STALLS=1 (for measuring): logs work on the window thread that took over 8 ms.
+/// Logs work the window waited for that took over a quarter second, so a slow computer's log says which step it was.
+/// OPENPRESENTER_STALLS=1 (for measuring): over 8 ms.
 pub(crate) fn slow(what: &str, t: Instant) {
-    if std::env::var_os("OPENPRESENTER_STALLS").is_some() && t.elapsed() > Duration::from_millis(8) {
+    let limit = if std::env::var_os("OPENPRESENTER_STALLS").is_some() { 8 } else { 250 };
+    if t.elapsed() > Duration::from_millis(limit) {
         eprintln!("slow: {what} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
 }
@@ -2658,7 +2660,13 @@ impl ApplicationHandler<Ev> for App {
                 slow(&self.0, self.1);
             }
         }
-        let _slow = Slow(format!("event {:?}", std::mem::discriminant(&ev)), Instant::now());
+        let _slow = Slow(match &ev {
+            Ev::Routes => "event Routes".into(),
+            Ev::TeamChanged => "event TeamChanged".into(),
+            Ev::PersonalLibraryChanged => "event PersonalLibraryChanged".into(),
+            Ev::Settings => "event Settings".into(),
+            ev => format!("event {:?}", std::mem::discriminant(ev)),
+        }, Instant::now());
         if self.terminating {
             #[cfg(target_os = "macos")]
             if let Ev::ProjectDialog { reply, .. } = ev {
@@ -3093,8 +3101,9 @@ fn same_items(old: &[deck::Slide], fresh: &[deck::Slide]) -> bool {
 }
 
 /// Where the live slide `index` of `old` is in `fresh` after its deck changed: in the same
-/// item (matched by source, the n-th copy to the n-th copy), by its id, else at the same
-/// place in that item. None when that item is gone.
+/// item (matched by source, the n-th copy to the n-th copy), by its id, by its words (a song the
+/// service got its own copy of has new ids), where it was dragged to, else at the same place in
+/// that item. None when that item is gone.
 fn follow_slide(old: &[deck::Slide], index: usize, fresh: &[deck::Slide]) -> Option<usize> {
     let s = old.get(index)?;
     // Which copy of its source this item is (a playlist can hold one presentation twice).
@@ -3115,7 +3124,22 @@ fn follow_slide(old: &[deck::Slide], index: usize, fresh: &[deck::Slide]) -> Opt
     {
         return Some(i);
     }
-    let offset = index - old.iter().position(|x| x.item == s.item)?;
+    let first = old.iter().position(|x| x.item == s.item)?;
+    let offset = index - first;
+    let same = |i: usize| !s.text.is_empty() && fresh[i].text == s.text;
+    if !range.get(offset).is_some_and(|&i| same(i)) {
+        // The n-th slide with these words (a chorus can come more than once).
+        let nth = old[first..index].iter().filter(|x| x.text == s.text).count();
+        let found: Vec<usize> = range.iter().copied().filter(|&i| same(i)).collect();
+        if let Some(&i) = found.get(nth).or(found.last()) {
+            return Some(i);
+        }
+        // Dragged out of its item: it's elsewhere, and no slide was deleted.
+        let had = old.iter().filter(|x| x.item == s.item).count();
+        if range.len() < had && fresh.len() >= old.len() && let Some(i) = (0..fresh.len()).find(|&i| same(i)) {
+            return Some(i);
+        }
+    }
     range.get(offset.min(range.len().saturating_sub(1))).copied()
 }
 
@@ -3607,6 +3631,24 @@ mod live_follow_tests {
         // New trivia questions (new ids): the same place in the same item.
         let reshuffled = vec![slide(0, "song", "a"), slide(0, "song", "b"), slide(1, "trivia", "x1"), slide(1, "trivia", "x2"), slide(2, "sermon", "s1"), slide(2, "sermon", "s2")];
         assert_eq!(follow_slide(&old, 3, &reshuffled), Some(3));
+    }
+
+    #[test]
+    fn the_live_words_stay_up_when_slides_are_dragged() {
+        let words = |item: usize, source: &str, uuid: &str, text: &str| Slide { text: text.into(), team_item_id: Some(format!("item-{item}")), ..slide(item, source, uuid) };
+        let old = vec![words(0, "song", "a", "Verse 1"), words(0, "song", "b", "Chorus"), words(0, "song", "c", "Verse 2"), words(0, "song", "d", "Chorus")];
+        // The service's own copy of the song has new ids.
+        let moved = vec![words(0, "file", "n3", "Verse 2"), words(0, "file", "n1", "Verse 1"), words(0, "file", "n2", "Chorus"), words(0, "file", "n4", "Chorus")];
+        assert_eq!(follow_slide(&old, 0, &moved), Some(1));
+        assert_eq!(follow_slide(&old, 1, &moved), Some(2), "the first chorus");
+        assert_eq!(follow_slide(&old, 3, &moved), Some(3), "the second chorus");
+        // Dragged out into a group of its own.
+        let out = vec![words(0, "file", "n1", "Verse 1"), words(0, "file", "n2", "Chorus"), words(0, "file", "n4", "Chorus"), words(1, "file", "m", "Verse 2")];
+        assert_eq!(follow_slide(&old, 2, &out), Some(3));
+        // Its words were edited, or it was deleted: the same place.
+        let edited = vec![words(0, "file", "n1", "New words"), words(0, "file", "n2", "Chorus"), words(0, "file", "n3", "Verse 2"), words(0, "file", "n4", "Chorus")];
+        assert_eq!(follow_slide(&old, 0, &edited), Some(0));
+        assert_eq!(follow_slide(&old, 0, &edited[1..]), Some(0));
     }
 
     #[test]

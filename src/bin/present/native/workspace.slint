@@ -1740,6 +1740,8 @@ export component Workspace inherits Window {
     in-out property <int> hover-card: -1;
     // Pictures or videos in hand (from Media, or a service's picture items): they can join an item's slides.
     in property <bool> drag-joins;
+    // The first card of the group the slides in hand are part of (-1: none, or whole groups).
+    in property <int> drag-group: -1;
     // A service item's box the pointer is in, off its cards: the drop target it means ("gap:<card>", a new
     // item before or after that item; "into:<card>", into its slides), its name, whether after, and the
     // item it joins (its first card; -1 none).
@@ -3031,7 +3033,7 @@ export component Workspace inherits Window {
                                         property <length> px: root.drag-x - self.absolute-position.x;
                                         property <length> py: root.drag-y - self.absolute-position.y;
                                         property <bool> near: self.visible && grid.inside && grid.card-drops && root.is-playlist && self.px >= -8px && self.px < self.width + 8px;
-                                        property <bool> joining: h.joins && root.drag-joins;
+                                        property <bool> joining: (h.joins && root.drag-joins) || (root.drag-from == "slides" && root.drag-group == h.card);
                                         property <int> zone: !self.near ? 0 : root.box-zone(self.py, self.height, h.span > 0, h.last-in-block, h.backs && root.drag-from == "media" && root.drag-count == 1);
                                         property <string> aim: self.zone == 0 ? "" : (self.zone == 4 ? "onto:" : self.zone == 3 && self.joining ? "into:" : "gap:") + h.card;
                                         function claim() {
@@ -3156,7 +3158,7 @@ export component Workspace inherits Window {
                                         // (between two items) rather than between two slides of the same item.
                                         property <bool> at-item-edge: self.zone == 1 ? s.item-start : (i + 1 >= root.slides.length || root.slides[i + 1].item-start);
                                         // Pictures in hand by an item that takes them: its edges join it too (its box holds them).
-                                        property <bool> joining: root.drag-joins && s.item-joins;
+                                        property <bool> joining: (root.drag-joins && s.item-joins) || (root.is-playlist && root.drag-from == "slides" && root.drag-group == s.item-head);
                                         property <bool> into-item: root.is-playlist && (self.zone == 1 || self.zone == 2) && (!self.at-item-edge || self.joining);
                                         // 0 none, 1 before, 2 after, 3 onto.
                                         property <int> zone: self.visible && grid.inside && grid.card-drops ? root.card-zone(self.px, self.py, self.width, self.height, root.slide-list-view, self.onto) : 0;

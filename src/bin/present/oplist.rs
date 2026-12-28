@@ -1432,8 +1432,12 @@ fn assign_ids(lists: &mut [List]) {
 
 /// Applies a workspace change to one library under the existing edit lock.
 pub fn update<T>(f: impl FnOnce(&mut Vec<List>) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let step = std::time::Instant::now();
     let _guard = LIST_LOCK.lock().unwrap();
+    crate::slow("service change: waiting for another change", step);
+    let step = std::time::Instant::now();
     let mut lists = read_personal_checked()?;
+    crate::slow("service change: reading services", step);
     let personal = lists.clone();
     append_team_lists(&mut lists);
     let team = lists[personal.len()..].to_vec();

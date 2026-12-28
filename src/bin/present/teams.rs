@@ -135,7 +135,9 @@ impl Store {
             .client_session()
             .context("Sign in to open a Team Library.")?;
         let changed = {
+            let waiting = std::time::Instant::now();
             let mut data = self.data.lock().unwrap();
+            crate::slow("team change: waiting for sync", waiting);
             ensure!(
                 data.session.as_ref() == Some(&session) && self.matches(&session),
                 "The Team Library account changed."

@@ -830,6 +830,144 @@ pub(super) fn all_whole(held: &[Held], count: impl Fn(usize) -> usize) -> bool {
     })
 }
 
+/// Whether these cards of the service shown are only part of a group, so they move on their own: the slides by
+/// group (`picked_slides`). None: whole groups, a playlist, or a group that can't be split (a PDF, a trivia game), which move as they are.
+fn splits(ui: &Ui, current: &str, cards: &[usize]) -> Option<Vec<(usize, Vec<usize>, usize)>> {
+    let id = current.strip_prefix("op:")?;
+    if !super::service_clips::edits_clips(id) {
+        return None;
+    }
+    let list = crate::oplist::find(id)?;
+    let picked = picked_slides(ui, current, cards).ok()?;
+    let by_slide = |p: usize| list.items.get(p).is_some_and(|e| menus::by_slide(&e.src));
+    let part = picked.iter().any(|(_, held, count)| held.len() < *count);
+    (part && picked.iter().all(|(p, ..)| by_slide(*p))).then_some(picked)
+}
+
+/// The first card of the group the slides in hand (`cards`) are part of, when it's one group: its box takes them, at
+/// its start and end too.
+pub(super) fn held_group(ui: &Ui, current: &str, cards: &[usize]) -> Option<usize> {
+    match splits(ui, current, cards)?.as_slice() {
+        [(_, held, _)] => Some(cards.iter().min()? - held.first()?),
+        _ => None,
+    }
+}
+
+/// Slides in hand (`cards`), some of them with words, let go by `card`: they move on their own, among their group's
+/// slides, into another group's, or between two groups as a group of their own. False when they don't (`splits`), so
+/// their whole groups move.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn move_slides(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], card: Option<usize>, after: bool, aim: Aim, copy: bool) -> bool {
+    let Some(picked) = splits(ui, current, cards) else { return false };
+    let own = held_group(ui, current, cards).zip(card.filter(|_| aim != Aim::Between)).and_then(|(first, c)| {
+        let (p, _, count) = picked.first()?;
+        (first..first + count).contains(&c).then_some((*p, c - first))
+    });
+    if let Some((pos, offset)) = own.or_else(|| inside_item(ui, current, card?, after, aim, false)) {
+        slides_into(ui, ws, state, current, &picked, pos, offset, after, copy);
+    } else if let Some(gap) = gap_for(ui, state, current, card, after) {
+        to_place(ui, ws, state, current, cards, current.strip_prefix("op:").unwrap_or_default(), Some(gap), copy);
+    }
+    true
+}
+
+/// The slide of a group of `n` that slides moving within it (`moving`) go by, and whether after it: the nearest one that
+/// stays put to slide `offset`, where they were let go (after or before it). None when all of them move.
+fn stays(n: usize, moving: &[usize], offset: usize, after: bool) -> Option<(usize, bool)> {
+    let gap = offset + usize::from(after);
+    let put = |i: &usize| !moving.contains(i);
+    (0..gap.min(n)).rev().find(put).map(|i| (i, true)).or_else(|| (gap..n).find(put).map(|i| (i, false)))
+}
+
+/// Slides of a service's groups (`picked`) into group `pos` by its slide `offset`, on the service's own copy of each
+/// group. A group left with no slides leaves the service, and a song keeps the slides taken to another group. One Undo.
+#[allow(clippy::too_many_arguments)]
+fn slides_into(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, picked: &[(usize, Vec<usize>, usize)], pos: usize, offset: usize, after: bool, copy: bool) {
+    let (mut files, mut made): (Vec<Copy>, Vec<String>) = (Vec::new(), Vec::new());
+    let result = (|| {
+        let gone = || anyhow::anyhow!("Those slides changed. Try again.");
+        let list = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).ok_or_else(gone)?;
+        let target = list.items.get(pos).ok_or_else(gone)?;
+        anyhow::ensure!(target.src.starts_with("song:") || takes_slides(&target.src), "“{}” can't take slides in the middle. Drop it before or after it instead.", target.name);
+        // Moved within the group, the slides themselves. The others come from a copy of their group made for this.
+        let within = |p: usize| p == pos && !copy;
+        let mut from: Vec<Option<(String, Vec<String>)>> = Vec::new();
+        for (p, held, _) in picked {
+            if within(*p) {
+                from.push(None);
+                continue;
+            }
+            let e = list.items.get(*p).ok_or_else(gone)?;
+            let path = ui.native_service_clip_of(&e.src, &e.name)?.display().to_string();
+            made.push(format!("file:{path}"));
+            let ids: Vec<String> = ui.native_deck(&format!("file:{path}"))?.2.iter().map(|s| s.uuid.clone()).collect();
+            from.push(Some((path, held.iter().map(|h| ids.get(*h).cloned()).collect::<Option<Vec<_>>>().ok_or_else(gone)?)));
+        }
+        let moving = picked.iter().find(|(p, ..)| within(*p)).map_or(&[][..], |(_, held, _)| held.as_slice());
+        let mut same = false;
+        let changed = change_copy(ui, target, |path, cues| {
+            let Some((at, mut after)) = stays(cues.len(), moving, offset, after) else {
+                same = true;
+                return Ok(());
+            };
+            let mut anchor = cues[at].clone();
+            for ((_, held, _), source) in picked.iter().zip(&from) {
+                let ids = match source {
+                    Some((path_from, ids)) => ui.native_pres_copy_slides(path, path_from, ids)?,
+                    None => held.iter().map(|h| cues.get(*h).cloned()).collect::<Option<Vec<_>>>().ok_or_else(gone)?,
+                };
+                let moved = ui.native_pres_move_slides(path, &ids, &anchor, after)?;
+                same = moved.is_none() && source.is_none() && picked.len() == 1;
+                anchor = ids.last().cloned().ok_or_else(gone)?;
+                after = true;
+            }
+            Ok(())
+        })?;
+        let mut new_src = vec![(pos, changed.clip.clone())];
+        files.push(changed);
+        if same {
+            return Ok(None);
+        }
+        let (mut leaving, mut kept) = (Vec::new(), copy);
+        for (p, held, count) in picked.iter().filter(|(p, ..)| *p != pos && !copy) {
+            let e = &list.items[*p];
+            if held.len() >= *count {
+                leaving.push(*p);
+            } else if e.src.starts_with("song:") {
+                kept = true;
+            } else {
+                let rest = change_copy(ui, e, |path, cues| {
+                    let out = held.iter().map(|h| cues.get(*h).cloned()).collect::<Option<Vec<_>>>().ok_or_else(gone)?;
+                    ui.native_pres_delete_slides(path, &out)
+                })?;
+                new_src.push((*p, rest.clip.clone()));
+                files.push(rest);
+            }
+        }
+        let n: usize = picked.iter().map(|(_, held, _)| held.len()).sum();
+        let what = if n == 1 { "slide".to_string() } else { format!("{n} slides") };
+        let into = if picked.iter().all(|(p, ..)| *p == pos) { "in" } else { "into" };
+        let label = format!("{} {what} {into} “{}”", if kept { "Copied" } else { "Moved" }, target.name);
+        let after = items_after(&list.items, &leaving, &new_src, usize::MAX, Vec::new());
+        anyhow::Ok(Some((label, list.items.clone(), after)))
+    })();
+    for clip in made {
+        let _ = std::fs::remove_file(path_of_clip(&clip));
+        ui.invalidate(&clip);
+    }
+    match result {
+        Ok(Some((label, before, after))) => commit(ui, ws, state, current, &label, before, after, files),
+        Ok(None) => {
+            put_back(ui, &files);
+            ws.set_status("Already there".into());
+        }
+        Err(e) => {
+            put_back(ui, &files);
+            super::fail(ws, e.to_string());
+        }
+    }
+}
+
 /// Where pictures in hand go: into item `pos` by its slide `offset` (after it, or before it), or as
 /// items of their own into the gap before list item `gap`.
 pub(super) enum To {
@@ -1050,8 +1188,14 @@ fn moved_to(list: &List, gone: &[usize], new_src: &[(usize, String)], section: O
 /// with Alt held (`copy`). An item with every slide in hand goes as it is. Some slides of a presentation or Bible
 /// passage go as a new group. Some of a song's go as a group too, and the song keeps them.
 pub(super) fn to_section(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, copy: bool) {
+    to_place(ui, ws, state, current, cards, target, None, copy);
+}
+
+/// `to_section`, or into the gap before item `gap` of the service `target`.
+#[allow(clippy::too_many_arguments)]
+fn to_place(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, gap: Option<usize>, copy: bool) {
     let mut made: Vec<String> = Vec::new();
-    if let Err(e) = send(ui, ws, state, current, cards, target, copy, &mut made) {
+    if let Err(e) = send(ui, ws, state, current, cards, target, gap, copy, &mut made) {
         for clip in made {
             let _ = std::fs::remove_file(clip.trim_start_matches("file:"));
             ui.invalidate(&clip);
@@ -1061,7 +1205,7 @@ pub(super) fn to_section(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, copy: bool, made: &mut Vec<String>) -> anyhow::Result<()> {
+fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, cards: &[usize], target: &str, gap: Option<usize>, copy: bool, made: &mut Vec<String>) -> anyhow::Result<()> {
     let id = current.strip_prefix("op:").unwrap_or_default();
     let (to, place) = crate::oplist::split_key(target);
     let (section, lane) = match place.map(|p| p.split_once('@').map_or((p, None), |(s, l)| (s, Some(crate::lanelist::known(l))))) {
@@ -1137,7 +1281,10 @@ fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card
         new_src.push((*p, own.clone()));
         takes.push((own, out, new));
     }
-    let after = moved_to(&dest, &leaving, &new_src, section, lane.as_deref(), added)?;
+    let after = match gap {
+        Some(at) => items_after(&dest.items, &leaving, &new_src, at, added),
+        None => moved_to(&dest, &leaving, &new_src, section, lane.as_deref(), added)?.items,
+    };
     for (own, out, new) in takes {
         let path = own.trim_start_matches("file:").to_string();
         let before = if new { None } else { Some(std::fs::read(&path)?) };
@@ -1161,7 +1308,7 @@ fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card
     let place = lane_name.or_else(|| section.and_then(|k| dest.section(k)).map(|s| if same { s.name } else { format!("{} · {}", dest.label(), s.name) }))
         .unwrap_or_else(|| dest.label());
     let verb = if moving && !kept { "Moved" } else { "Copied" };
-    commit(ui, ws, state, &format!("op:{}", dest.id), &format!("{verb} {what} to “{place}”"), dest.items.clone(), after.items, files);
+    commit(ui, ws, state, &format!("op:{}", dest.id), &if gap.is_some() { format!("{verb} {what}") } else { format!("{verb} {what} to “{place}”") }, dest.items.clone(), after, files);
     Ok(())
 }
 
@@ -1307,6 +1454,19 @@ mod tests {
     /// The box's zone with one picture in hand.
     fn box_of(src: &str, y: f32, open: bool) -> i32 {
         super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true, true) == Onto::Group)
+    }
+
+    #[test]
+    fn slides_moving_in_their_group_go_by_the_nearest_slide_that_stays() {
+        use super::stays;
+        assert_eq!(stays(4, &[3], 1, false), Some((0, true)), "the last verse before the second");
+        assert_eq!(stays(4, &[3], 0, false), Some((0, false)), "to the front");
+        assert_eq!(stays(4, &[0], 3, true), Some((3, true)), "to the end");
+        assert_eq!(stays(4, &[1], 1, true), Some((0, true)), "let go on itself: it stays");
+        assert_eq!(stays(5, &[1, 3], 1, true), Some((0, true)), "several, let go by one of them");
+        assert_eq!(stays(3, &[0, 1], 0, false), Some((2, false)));
+        assert_eq!(stays(2, &[0, 1], 0, true), None);
+        assert_eq!(stays(3, &[], 1, true), Some((1, true)), "slides from another group");
     }
 
     #[test]

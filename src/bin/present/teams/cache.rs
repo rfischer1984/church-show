@@ -888,6 +888,7 @@ impl Workspace {
             if !copied.get() && list.as_ref().is_some_and(|list| self.copies_new_song(list)) {
                 copied.set(true);
             }
+            let step = std::time::Instant::now();
             let body = list
                 .clone()
                 .map(|list| {
@@ -903,10 +904,13 @@ impl Workspace {
                 })
                 .transpose()?
                 .map(|body| self.keep_names(body));
+            crate::slow("team change: reading its files", step);
+            let step = std::time::Instant::now();
             let projection = body
                 .as_ref()
                 .map(|b| assets::project_local(&self.root, b))
                 .transpose()?;
+            crate::slow("team change: placing its files", step);
             projections.push((id.clone(), projection));
             if list.is_none() {
                 state.moves.retain(|_, moved| moved.service != *id);
@@ -950,7 +954,9 @@ impl Workspace {
         if copied.get() {
             state.mark_copy_notice();
         }
+        let step = std::time::Instant::now();
         let changed = self.commit(state)?;
+        crate::slow("team change: saving", step);
         for (id, projection) in projections {
             if let Some(list) = projection {
                 self.lists.insert(id, list);

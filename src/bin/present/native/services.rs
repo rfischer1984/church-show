@@ -500,12 +500,18 @@ pub(super) fn recorded(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>,
 /// Changes the service or playlist `src` and shows it again, with nothing for Undo (its callers keep their own).
 pub(super) fn apply(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, f: impl FnOnce(&mut List) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let Some(id) = src.strip_prefix("op:") else { return Ok(()) };
+    let step = std::time::Instant::now();
     ui.native_service_change(id, f)?;
+    crate::slow("service change: saved", step);
+    let step = std::time::Instant::now();
     if state.borrow().current.as_deref() == Some(src) {
         let name = list_of(src).map(|l| l.label()).unwrap_or_default();
         super::load_slides(ui, ws, state, src, &name);
     }
+    crate::slow("service change: slides shown", step);
+    let step = std::time::Instant::now();
     menus::fill(ui, ws, state, true);
+    crate::slow("service change: lists shown", step);
     Ok(())
 }
 
