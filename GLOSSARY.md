@@ -129,16 +129,3 @@ How a screen draws a slide: which layers show, and on a live stream screen its t
 **Live stream screen**:
 A screen with Live stream on: it draws everything, Main's slides too, in its own template, such as a lower third.
 _Avoid_: Look set (removed in 0.55.0)
-
-## Streaming
-
-**Go live**:
-Starting the stream in vMix with the Go live button (off since 0.89.0), after a 10-second countdown that can be cancelled. Only ever done by hand.
-_Avoid_: Broadcast, publish
-
-**Nudge**:
-A question at the bottom of the window that suggests going live or stopping the stream ("The message is starting. Go live?"). It never does anything by itself.
-_Avoid_: Prompt, popup, auto-start
-
-**vMix row**:
-One line of Settings → vMix: what vMix shows while a section with that name is on screen, and whether the stream hears the sound board. A service can override a row for one section.

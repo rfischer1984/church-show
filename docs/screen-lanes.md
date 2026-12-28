@@ -5,7 +5,7 @@ Words as in `GLOSSARY.md`; the core decision is `docs/adr/0001-screen-lanes-per-
 
 ## The church's screens
 
-- **Left** and **Right** (the two front projectors), **Lobby** (TV), **Stream** (NDI to vMix),
+- **Left** and **Right** (the two front projectors), **Lobby** (TV), **Stream** (NDI to the streaming computer),
   **Stage** (text only). Names, colors and displays are set in Settings → Screens (already possible).
 - **Main** is the live show the operator clicks through. It is not a screen: screens **show Main**.
   Left and Right show Main almost always. One of them is the window Church Show draws first; that
@@ -67,7 +67,7 @@ in lanes and sections (giving, website, sign-up form, Wi-Fi).
 ## Release order
 
 0.37.0 drag and select (with fixes) → 0.38.0 shortcuts + Screens ▸ submenu → 0.39.0 screens,
-lanes, stage messages and alerts → 0.40.0 vMix control.
+lanes, stage messages and alerts.
 
 ## As built in 0.39.0
 

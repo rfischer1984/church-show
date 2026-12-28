@@ -30,7 +30,7 @@ These installers don't check for updates. Come back to the Releases page for new
 - **Stage display.** The band and the pastor see the words, what's next, notes and a clock on their own screen.
 - **Phone remote.** Change slides from a phone or tablet on the same network. It needs a PIN, so nobody in the
   pews can take over.
-- **Live stream.** Slides go to vMix or OBS over NDI, and the stream can have its own look, such as lower thirds.
+- **Live stream.** Slides go to your streaming software over NDI, and the stream can have its own look, such as lower thirds.
 
 ## Different screens, different content
 

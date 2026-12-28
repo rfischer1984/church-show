@@ -2,7 +2,7 @@
 
 This is the contract a companion app (for example the Church Show mobile app)
 can rely on. Everything here is off until the operator turns it on in
-**Settings → Network**.
+**Settings → Remote**.
 
 ## Settings that control it
 

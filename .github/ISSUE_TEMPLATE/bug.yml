@@ -45,5 +45,5 @@ body:
     id: screens
     attributes:
       label: Screens
-      description: Include NDI and vMix if you use them.
+      description: Include NDI if you use it.
       placeholder: One projector and a lobby TV
