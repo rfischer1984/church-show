@@ -2234,6 +2234,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             slint::Timer::single_shot(Duration::from_millis(40), move || {
                 crate::slow("drop: waiting for the window", let_go);
                 let step = std::time::Instant::now();
+                crate::trail::start();
                 if let Some(ws) = weak.upgrade() {
                     land(ws.clone_strong(), held, target, target_name, after, onto);
                     // Nothing changed, or a menu or question asks first.
@@ -2242,6 +2243,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                     }
                 }
                 crate::slow("drop", step);
+                crate::trail::end(crate::is_slow(step));
             });
         });
     }

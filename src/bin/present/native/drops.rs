@@ -443,10 +443,13 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
         Err(e) => return super::fail(ws, e.to_string()),
     };
     crate::slow("drop: own copy", step);
+    crate::trail::mark("making the service's copy");
     let step = std::time::Instant::now();
     let path = clip.strip_prefix("file:").unwrap_or_default().to_string();
     // The service's copy as it was (None: made just now for this), put back if a step fails part way.
-    let before = std::fs::read(&path).ok().filter(|_| clip == entry.src);
+    // A copy made just now isn't read back: opening a new file can wait for a virus scan.
+    let before = if clip == entry.src { std::fs::read(&path).ok() } else { None };
+    crate::trail::mark("reading the copy as it was");
     let result = (|| -> anyhow::Result<(String, Option<Vec<u8>>, Vec<u8>)> {
         let before = before.clone();
         ui.invalidate(&clip);
@@ -481,6 +484,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
             before_anchor = false;
         }
         let after_bytes = std::fs::read(&path)?;
+        crate::trail::mark("reading the finished copy");
         Ok((clip.clone(), before, after_bytes))
     })();
     let (clip, clip_before, clip_after) = match result {

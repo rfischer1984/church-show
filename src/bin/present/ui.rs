@@ -1811,19 +1811,24 @@ impl Ui {
     /// Forget cached slides for a file (after it was edited), and for the
     /// playlists, which may hold it.
     pub fn invalidate(&self, src: &str) {
+        crate::trail::mark("before forgetting pictures");
         let mut t = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
+        crate::trail::mark("waiting for the pictures");
         t.decks.remove(src);
         t.forgot += 1;
         t.decks.retain(|k, _| !k.starts_with("op:"));
         t.forgot += 1;
         t.pngs.retain(|k, _| k.0 != src && !k.0.starts_with("op:"));
+        crate::trail::mark("forgetting pictures");
     }
 
     /// After a presentation was saved in place: the show, the pictures and sync hear about it.
     fn presentation_saved(&self, src: String) {
         self.invalidate(&src);
         self.sync.poke();
+        crate::trail::mark("telling sync");
         let _ = self.proxy.send_event(Ev::Reload(src));
+        crate::trail::mark("telling the screens");
     }
 
     fn deck(&self, src: &str) -> anyhow::Result<(String, Vec<String>, Arc<Vec<Slide>>)> {
@@ -1831,11 +1836,14 @@ impl Ui {
             deck::source_path(src).as_deref().is_none_or(crate::teams::can_read_file),
             "This team item is no longer available."
         );
+        crate::trail::mark("checking the team");
         let stamp = file_stamp(src);
+        crate::trail::mark("looking up the file");
         {
             let waiting = std::time::Instant::now();
             let mut t = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
             crate::slow("slides: waiting for the pictures", waiting);
+            crate::trail::mark("waiting for the slides");
             match t.decks.get(src) {
                 Some(d) if d.stamp == stamp => {
                     anyhow::ensure!(
@@ -1859,6 +1867,7 @@ impl Ui {
         let built = std::time::Instant::now();
         let (title, items, mut slides) = deck::load(src)?;
         crate::slow("slides: read", built);
+        crate::trail::mark("reading the slides");
         took(&format!("deck built {} ({} slides)", src.chars().take(60).collect::<String>(), slides.len()), built);
         if self.settings.lock().unwrap().ignore_backgrounds {
             deck::strip_backgrounds(&mut slides);
@@ -1987,7 +1996,12 @@ impl Ui {
             *g = Some(churchshow::library::Library::open_default()?);
         }
         crate::slow("library: opened", step);
-        f(g.as_ref().unwrap())
+        crate::trail::mark("waiting for the library");
+        let step = std::time::Instant::now();
+        let got = f(g.as_ref().unwrap());
+        crate::slow("library: used", step);
+        crate::trail::mark("using the library");
+        got
     }
 
     /// A lyrics text file into the library as a song.
@@ -2008,7 +2022,10 @@ impl Ui {
             let st = self.settings.lock().unwrap();
             (st.copy_media, st.media_dir())
         };
-        if !copy || !path.is_file() || path.starts_with(&dir) {
+        crate::trail::mark("reading the settings");
+        let there = path.is_file();
+        crate::trail::mark("looking up the picture");
+        if !copy || !there || path.starts_with(&dir) {
             return path.to_path_buf();
         }
         if let Some(own) = self.with_library(|l| Ok(l.own_media(path))).ok().flatten() {
@@ -2229,22 +2246,25 @@ impl Ui {
 
     fn save_presentation_file(file: &mut churchshow::doc::DocFile) -> anyhow::Result<()> {
         Self::require_team_edit(&file.path)?;
-        if crate::teams::is_cache_path(&file.path) {
+        let team = crate::teams::is_cache_path(&file.path);
+        crate::trail::mark("checking the team");
+        if team {
             crate::teams::presentation_changed(&file.path, &file.doc)?;
         } else {
             let step = std::time::Instant::now();
             file.save(&churchshow::edit::default_backup_dir())?;
             crate::slow("presentation: saved with a backup", step);
         }
+        crate::trail::mark("saving the copy");
         Ok(())
     }
 
     /// The first use of the library and the first saves, done in the background soon after opening: they can take
     /// seconds on some computers, and the first drop waited for them.
     pub fn get_ready(&self) {
-        let step = std::time::Instant::now();
+        let started = std::time::Instant::now();
         let _ = self.with_library(|_| Ok(()));
-        crate::slow("getting ready: library", step);
+        crate::slow("getting ready: library", started);
         let library = churchshow::platform::app_dir().join("Library");
         for dir in [churchshow::library::service_clips_dir(&self.lib_dir()), churchshow::edit::default_backup_dir(), library.join("Media")] {
             let step = std::time::Instant::now();
@@ -2253,6 +2273,7 @@ impl Ui {
             }
             crate::slow("getting ready: first save", step);
         }
+        println!("ready for changes after {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
 
     fn edit_open(&self, src: &str) -> Result<serde_json::Value, Resp> {
@@ -3468,8 +3489,11 @@ impl Ui {
                 anyhow::bail!("“{}” has unsaved edits — save or revert them first", e.doc.doc.name);
             }
         }
+        crate::trail::mark("checking Edit");
         let media_path = &self.bring_media(media_path);
+        crate::trail::mark("bringing the picture in");
         let mut f = churchshow::doc::DocFile::open(Path::new(pres))?;
+        crate::trail::mark("opening the copy");
         match cue {
             Some(c) => f.doc.set_slide_media(c, media_path, kind)?,
             None => {
@@ -3514,7 +3538,10 @@ impl Ui {
         if let Some(e) = self.edit.lock().unwrap().as_ref().filter(|e| e.src == src && e.dirty) {
             anyhow::bail!("“{}” has unsaved edits — save or revert them in Edit first", e.doc.doc.name);
         }
-        churchshow::doc::DocFile::open(Path::new(pres))
+        crate::trail::mark("checking Edit");
+        let file = churchshow::doc::DocFile::open(Path::new(pres));
+        crate::trail::mark("opening the copy");
+        file
     }
 
     /// Saves what `pres_file` opened (with a backup) and tells the screens and lists.

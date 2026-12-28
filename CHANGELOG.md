@@ -4,6 +4,12 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.5 alpha — 2026-12-28
+
+- Improved: Dropping a picture between slides no longer opens the service's new copy one extra time.
+- Improved: When a drop is slow, the log lists each step and how long it took.
+- Fixed an issue where Next kept showing the old picture after a background was changed or removed.
+
 ## 0.90.4 alpha — 2026-12-28
 
 - Improved: A picture that is already in your Library isn't copied again when you drop it on a slide or between slides.

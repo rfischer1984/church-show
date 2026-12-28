@@ -136,8 +136,14 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
 }
 
 thread_local! {
-    /// The slide whose picture is in the Next preview (source, slide, its words, the screen whose look it's drawn in).
+    /// The slide whose picture is in the Next preview (source, slide, what it looks like, the screen whose look it's drawn in).
     static NEXT_AT: RefCell<Option<(String, usize, String, String)>> = const { RefCell::new(None) };
+}
+
+/// What a slide's picture is made of: its words, and the picture or video behind them (its own or its group's).
+fn looks_like(slide: &crate::deck::Slide) -> String {
+    let behind = slide.media.as_ref().and_then(|m| m.path.as_deref()).map(|p| p.display().to_string()).unwrap_or_default();
+    format!("{}\n{behind}", slide.text)
 }
 
 /// Puts the next slide's picture in the live pane when the next slide changes.
@@ -342,15 +348,13 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         let i = nx["index"].as_u64()? as usize;
         let at = if nx["at_cleared"].as_bool() == Some(true) || nx["black"].as_bool() == Some(true) { i } else { i + 1 };
         let x = sl.get(at)?;
-        let media = x.media.as_ref().and_then(|m| m.path.as_deref()).map(crate::teams::media_name).unwrap_or_default();
-        let words = [x.text.as_str(), x.group.as_str(), media.as_str()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
         let name = items.get(x.item).filter(|n| !n.is_empty()).unwrap_or(title);
         // Counted like Now's: over the whole service or presentation.
         let place = format!("Slide {} of {}", at + 1, sl.len());
         let place = if x.scene.is_some() && !x.group.is_empty() && x.group != *name { format!("{place} · {}", x.group) } else { place };
-        Some((at, words.chars().take(220).collect::<String>(), name.clone(), place))
+        Some((at, looks_like(x), name.clone(), place))
     });
-    // The picture is drawn once per slide (and again when its words change), off the main thread.
+    // The picture is drawn once per slide (and again when its words or background change), off the main thread.
     let look = if pv == "main" { String::new() } else { pv.clone() };
     let next_at = next.as_ref().map(|(at, text, ..)| (next_src.clone(), *at, text.clone(), look));
     let (next_name, next_place) = next.map(|x| (x.2, x.3)).unwrap_or_default();
@@ -396,6 +400,19 @@ fn clock(secs: f64) -> String {
 #[cfg(test)]
 mod steer_tests {
     use serde_json::json;
+
+    #[test]
+    fn next_is_drawn_again_when_only_the_background_changes() {
+        use churchshow::media::{EndBehavior, MediaKind, MediaRef, ScaleMode};
+        let plain = crate::deck::Slide { group: "Verse 2".into(), text: "Words".into(), notes: String::new(), uuid: "a".into(), group_color: None, scene: None, media: None, item: 0, transition: None, effect: None, source: "file:x".into(), team_item_id: None, service_item: None };
+        let with = |name: &str| {
+            let media = MediaRef { path: Some(name.into()), original: name.into(), kind: MediaKind::Image, scale: ScaleMode::Fit, end: EndBehavior::Stop, poster_time: 0.0, transition: None };
+            crate::deck::Slide { media: Some(media), ..plain.clone() }
+        };
+        assert_eq!(super::looks_like(&plain), super::looks_like(&plain.clone()));
+        assert_ne!(super::looks_like(&with("hills.jpg")), super::looks_like(&plain), "taken off");
+        assert_ne!(super::looks_like(&with("hills.jpg")), super::looks_like(&with("sea.jpg")), "swapped");
+    }
 
     #[test]
     fn next_goes_to_main_unless_the_previewed_screen_has_slides_of_its_own() {

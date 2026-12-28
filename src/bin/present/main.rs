@@ -121,9 +121,68 @@ static CHANGE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None
 /// Logs work the window waited for that took over a quarter second, so a slow computer's log says which step it was.
 /// OPENPRESENTER_STALLS=1 (for measuring): over 8 ms.
 pub(crate) fn slow(what: &str, t: Instant) {
-    let limit = if std::env::var_os("OPENPRESENTER_STALLS").is_some() { 8 } else { 250 };
-    if t.elapsed() > Duration::from_millis(limit) {
+    if is_slow(t) {
         eprintln!("slow: {what} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+pub(crate) fn is_slow(t: Instant) -> bool {
+    let limit = if std::env::var_os("OPENPRESENTER_STALLS").is_some() { 8 } else { 250 };
+    t.elapsed() > Duration::from_millis(limit)
+}
+
+/// The steps of a drop, so a slow one's log says where all of its time went (window thread only).
+pub(crate) mod trail {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    type Steps = (Instant, Vec<(&'static str, Duration)>);
+    thread_local! {
+        static STEPS: RefCell<Option<Steps>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        STEPS.with(|s| *s.borrow_mut() = Some((Instant::now(), Vec::new())));
+    }
+
+    /// The time since the last mark went to `what`. Does nothing outside a drop.
+    pub(crate) fn mark(what: &'static str) {
+        STEPS.with(|s| {
+            if let Some((last, steps)) = s.borrow_mut().as_mut() {
+                let now = Instant::now();
+                steps.push((what, now - *last));
+                *last = now;
+            }
+        });
+    }
+
+    /// Ends the drop: its steps in order, when it was slow.
+    pub(crate) fn end(slow: bool) {
+        mark("the rest");
+        if let Some((_, steps)) = STEPS.with(|s| s.borrow_mut().take()).filter(|_| slow) {
+            eprintln!("slow: drop steps: {}", line(&steps));
+        }
+    }
+
+    /// Steps of 10 ms and up by name, and the others together, so the numbers add up to the whole drop.
+    fn line(steps: &[(&'static str, Duration)]) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let (long, short): (Vec<_>, Vec<_>) = steps.iter().partition(|(_, d)| d.as_millis() >= 10);
+        let mut out: Vec<String> = long.iter().map(|(n, d)| format!("{n} {:.0} ms", ms(*d))).collect();
+        out.push(format!("{} short steps {:.0} ms", short.len(), ms(short.iter().map(|(_, d)| *d).sum())));
+        out.join(", ")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_slow_drops_steps_add_up() {
+            let ms = Duration::from_millis;
+            assert_eq!(line(&[("reading", ms(3)), ("saving", ms(3400)), ("showing", ms(4)), ("saving", ms(12))]),
+                "saving 3400 ms, saving 12 ms, 2 short steps 7 ms");
+        }
     }
 }
 
