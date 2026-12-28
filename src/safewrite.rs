@@ -3,11 +3,105 @@
 //! folder entry is forced to disk too. If anything fails, the file that was there stays as it was and the temporary
 //! file is removed.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Writes `bytes` to `path` safely (see the module notes). The error says what went wrong in plain words.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_then(path, bytes, |tmp| replace(tmp, path))
+}
+
+/// Like `write`, and keeps the bytes in memory for `read`. On Windows the first opening of a new file can wait
+/// seconds for a virus scan, so a presentation that was just saved isn't opened again to read it.
+pub fn write_kept(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_then(path, bytes, |tmp| {
+        // Held over the swap, so two saves of one file can't leave the bytes of one with the stamp of the other.
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let key = key(path);
+        kept.retain(|k| k.path != key);
+        replace(tmp, path)?;
+        remember(&mut kept, path, bytes);
+        Ok(())
+    })
+}
+
+/// Keeps the bytes of a file saved another way for `read`. Only for a file whose name is made from its contents, so
+/// that no other save can put different bytes there.
+pub fn keep(path: &Path, bytes: &[u8]) {
+    remember(&mut KEPT.lock().unwrap_or_else(|e| e.into_inner()), path, bytes);
+}
+
+fn remember(kept: &mut VecDeque<Kept>, path: &Path, bytes: &[u8]) {
+    let key = key(path);
+    kept.retain(|k| k.path != key);
+    if bytes.len() > KEEP_BYTES {
+        return;
+    }
+    let Some(stamp) = std::fs::metadata(path).ok().and_then(|m| Stamp::of(&m)) else { return };
+    kept.push_back(Kept { path: key, stamp, bytes: bytes.into() });
+    while kept.iter().map(|k| k.bytes.len()).sum::<usize>() > KEEP_ALL_BYTES {
+        kept.pop_front();
+    }
+}
+
+/// A file's bytes: from memory if `write_kept` saved it lately and it hasn't changed since, else from the disk.
+pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    match kept(path) {
+        Some((bytes, _)) => Ok(bytes.to_vec()),
+        None => std::fs::read(path),
+    }
+}
+
+/// The bytes `write_kept` saved, with the file's details, if it's still the same file.
+pub fn kept(path: &Path) -> Option<(Arc<[u8]>, std::fs::Metadata)> {
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let key = key(path);
+    let found = kept.iter().find(|k| k.path == key)?;
+    let now = std::fs::metadata(path).ok()?;
+    (Stamp::of(&now)? == found.stamp).then(|| (found.bytes.clone(), now))
+}
+
+/// The biggest file kept (slides, and most pictures), and the most kept at once: the oldest goes first.
+pub const KEEP_BYTES: usize = 8 << 20;
+const KEEP_ALL_BYTES: usize = 32 << 20;
+static KEPT: Mutex<VecDeque<Kept>> = Mutex::new(VecDeque::new());
+
+struct Kept {
+    path: PathBuf,
+    stamp: Stamp,
+    bytes: Arc<[u8]>,
+}
+
+/// What changes when anything else saves the file.
+#[derive(PartialEq)]
+struct Stamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            size: m.len(),
+            modified: m.modified().ok()?,
+            #[cfg(unix)]
+            file: (m.dev(), m.ino()),
+        })
+    }
+}
+
+/// Windows gives a full path a `\\?\` start when it is looked up: the same file either way.
+fn key(path: &Path) -> PathBuf {
+    path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+fn write_then(path: &Path, bytes: &[u8], swap: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = temp_beside(path);
@@ -20,7 +114,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // On a Mac this is F_FULLFSYNC: the bytes are on the disk, not only in its cache.
         f.sync_all()?;
         drop(f);
-        replace(&tmp, path)?;
+        swap(&tmp)?;
         sync_dir(dir);
         Ok(())
     })();
@@ -143,6 +237,52 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         assert_eq!(leftovers(&d), 0);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_file_just_saved_is_read_from_memory_until_something_else_changes_it() {
+        let d = dir();
+        let p = d.join("a.bcog");
+        write_kept(&p, b"one").unwrap();
+        assert_eq!(&*kept(&p).unwrap().0, b"one");
+        write_kept(&p, b"two").unwrap();
+        assert_eq!(read(&p).unwrap(), b"two");
+        // The same size, saved by something else (sync, another copy of Church Show).
+        write(&p, b"six").unwrap();
+        assert!(kept(&p).is_none());
+        assert_eq!(read(&p).unwrap(), b"six");
+        write_kept(&p, b"ten").unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert!(read(&p).is_err(), "a removed file isn't read from memory");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_old_file_in_memory_too() {
+        let d = dir();
+        let p = d.join("a.bcog");
+        write_kept(&p, b"good").unwrap();
+        FAIL_REPLACE.with(|f| f.set(true));
+        assert!(write_kept(&p, b"half").is_err());
+        FAIL_REPLACE.with(|f| f.set(false));
+        assert_eq!(read(&p).unwrap(), b"good");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_big_file_is_read_from_the_disk() {
+        let d = dir();
+        let p = d.join("a.bcog");
+        write_kept(&p, b"small").unwrap();
+        write_kept(&p, &vec![7; KEEP_BYTES + 1]).unwrap();
+        assert!(kept(&p).is_none());
+        assert_eq!(read(&p).unwrap().len(), KEEP_BYTES + 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_windows_full_path_is_the_same_file() {
+        assert_eq!(key(Path::new(r"\\?\C:\Shows\a.bcog")), key(Path::new(r"C:\Shows\a.bcog")));
     }
 
     #[test]

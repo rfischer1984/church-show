@@ -1,6 +1,6 @@
 //! Portable services and the immutable files used by their local projections.
 
-use super::cache::{atomic_write, durable_rename};
+use super::cache::durable_rename;
 use super::wire::{self, RequestError, Service};
 use crate::{deck, librarysync, oplist::List, sync_client::Client};
 use anyhow::{Context, Result, ensure};
@@ -438,6 +438,8 @@ impl Export<'_> {
             let mut digest = Sha256::new();
             let mut buf = vec![0u8; 64 * 1024];
             let mut size = 0;
+            // A picture's bytes, kept so its new copy isn't opened again (a video is too big to keep).
+            let mut whole = Vec::new();
             loop {
                 let n = input.read(&mut buf)?;
                 if n == 0 {
@@ -447,6 +449,9 @@ impl Export<'_> {
                 ensure!(size <= MAX_ASSET, "The Team Library file is too large.");
                 digest.update(&buf[..n]);
                 out.write_all(&buf[..n])?;
+                if size <= churchshow::safewrite::KEEP_BYTES as u64 {
+                    whole.extend_from_slice(&buf[..n]);
+                }
             }
             let hash = format!("{:x}", digest.finalize());
             let dest = blob_path(self.root, &hash)?;
@@ -454,6 +459,9 @@ impl Export<'_> {
                 out.sync_all()?;
                 drop(out);
                 durable_rename(&staging, &dest)?;
+                if whole.len() as u64 == size {
+                    churchshow::safewrite::keep(&dest, &whole);
+                }
             }
             Ok::<_, anyhow::Error>(hash)
         })();
@@ -481,7 +489,7 @@ impl Export<'_> {
         let hash = sha(&bytes);
         let dest = blob_path(self.root, &hash)?;
         if !dest.is_file() {
-            atomic_write(&dest, &bytes)?;
+            churchshow::safewrite::write_kept(&dest, &bytes)?;
         }
         self.files.insert(
             hash.clone(),
@@ -612,7 +620,7 @@ impl Import<'_> {
                 "The Team Library presentation is too large."
             );
             // Check the untrusted bytes even if this presentation is already materialized.
-            let mut document: Doc = serde_json::from_reader(File::open(raw)?)?;
+            let mut document: Doc = serde_json::from_slice(&churchshow::safewrite::read(&raw)?)?;
             ensure!(
                 document.format == doc::EXT
                     && document.version <= doc::VERSION
@@ -629,7 +637,7 @@ impl Import<'_> {
                 doc::EXT
             ));
             if !path.is_file() {
-                atomic_write(&path, &document.to_bytes()?)?;
+                churchshow::safewrite::write_kept(&path, &document.to_bytes()?)?;
             }
             return Ok(path
                 .to_str()
@@ -640,7 +648,11 @@ impl Import<'_> {
         if !path.is_file() {
             // Keep the download separate from the file handed to playback.
             let temp = path.with_extension(doc::new_id());
-            let result = fs::copy(raw, &temp).and_then(|_| fs::rename(&temp, &path));
+            let result = match churchshow::safewrite::kept(&raw) {
+                Some((bytes, _)) => fs::write(&temp, &bytes),
+                None => fs::copy(&raw, &temp).map(|_| ()),
+            }
+            .and_then(|_| fs::rename(&temp, &path));
             let _ = fs::remove_file(&temp);
             result?;
         }
@@ -671,7 +683,7 @@ pub(super) fn used_files(
         if (presentation || path_field && extension(&info.name).eq_ignore_ascii_case(doc::EXT))
             && checked_docs.insert(hash.to_owned())
         {
-            let mut document: Doc = serde_json::from_reader(File::open(blob_path(root, hash)?)?)?;
+            let mut document: Doc = serde_json::from_slice(&churchshow::safewrite::read(&blob_path(root, hash)?)?)?;
             document.try_map_media_paths(|path| {
                 used.insert(blob_ref(path)?.to_owned());
                 Ok(())

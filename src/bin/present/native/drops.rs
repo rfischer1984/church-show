@@ -448,7 +448,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
     let path = clip.strip_prefix("file:").unwrap_or_default().to_string();
     // The service's copy as it was (None: made just now for this), put back if a step fails part way.
     // A copy made just now isn't read back: opening a new file can wait for a virus scan.
-    let before = if clip == entry.src { std::fs::read(&path).ok() } else { None };
+    let before = if clip == entry.src { churchshow::safewrite::read(path.as_ref()).ok() } else { None };
     crate::trail::mark("reading the copy as it was");
     let result = (|| -> anyhow::Result<(String, Option<Vec<u8>>, Vec<u8>)> {
         let before = before.clone();
@@ -483,7 +483,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
             anchor = last;
             before_anchor = false;
         }
-        let after_bytes = std::fs::read(&path)?;
+        let after_bytes = churchshow::safewrite::read(path.as_ref())?;
         crate::trail::mark("reading the finished copy");
         Ok((clip.clone(), before, after_bytes))
     })();
@@ -493,7 +493,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
             // Nothing half done stays: the copy goes back as it was, or a copy made for this goes.
             match &before {
                 Some(b) => {
-                    let _ = std::fs::write(&path, b);
+                    let _ = churchshow::safewrite::write_kept(path.as_ref(), b);
                 }
                 None if clip != entry.src => {
                     let _ = std::fs::remove_file(&path);
@@ -541,14 +541,14 @@ fn commit(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, la
             let id = current.strip_prefix("op:").unwrap_or_default();
             if let Some((expect, files)) = &expect {
                 let file_moved = files.iter().any(|(clip, b)| match (b, clip.strip_prefix("file:")) {
-                    (Some(b), Some(p)) => std::fs::read(p).ok().as_ref() != Some(b),
+                    (Some(b), Some(p)) => churchshow::safewrite::read(p.as_ref()).ok().as_ref() != Some(b),
                     _ => false,
                 });
                 anyhow::ensure!(!file_moved && crate::oplist::find(id).is_some_and(|l| &l.items == expect), services::CHANGED_SINCE);
             }
             for (clip, bytes) in &write {
                 if let (Some(b), Some(p)) = (bytes.as_ref(), clip.strip_prefix("file:")) {
-                    std::fs::write(p, b).map_err(|e| anyhow::anyhow!("Couldn't change “{p}”: {e}"))?;
+                    churchshow::safewrite::write_kept(p.as_ref(), b).map_err(|e| anyhow::anyhow!("Couldn't change “{p}”: {e}"))?;
                 }
                 ui.invalidate(clip);
             }
@@ -605,12 +605,12 @@ fn change_copy(ui: &Ui, entry: &Entry, f: impl FnOnce(&str, &[String]) -> anyhow
         super::service_clips::clip_for(ui, &entry.src, &entry.name)?
     };
     let path = clip.trim_start_matches("file:").to_string();
-    let before = if new { None } else { Some(std::fs::read(&path)?) };
+    let before = if new { None } else { Some(churchshow::safewrite::read(path.as_ref())?) };
     let done = (|| {
         ui.invalidate(&clip);
         let cues: Vec<String> = ui.native_deck(&clip)?.2.iter().map(|s| s.uuid.clone()).collect();
         f(&path, &cues)?;
-        Ok(std::fs::read(&path)?)
+        Ok(churchshow::safewrite::read(path.as_ref())?)
     })();
     ui.invalidate(&clip);
     match done {
@@ -627,7 +627,7 @@ fn put_back(ui: &Ui, files: &[Copy]) {
     for f in files {
         let path = f.clip.trim_start_matches("file:");
         let _ = match &f.before {
-            Some(b) => std::fs::write(path, b),
+            Some(b) => churchshow::safewrite::write_kept(path.as_ref(), b),
             None => std::fs::remove_file(path),
         };
         ui.invalidate(&f.clip);
@@ -1061,7 +1061,7 @@ pub(super) fn move_pictures(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
         undo_made(&made);
         return super::fail(ws, e.to_string());
     }
-    let before: Vec<(String, Option<Vec<u8>>)> = copies.iter().map(|(_, c, new)| (c.clone(), if *new { None } else { std::fs::read(c.strip_prefix("file:").unwrap_or_default()).ok() })).collect();
+    let before: Vec<(String, Option<Vec<u8>>)> = copies.iter().map(|(_, c, new)| (c.clone(), if *new { None } else { churchshow::safewrite::read(c.strip_prefix("file:").unwrap_or_default().as_ref()).ok() })).collect();
     let cues = |path: &str| -> anyhow::Result<Vec<String>> {
         let clip = format!("file:{path}");
         ui.invalidate(&clip);
@@ -1128,7 +1128,7 @@ pub(super) fn move_pictures(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     if let Err(e) = result {
         for (clip, b) in &before {
             if let (Some(b), Some(p)) = (b, clip.strip_prefix("file:")) {
-                let _ = std::fs::write(p, b);
+                let _ = churchshow::safewrite::write_kept(p.as_ref(), b);
             }
             ui.invalidate(clip);
         }
@@ -1163,7 +1163,7 @@ pub(super) fn move_pictures(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     let files = copies
         .iter()
         .zip(before)
-        .map(|((_, clip, _), (_, b))| Copy { clip: clip.clone(), before: b, after: std::fs::read(clip.strip_prefix("file:").unwrap_or_default()).unwrap_or_default() })
+        .map(|((_, clip, _), (_, b))| Copy { clip: clip.clone(), before: b, after: churchshow::safewrite::read(clip.strip_prefix("file:").unwrap_or_default().as_ref()).unwrap_or_default() })
         .collect();
     commit(ui, ws, state, current, &label, items_before, after_items, files);
 }
@@ -1295,15 +1295,15 @@ fn send(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card
     };
     for (own, out, new) in takes {
         let path = own.trim_start_matches("file:").to_string();
-        let before = if new { None } else { Some(std::fs::read(&path)?) };
-        let done = ui.native_pres_delete_slides(&path, &out).and_then(|_| Ok(std::fs::read(&path)?));
+        let before = if new { None } else { Some(churchshow::safewrite::read(path.as_ref())?) };
+        let done = ui.native_pres_delete_slides(&path, &out).and_then(|_| Ok(churchshow::safewrite::read(path.as_ref())?));
         match done {
             Ok(bytes) => files.push(Copy { clip: own, before, after: bytes }),
             Err(e) => {
                 files.push(Copy { clip: own, before, after: Vec::new() });
                 for f in &files {
                     if let Some(b) = &f.before {
-                        let _ = std::fs::write(f.clip.trim_start_matches("file:"), b);
+                        let _ = churchshow::safewrite::write_kept(f.clip.trim_start_matches("file:").as_ref(), b);
                     }
                     ui.invalidate(&f.clip);
                 }

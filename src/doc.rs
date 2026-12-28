@@ -542,8 +542,7 @@ impl Doc {
     // -------------------------------------------------------------- files
 
     pub fn load(path: &Path) -> anyhow::Result<Doc> {
-        let bytes = std::fs::read(path)?;
-        Self::from_bytes(&bytes)
+        Self::from_bytes(&crate::safewrite::read(path)?)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Doc> {
@@ -579,7 +578,7 @@ impl Doc {
 
     /// Writes atomically (temp file + rename).
     pub fn write_to(&self, path: &Path) -> anyhow::Result<()> {
-        crate::safewrite::write(path, &self.to_bytes()?)?;
+        crate::safewrite::write_kept(path, &self.to_bytes()?)?;
         Ok(())
     }
 }
@@ -1076,7 +1075,7 @@ impl DocFile {
             let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or(EXT);
             let b = backup_dir.join(format!("{stem} {} {}.{ext}", chrono::Local::now().format("%Y-%m-%d %H.%M.%S"), new_id()));
-            std::fs::copy(&self.path, &b)?;
+            std::fs::write(&b, crate::safewrite::read(&self.path)?)?;
             Some(b)
         } else {
             None

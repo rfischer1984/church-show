@@ -97,6 +97,9 @@ pub(crate) struct PersonalDocument {
 
 impl PersonalDocument {
     fn load(path: &Path) -> anyhow::Result<Self> {
+        if let Some((bytes, metadata)) = churchshow::safewrite::kept(path) {
+            return Ok(Self { doc: churchshow::doc::Doc::from_bytes(&bytes)?, revision: PresentationRevision::from_metadata(metadata) });
+        }
         let mut file = File::open(path)?;
         // The revision and bytes must come from the same handle. A sync commit can
         // replace the path between opening the presentation and capturing its revision.

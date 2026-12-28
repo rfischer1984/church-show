@@ -4,6 +4,10 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.6 alpha — 2026-12-28
+
+- Improved: Church Show keeps the slides it just saved in memory, so a drop no longer opens the new file again to read it. The same goes for a picture used in a service for the first time. On Windows, opening a new file can take a few seconds.
+
 ## 0.90.5 alpha — 2026-12-28
 
 - Improved: Dropping a picture between slides no longer opens the service's new copy one extra time.
