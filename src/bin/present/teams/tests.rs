@@ -1091,3 +1091,34 @@ fn a_shared_picture_keeps_its_ending_and_one_that_lost_it_opens_again() {
         assert!(crate::deck::load(&workspace.lists[&id].items[1].src).is_ok(), "{damaged}");
     }
 }
+
+#[test]
+fn a_change_does_not_read_the_services_files_again() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("team");
+    std::fs::create_dir_all(&root).unwrap();
+    let picture = sandbox.0.join("Picture.png");
+    std::fs::write(&picture, b"first").unwrap();
+    let mut list = sample();
+    list.items.push(Entry::new("Picture", &format!("media:{}", picture.display())));
+    let first = assets::export(&root, list, &|_| true, None).unwrap();
+    let shown = assets::project_local(&root, &first).unwrap();
+    let local = PathBuf::from(shown.items[1].src.strip_prefix("media:").unwrap());
+
+    // The name says what the file holds, so other bytes of the same size aren't noticed: it wasn't read.
+    std::fs::write(&local, b"other").unwrap();
+    let again = assets::export(&root, shown.clone(), &|_| true, None).unwrap();
+    assert_eq!(again.list.items[1].src, first.list.items[1].src);
+    assert_eq!(std::fs::read_dir(root.join("blobs")).unwrap().count(), 1);
+
+    // A file of another size, or one whose stored copy is gone, is read and stored.
+    std::fs::write(&local, b"longer than before").unwrap();
+    let changed = assets::export(&root, shown.clone(), &|_| true, None).unwrap();
+    assert_ne!(changed.list.items[1].src, first.list.items[1].src);
+    std::fs::write(&local, b"first").unwrap();
+    let hash = first.list.items[1].src.rsplit(':').next().unwrap();
+    std::fs::remove_file(root.join("blobs").join(hash)).unwrap();
+    let restored = assets::export(&root, shown, &|_| true, None).unwrap();
+    assert_eq!(restored.list.items[1].src, first.list.items[1].src);
+    assert!(root.join("blobs").join(hash).is_file());
+}

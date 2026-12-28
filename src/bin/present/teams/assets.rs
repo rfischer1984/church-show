@@ -382,6 +382,18 @@ struct Export<'a> {
 }
 
 impl Export<'_> {
+    /// The hash of a file `Import::file` made here, from its name (`<hash>.<ending>`), so it isn't read and copied
+    /// again on every change to its service. None if it isn't one of those, or its stored copy is gone.
+    fn stored(&self, path: &Path) -> Option<String> {
+        let render = self.root.canonicalize().ok()?.join("render");
+        if !path.starts_with(render) || path.parent()?.file_name()? != "media" {
+            return None;
+        }
+        let hash = check_sha(path.file_stem()?.to_str()?).ok()?;
+        let blob = blob_path(self.root, hash).ok()?.metadata().ok()?;
+        (blob.is_file() && blob.len() == path.metadata().ok()?.len()).then(|| hash.to_string())
+    }
+
     fn file(&mut self, source: &str, presentation: bool, path_field: bool) -> Result<String> {
         let path = Path::new(source);
         let canonical = path
@@ -412,6 +424,12 @@ impl Export<'_> {
             "“{}” isn't a picture, video, sound or PDF, so it can't be shared. Remove it from the slide or item that uses it, then try again.",
             basename(source)
         );
+        if let Some(hash) = self.stored(&canonical) {
+            self.files.entry(hash.clone()).or_insert_with(|| FileInfo {
+                name: basename(source).to_owned(),
+            });
+            return Ok(format!("blob:{hash}"));
+        }
         let mut input = File::open(&canonical)?;
         let staging = self.root.join("blobs").join(doc::new_id());
         fs::create_dir_all(staging.parent().unwrap())?;

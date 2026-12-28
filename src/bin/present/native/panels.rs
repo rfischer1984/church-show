@@ -1911,17 +1911,8 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         let (ui, state, dragged, weak) = (ui.clone(), state.clone(), dragged.clone(), ws.as_weak());
         ws.on_card_zone(super::drops::card_zone);
         ws.on_box_zone(super::drops::box_zone);
-        ws.on_drag_drop(move || {
-            let Some(ws) = weak.upgrade() else { return };
-            let target = ws.get_drop_src().to_string();
-            let target_name = ws.get_drop_name().to_string();
-            let after = ws.get_drop_after();
-            let onto = ws.get_drop_on();
-            ws.set_drag_active(false);
-            ws.set_drop_src("".into());
-            ws.set_drop_on(false);
-            ws.set_hover_card(-1);
-            let Some((kind, src, name)) = dragged.borrow_mut().take() else { return };
+        // What was in hand (its kind, source and name), let go on `target`.
+        let land = Rc::new(move |ws: Workspace, (kind, src, name): (String, String, String), target: String, target_name: String, after: bool, onto: bool| {
             // A presentation's section that has no list yet: made now, unless its own slides were let go on it.
             let target = match target.strip_prefix("pres:") {
                 Some(own) if kind == "slides" && state.borrow().current.as_deref() == Some(own) => return,
@@ -1946,7 +1937,8 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 }
                 None => target,
             };
-            // On a song's or passage's box: the same as on one of its slides.
+            // On a group's title bar or the rest of its box: the whole group.
+            let whole = target.starts_with("onto:");
             let (target, onto) = match target.strip_prefix("onto:") {
                 Some(i) => (format!("card:{i}"), true),
                 None => (target, onto),
@@ -2102,7 +2094,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                         if let Some((path, cues)) = super::presentations::own_slides(&ui, current, &cards) {
                             return ask_slide_background(&ui, &ws, &state, current, path, cues, *card, &src, &name);
                         }
-                        return super::drops::onto_item(&ui, &ws, &state, current, *card, &src, &name);
+                        return super::drops::onto_item(&ui, &ws, &state, current, *card, &src, &name, whole);
                     }
                     let item_src = if kind == "media" { format!("media:{src}") } else { src.clone() };
                     // Between two slides of one item (two verses of a passage): into its slides there. A picture or
@@ -2213,6 +2205,24 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 Ok(msg) => added(&ui, &ws, &state, &target, msg),
                 Err(e) => super::fail(&ws, e.to_string()),
             }
+        });
+        ws.on_drag_drop(move || {
+            let Some(ws) = weak.upgrade() else { return };
+            let target = ws.get_drop_src().to_string();
+            let target_name = ws.get_drop_name().to_string();
+            let (after, onto) = (ws.get_drop_after(), ws.get_drop_on());
+            ws.set_drag_active(false);
+            ws.set_drop_src("".into());
+            ws.set_drop_on(false);
+            ws.set_hover_card(-1);
+            let Some(held) = dragged.borrow_mut().take() else { return };
+            // The label leaves the pointer first: saving the change can take a moment.
+            let (weak, land) = (weak.clone(), land.clone());
+            slint::Timer::single_shot(Duration::from_millis(40), move || {
+                if let Some(ws) = weak.upgrade() {
+                    land(ws, held, target, target_name, after, onto);
+                }
+            });
         });
     }
 

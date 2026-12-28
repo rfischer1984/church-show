@@ -34,11 +34,25 @@ pub struct Slide {
     pub service_item: Option<ServiceItem>,
 }
 
+impl Slide {
+    /// Whether this is a slide of a presentation in a service with a picture or video of its own. Its group's
+    /// background doesn't show behind it.
+    pub(crate) fn has_own_background(&self) -> bool {
+        use churchshow::media::MediaKind;
+        self.scene.is_some()
+            && self.source.starts_with("file:")
+            && self.media.as_ref().is_some_and(|m| m.kind != MediaKind::Audio)
+            && self.service_item.as_ref().is_some_and(|x| !x.group_background)
+    }
+}
+
 #[derive(Clone)]
 pub struct ServiceItem {
     pub scope: LibraryScope,
     pub position: usize,
     pub list: Arc<crate::oplist::List>,
+    /// The picture or video behind this slide is its group's, not its own.
+    pub(crate) group_background: bool,
     /// The document this deck actually loaded. Sync can replace its path in place.
     pub(crate) document: Option<Arc<PersonalDocument>>,
 }
@@ -391,10 +405,13 @@ fn load_entries<'a>(
                     s.source = e.src.clone();
                     s.team_item_id = scope.and_then(|scope| scope.item_id(e)).map(str::to_string);
                     s.service_item = service.map(|(list, scope)| ServiceItem {
-                        scope, position, list: list.clone(), document: document.clone(),
+                        scope, position, list: list.clone(), document: document.clone(), group_background: false,
                     });
                     if s.media.is_none() && s.scene.is_some() && bg.is_some() {
                         s.media = bg.clone();
+                        if let Some(x) = s.service_item.as_mut() {
+                            x.group_background = true;
+                        }
                         // Its own fill would hide the background.
                         if let Some(sc) = s.scene.as_mut() {
                             sc.background = None;

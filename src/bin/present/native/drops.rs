@@ -159,8 +159,27 @@ fn on_screens(ws: &Workspace, card: usize) -> bool {
 }
 
 /// One picture or video dropped onto a playlist's or service's item: it becomes the background of the item's slides,
-/// or takes the place of a picture or video. Undo puts it back. Asks first only while the item is on the screens.
-pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str) {
+/// or takes the place of a picture or video. A slide with a picture or video of its own takes it alone, unless the
+/// drop was on the `whole` group (its title bar). Undo puts it back. Asks first only while it's on the screens.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str, whole: bool) {
+    use slint::Model;
+    let own = !whole && ui.native_deck(current).is_ok_and(|(_, _, deck)| deck.get(card).is_some_and(|s| s.has_own_background()));
+    if own {
+        let seen = services::Seen::now(current);
+        let go = {
+            let (ui, state, current, path) = (ui.clone(), state.clone(), current.to_string(), path.to_string());
+            move |ws: &Workspace| {
+                if seen.still(ws) {
+                    change_slide(&ui, ws, &state, &current, card, "Changed a slide's background in", |file, cue| ui.native_pres_media_at(file, &path, Some(cue)));
+                }
+            }
+        };
+        if !ws.get_slides().row_data(card).is_some_and(|c| c.live) {
+            return go(ws);
+        }
+        return menus::ask(ws, &format!("Make “{name}” the background of slide {}?\nThat slide is on the screens now.", card + 1), "Make Background", go);
+    }
     let Some(at) = item_of(ui, current, card) else { return };
     let Some(entry) = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).cloned()) else { return };
     let item = entry.name.clone();
@@ -176,7 +195,7 @@ pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cur
             if replace {
                 services::change(&ui, ws, &state, &current, &format!("Replaced “{item}”"), |l| l.replace_item(at, Entry::new(&name, &format!("media:{path}"))));
             } else {
-                services::change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
+                set_group_background(&ui, ws, &state, &current, at, Some(&path), "Background set");
             }
         }
     };
@@ -189,6 +208,51 @@ pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cur
         (format!("Make “{name}” the background of “{item}”?\n“{item}” is on the screens now."), "Make Background")
     };
     menus::ask(ws, &question, ok, go);
+}
+
+/// The background of the group at `at` (None: no background). Its slides with words show it, also those that had a
+/// picture or video of their own. Slides with only a picture keep it. One Undo.
+pub(super) fn set_group_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, at: usize, path: Option<&str>, label: &str) {
+    let hidden = ui.native_deck(current).is_ok_and(|(_, _, deck)| {
+        deck.iter().any(|s| s.service_item.as_ref().is_some_and(|x| x.position == at) && s.has_own_background() && !s.text.trim().is_empty())
+    });
+    if !hidden {
+        services::change(ui, ws, state, current, label, |l| l.set_item_background(at, path));
+        return;
+    }
+    let result = (|| {
+        let mut list = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
+        let before = list.items.clone();
+        let entry = list.items.get(at).ok_or_else(|| anyhow::anyhow!("That group isn't there any more. Try again."))?;
+        let copy = change_copy(ui, entry, |file, _| ui.native_pres_change(file, clear_own_backgrounds).map(|_| ()))?;
+        list.items[at].src = copy.clip.clone();
+        if let Err(e) = list.set_item_background(at, path) {
+            put_back(ui, &[copy]);
+            return Err(e);
+        }
+        anyhow::Ok((before, list.items, copy))
+    })();
+    match result {
+        Ok((before, after, copy)) => commit(ui, ws, state, current, label, before, after, vec![copy]),
+        Err(e) => super::fail(ws, e.to_string()),
+    }
+}
+
+/// Takes the pictures and videos off the slides with words.
+fn clear_own_backgrounds(doc: &mut churchshow::doc::Doc) -> anyhow::Result<()> {
+    for s in &mut doc.slides {
+        if s.boxes.iter().any(|b| !b.text().trim().is_empty()) && s.media.as_ref().is_some_and(|m| m.kind != "audio") {
+            s.media = None;
+        }
+    }
+    Ok(())
+}
+
+/// Takes the picture or video off slide `cue`.
+pub(super) fn clear_slide_background(doc: &mut churchshow::doc::Doc, cue: &str) -> anyhow::Result<()> {
+    let s = doc.slides.iter_mut().find(|s| s.id == cue).ok_or_else(|| anyhow::anyhow!("That slide isn't there any more. Try again."))?;
+    s.media = None;
+    Ok(())
 }
 
 /// What a drop in a service aims at: a card (before it, after it or onto it), the gap between two
@@ -1158,6 +1222,34 @@ mod tests {
     /// The box's zone with one picture in hand.
     fn box_of(src: &str, y: f32, open: bool) -> i32 {
         super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true, true) == Onto::Group)
+    }
+
+    #[test]
+    fn a_group_background_takes_the_place_of_backgrounds_behind_words() {
+        use churchshow::doc::{Doc, Slide};
+        use churchshow::media::MediaKind;
+        let mut doc = Doc::new("Test");
+        for (id, words) in [("words", true), ("picture", false)] {
+            let mut s = Slide::blank(doc.size);
+            s.id = id.into();
+            if words {
+                s.boxes = vec![churchshow::doc::TBox::new("Text", 0.0, 0.0, 100.0, 50.0, Default::default(), "center")];
+            }
+            doc.slides.push(s);
+            if words {
+                doc.set_text(id, 0, "Live words").unwrap();
+            }
+            doc.set_slide_media(id, std::path::Path::new("/a/old.png"), MediaKind::Image).unwrap();
+        }
+        let whole = doc.clone();
+        super::clear_own_backgrounds(&mut doc).unwrap();
+        assert!(doc.slides[0].media.is_none());
+        assert!(doc.slides[1].media.is_some(), "a slide with only a picture keeps it");
+        // Remove Background on one slide leaves the others.
+        doc = whole;
+        super::clear_slide_background(&mut doc, "picture").unwrap();
+        assert!(doc.slides[0].media.is_some() && doc.slides[1].media.is_none());
+        assert!(super::clear_slide_background(&mut doc, "gone").is_err());
     }
 
     #[test]

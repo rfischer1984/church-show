@@ -1490,6 +1490,13 @@ fn own_slide_items(ui: &Ui, state: &Rc<RefCell<State>>, src: &str, title: &str, 
             Err(e) => super::fail(ws, e.to_string()),
         });
     }));
+    let has_background = ui.native_deck(&src).is_ok_and(|(_, _, deck)| deck.iter().any(|s| {
+        s.uuid == cue && !s.text.trim().is_empty() && s.media.as_ref().is_some_and(|m| m.kind != churchshow::media::MediaKind::Audio)
+    }));
+    if has_background {
+        let (ui1, state1, s1, c1) = (ui.clone(), state.clone(), src.clone(), cue.clone());
+        out.push(item(if listed { "Remove Slide Background" } else { "Remove Background" }, move |ws: &Workspace| remove_slide_background(&ui1, ws, &state1, &s1, &c1)));
+    }
     let (ui1, state1, s1, title) = (ui.clone(), state.clone(), src.clone(), title.clone());
     out.push(item("Apply Template to Presentation…", move |ws: &Workspace| {
         let ui0 = ui1.clone();
@@ -1525,6 +1532,32 @@ fn slides_op(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, wha
         Err(e) => super::fail(ws, e.to_string()),
     }
     let _ = Ev::Routes;
+}
+
+/// Takes the picture or video off slide `cue` of the presentation `src`. Undo puts it back.
+fn remove_slide_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, cue: &str) {
+    let path = path_of(src);
+    let (before, after) = match ui.native_pres_change(&path, |doc| super::drops::clear_slide_background(doc, cue)) {
+        Ok((before, after, _)) => (before, after),
+        Err(e) => return super::fail(ws, e.to_string()),
+    };
+    let show = {
+        let (ui, state, src) = (ui.clone(), state.clone(), src.to_string());
+        move |ws: &Workspace| {
+            ui.invalidate(&src);
+            fill(&ui, ws, &state, true);
+        }
+    };
+    let put = |to: churchshow::doc::Doc, expect: churchshow::doc::Doc| {
+        let (ui, path, show) = (ui.clone(), path.clone(), show.clone());
+        move |ws: &Workspace| -> anyhow::Result<()> {
+            ui.native_pres_replace(&path, &to, &expect)?;
+            show(ws);
+            Ok(())
+        }
+    };
+    show(ws);
+    with_undo_result(ws, "Removed the slide's background", put(before.clone(), after.clone()), put(after, before));
 }
 
 /// How a slide of a playlist or service is edited.
@@ -2220,13 +2253,28 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
                 if !seen.still(ws) {
                     return;
                 }
-                super::services::change(&ui, ws, &state, &op, &format!("Changed the background of “{name}”"), |l| l.set_item_background(k, Some(&path)));
+                super::drops::set_group_background(&ui, ws, &state, &op, k, Some(&path), &format!("Changed the background of “{name}”"));
             });
         })
     };
     let no_background = |label: &str| {
         let (ui, state, op, name) = (ui.clone(), state.clone(), op.clone(), g.name.clone());
-        item(label, move |ws: &Workspace| { super::services::change(&ui, ws, &state, &op, &format!("Removed the background of “{name}”"), |l| l.set_item_background(k, None)); })
+        item(label, move |ws: &Workspace| {
+            let said = format!("Removed the background of “{name}”");
+            if whole {
+                super::drops::set_group_background(&ui, ws, &state, &op, k, None, &said);
+            } else {
+                super::services::change(&ui, ws, &state, &op, &said, |l| l.set_item_background(k, None));
+            }
+        })
+    };
+    // Slides with words and a picture or video of their own behind them.
+    let own_back = |s: &crate::deck::Slide| s.has_own_background() && !s.text.trim().is_empty();
+    let no_slide_background = || {
+        let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
+        item("Remove Background", move |ws: &Workspace| {
+            super::drops::change_slide(&ui, ws, &state, &op, i, "Removed a slide's background in", |file, cue| ui.native_pres_change(file, |doc| super::drops::clear_slide_background(doc, cue)).map(|_| ()));
+        })
     };
     let duplicate_group = || {
         let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
@@ -2246,7 +2294,7 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
         }
         if g.slide.scene.is_some() {
             out.push(group_background("Change Background…"));
-            if entry.background().is_some() {
+            if entry.background().is_some() || cards.iter().any(|c| own_back(&g.slides[*c])) {
                 out.push(no_background("Remove Background"));
             }
         }
@@ -2266,11 +2314,17 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
                     rows.push(slide_background());
                 }
                 rows.push(group_background("Whole Group…"));
-                if entry.background().is_some() {
+                if entry.background().is_some() && g.slide.has_own_background() {
                     rows.push(no_background("Remove Group Background"));
                 }
                 seen.guard(rows)
             }));
+            // What shows behind this slide: its own picture or video, or its group's.
+            if own_back(&g.slide) {
+                out.push(no_slide_background());
+            } else if entry.background().is_some() && !g.slide.has_own_background() {
+                out.push(no_background("Remove Group Background"));
+            }
         }
         if by_slide {
             let (ui, state, op) = (ui.clone(), state.clone(), op.clone());

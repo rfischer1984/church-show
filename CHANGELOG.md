@@ -4,6 +4,14 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.2 alpha — 2026-12-28
+
+- New: Right-click a slide and choose Remove Background to take the picture or video off that slide. The words stay.
+- Improved: Changes to a Team Library service are faster. Church Show no longer reads and copies every picture and video in the service each time.
+- Improved: The label at the pointer goes away as soon as you let go.
+- Fixed an issue where a picture or video dropped on a slide that had its own background changed nothing. It now replaces that slide's background.
+- Fixed an issue where a new background for a whole group didn't show on slides with words that had their own background. Slides with only a picture keep it.
+
 ## 0.90.1 alpha — 2026-12-28
 
 - New: Drop a picture between two verses of a song. The service gets its own copy of the song, and the song in Lyrics doesn't change.

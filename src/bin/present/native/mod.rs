@@ -1641,6 +1641,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
                 // Services: the item's first card, and whether pictures dropped into its box join its slides.
                 item_head: (0..=i).rev().take_while(|j| slides[*j].item == s.item).last().unwrap_or(i) as i32,
                 item_joins: has_sections && joins_ok && drops::takes_slides(&s.source),
+                own_back: s.has_own_background(),
                 onto: drops::Onto::of(&s.source, s.scene.is_some(), worded.contains(&s.item)) as i32,
                 head_count: slides.iter().filter(|x| x.item == s.item).count() as i32,
                 // "John 3:16 (KJV)": the name, and the version as a small badge.

@@ -245,6 +245,8 @@ export struct SlideCard {
     // (a presentation, Bible passage or picture).
     item-head: int,
     item-joins: bool,
+    // Services: it has a picture or video of its own, which one picture let go on it takes the place of.
+    own-back: bool,
     // What one picture let go on it does (drops::Onto): 0 its item's background, 1 the same, and the whole group
     // takes it (a song or passage), 2 replaces it (a picture or video), 3 nothing (it goes before or after).
     onto: int,
@@ -3164,9 +3166,9 @@ export component Workspace inherits Window {
                                                 root.drop-src = "card:" + i;
                                                 root.drop-after = self.zone == 2;
                                                 root.drop-on = self.zone == 3;
-                                                root.onto-item = self.zone == 3 && !root.is-presentation ? s.item-head : -1;
+                                                root.onto-item = self.zone == 3 && !root.is-presentation && !s.own-back ? s.item-head : -1;
                                                 root.join-item = self.into-item ? s.item-head : -1;
-                                                root.drop-name = self.zone == 3 ? (self.onto == 2 ? "replace “" + s.label + "”" : root.is-playlist ? "the background of “" + s.label + "”" : "the background of slide " + (i + 1))
+                                                root.drop-name = self.zone == 3 ? (self.onto == 2 ? "replace “" + s.label + "”" : root.is-playlist && s.own-back ? (s.detail == "" ? "replace the picture on slide " : "the background of slide ") + (i + 1) : root.is-playlist ? "the background of “" + s.label + "”" : "the background of slide " + (i + 1))
                                                     : root.is-playlist && self.joining && self.at-item-edge ? "into “" + s.label + (self.zone == 1 ? "”, at the start" : "”, at the end")
                                                     : root.is-playlist && !self.at-item-edge ? (self.joining ? "into “" + s.label + "”, " : "") + "between slides " + (self.zone == 2 ? i + 1 : i) + " and " + (self.zone == 2 ? i + 2 : i + 1)
                                                     : (self.zone == 2 ? "after " : "before ") + (root.is-playlist ? "“" + s.label + "”" : "slide " + (i + 1));
