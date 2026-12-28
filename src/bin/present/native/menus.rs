@@ -2184,7 +2184,7 @@ fn many_presentations_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, 
 
 /// Whether the slides of item `src` can be taken out one by one (on the service's own copy). A PDF, a video or a
 /// trivia game goes as a whole.
-fn by_slide(src: &str) -> bool {
+pub(super) fn by_slide(src: &str) -> bool {
     src.starts_with("song:") || (super::drops::takes_slides(src) && !src.starts_with("media:"))
 }
 
@@ -2272,9 +2272,7 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
     let own_back = |s: &crate::deck::Slide| s.has_own_background() && !s.text.trim().is_empty();
     let no_slide_background = || {
         let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
-        item("Remove Background", move |ws: &Workspace| {
-            super::drops::change_slide(&ui, ws, &state, &op, i, "Removed a slide's background in", |file, cue| ui.native_pres_change(file, |doc| super::drops::clear_slide_background(doc, cue)).map(|_| ()));
-        })
+        item("Remove Background", move |ws: &Workspace| super::drops::remove_background(&ui, ws, &state, &op, i))
     };
     let duplicate_group = || {
         let (ui, state, op) = (ui.clone(), state.clone(), op.clone());
@@ -2314,15 +2312,16 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
                     rows.push(slide_background());
                 }
                 rows.push(group_background("Whole Group…"));
-                if entry.background().is_some() && g.slide.has_own_background() {
+                if entry.background().is_some() && by_slide {
                     rows.push(no_background("Remove Group Background"));
                 }
                 seen.guard(rows)
             }));
             // What shows behind this slide: its own picture or video, or its group's.
-            if own_back(&g.slide) {
+            let groups = entry.background().is_some() && !g.slide.has_own_background();
+            if own_back(g.slide) || (groups && by_slide) {
                 out.push(no_slide_background());
-            } else if entry.background().is_some() && !g.slide.has_own_background() {
+            } else if groups {
                 out.push(no_background("Remove Group Background"));
             }
         }

@@ -4,6 +4,11 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.3 alpha — 2026-12-28
+
+- New: Drop a picture or video on a slide with words, and a small menu asks where to use it: This Slide or Whole Group. Click away to cancel. A drop on the title bar still changes the whole group.
+- Improved: Remove Background on a slide takes the background off that slide only, also when it came from the whole group. Remove Group Background is in the Change Background menu.
+
 ## 0.90.2 alpha — 2026-12-28
 
 - New: Right-click a slide and choose Remove Background to take the picture or video off that slide. The words stay.

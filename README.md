@@ -25,7 +25,7 @@ These installers don't check for updates. Come back to the Releases page for new
   pastor changes the order, drag things around. Right-click a slide, a group or a section for more, and Undo takes
   back a change.
 - **Song lyrics.** Paste in the words and Church Show splits them into slides. Drag a picture onto
-  a song's title bar to put it behind the words.
+  a verse to put it behind that verse or the whole song.
 - **Bible verses.** Type John 3:16 and it's ready to show. The King James Version is built in, and you can import others.
 - **Sermon slides.** Build them in Church Show, or import the PowerPoint or Keynote file you were handed.
 - **Stage display.** The band and the pastor see the words, what's next, notes and a clock on their own screen.

@@ -158,34 +158,27 @@ fn on_screens(ws: &Workspace, card: usize) -> bool {
     slides.row_data(card).is_some_and(|c| slides.iter().any(|x| x.item_head == c.item_head && x.live))
 }
 
-/// One picture or video dropped onto a playlist's or service's item: it becomes the background of the item's slides,
-/// or takes the place of a picture or video. A slide with a picture or video of its own takes it alone, unless the
-/// drop was on the `whole` group (its title bar). Undo puts it back. Asks first only while it's on the screens.
+/// One picture or video dropped onto a playlist's or service's item: it takes the place of a picture or video, or
+/// becomes a background. On a slide with words (`takes_alone`) a small menu at the pointer asks: this slide, or its
+/// whole group. A group's title bar (`whole`) means the group. Undo puts it back. Asks first while it's on the screens
+/// (the menu says so and closes with nothing changed).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str, whole: bool) {
     use slint::Model;
-    let own = !whole && ui.native_deck(current).is_ok_and(|(_, _, deck)| deck.get(card).is_some_and(|s| s.has_own_background()));
-    if own {
-        let seen = services::Seen::now(current);
-        let go = {
-            let (ui, state, current, path) = (ui.clone(), state.clone(), current.to_string(), path.to_string());
-            move |ws: &Workspace| {
-                if seen.still(ws) {
-                    change_slide(&ui, ws, &state, &current, card, "Changed a slide's background in", |file, cue| ui.native_pres_media_at(file, &path, Some(cue)));
-                }
-            }
-        };
-        if !ws.get_slides().row_data(card).is_some_and(|c| c.live) {
-            return go(ws);
-        }
-        return menus::ask(ws, &format!("Make “{name}” the background of slide {}?\nThat slide is on the screens now.", card + 1), "Make Background", go);
-    }
     let Some(at) = item_of(ui, current, card) else { return };
     let Some(entry) = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).cloned()) else { return };
     let item = entry.name.clone();
     let replace = Onto::of(&entry.src, true, true) == Onto::Replace;
     let seen = services::Seen::now(current);
-    let go = {
+    let on_slide = {
+        let (ui, state, current, path, seen) = (ui.clone(), state.clone(), current.to_string(), path.to_string(), seen.clone());
+        move |ws: &Workspace| {
+            if seen.still(ws) {
+                change_slide(&ui, ws, &state, &current, card, "Changed a slide's background in", |file, cue| ui.native_pres_media_at(file, &path, Some(cue)));
+            }
+        }
+    };
+    let on_group = {
         let (ui, state, current, path, name, item) = (ui.clone(), state.clone(), current.to_string(), path.to_string(), name.to_string(), item.clone());
         move |ws: &Workspace| {
             // The question can be open for a while.
@@ -199,15 +192,107 @@ pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, cur
             }
         }
     };
+    let slides_change = super::service_clips::edits_clips(current.strip_prefix("op:").unwrap_or_default());
+    let changed = ui.native_deck(current).ok().filter(|_| !whole).and_then(|(_, _, deck)| {
+        let s = deck.get(card)?;
+        Some(changes(takes_alone(s, slides_change), s.has_own_background(), !s.text.trim().is_empty(), deck.iter().filter(|x| x.item == s.item).count()))
+    });
+    match changed {
+        Some(Changes::Ask) => {
+            super::submenu::begin();
+            let live = if on_screens(ws, card) { "\u{a0}(on the screens now)" } else { "" };
+            return menus::open_menu(ws, ws.get_drag_x(), ws.get_drag_y(), vec![
+                (format!("#Use “{name}” behind{live}"), None),
+                ("This Slide".into(), Some(Box::new(on_slide))),
+                ("Whole Group".into(), Some(Box::new(on_group))),
+            ]);
+        }
+        Some(Changes::Slide) => {
+            if !ws.get_slides().row_data(card).is_some_and(|c| c.live) {
+                return on_slide(ws);
+            }
+            return menus::ask(ws, &format!("Make “{name}” the background of slide {}?\nThat slide is on the screens now.", card + 1), "Make Background", on_slide);
+        }
+        Some(Changes::Group) | None => {}
+    }
     if !on_screens(ws, card) {
-        return go(ws);
+        return on_group(ws);
     }
     let (question, ok) = if replace {
         (format!("Replace “{item}” with “{name}”?\n“{item}” is on the screens now."), "Replace")
     } else {
         (format!("Make “{name}” the background of “{item}”?\n“{item}” is on the screens now."), "Make Background")
     };
-    menus::ask(ws, &question, ok, go);
+    menus::ask(ws, &question, ok, on_group);
+}
+
+/// What a picture or video let go on a slide changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Changes {
+    /// The menu asks: this slide or its whole group.
+    Ask,
+    Slide,
+    Group,
+}
+
+/// `alone`: the slide can change on its own (`takes_alone`). `own`: it has a background of its own. `count`: the
+/// slides in its group.
+fn changes(alone: bool, own: bool, words: bool, count: usize) -> Changes {
+    match (alone, count) {
+        (false, _) => Changes::Group,
+        // Its only slide: the group's background does the same, and a song stays the song in Lyrics.
+        (true, 1) => if own { Changes::Slide } else { Changes::Group },
+        // A slide with only a picture: the new one takes its place.
+        _ if own && !words => Changes::Slide,
+        _ => Changes::Ask,
+    }
+}
+
+/// Whether a picture or video let go on this slide changes that slide only: any slide of a song, Bible passage or
+/// presentation in a service whose slides can be changed (`slides_change`), and one with a background of its own.
+pub(super) fn takes_alone(s: &crate::deck::Slide, slides_change: bool) -> bool {
+    s.has_own_background() || (slides_change && s.scene.is_some() && menus::by_slide(&s.source))
+}
+
+/// Takes the background off slide `card` only. When it's the group's, the group's other slides keep it as their own.
+pub(super) fn remove_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize) {
+    const SAID: &str = "Removed a slide's background in";
+    let Some(slide) = ui.native_deck(current).ok().and_then(|(_, _, deck)| deck.get(card).cloned()) else {
+        return super::fail(ws, "That slide changed. Try again.");
+    };
+    if slide.has_own_background() {
+        return change_slide(ui, ws, state, current, card, SAID, |file, cue| ui.native_pres_change(file, |doc| clear_slide_background(doc, cue)).map(|_| ()));
+    }
+    let result = (|| {
+        let gone = || anyhow::anyhow!("That slide changed. Try again.");
+        let mut list = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("That service isn't there any more. Choose another one and try again."))?;
+        let before = list.items.clone();
+        let (at, held, _) = picked_slides(ui, current, &[card])?.pop().ok_or_else(gone)?;
+        let entry = list.items.get(at).ok_or_else(gone)?;
+        let picture = entry.background().map(std::path::PathBuf::from).ok_or_else(gone)?;
+        let label = format!("{SAID} “{}”", entry.name);
+        let copy = change_copy(ui, entry, |file, cues| {
+            let cue = cues.get(held[0]).ok_or_else(gone)?;
+            ui.native_pres_change(file, |doc| keep_background_on_others(doc, cue, &picture)).map(|_| ())
+        })?;
+        list.items[at].src = copy.clip.clone();
+        if let Err(e) = list.set_item_background(at, None) {
+            put_back(ui, &[copy]);
+            return Err(e);
+        }
+        anyhow::Ok((label, before, list.items, copy))
+    })();
+    match result {
+        Ok((label, before, after, copy)) => commit(ui, ws, state, current, &label, before, after, vec![copy]),
+        Err(e) => super::fail(ws, e.to_string()),
+    }
+}
+
+/// Puts the group's background `picture` on each slide that showed it, except slide `cue`.
+fn keep_background_on_others(doc: &mut churchshow::doc::Doc, cue: &str, picture: &std::path::Path) -> anyhow::Result<()> {
+    let kind = churchshow::media::MediaKind::of_path(picture).ok_or_else(|| anyhow::anyhow!("That background isn't a picture or video Church Show can open. Choose another one."))?;
+    let showed: Vec<String> = doc.slides.iter().filter(|s| s.media.is_none() && s.id != cue).map(|s| s.id.clone()).collect();
+    showed.iter().try_for_each(|id| doc.set_slide_media(id, picture, kind))
 }
 
 /// The background of the group at `at` (None: no background). Its slides with words show it, also those that had a
@@ -1222,6 +1307,33 @@ mod tests {
     /// The box's zone with one picture in hand.
     fn box_of(src: &str, y: f32, open: bool) -> i32 {
         super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true, true) == Onto::Group)
+    }
+
+    #[test]
+    fn a_picture_on_a_slide_with_words_asks_which() {
+        use super::{Changes, changes};
+        assert_eq!(changes(true, false, true, 4), Changes::Ask, "a verse of a song");
+        assert_eq!(changes(true, true, true, 4), Changes::Ask, "words over a background of their own");
+        assert_eq!(changes(true, true, false, 4), Changes::Slide, "a slide with only a picture");
+        assert_eq!(changes(true, false, true, 1), Changes::Group, "the only slide of a song");
+        assert_eq!(changes(true, true, true, 1), Changes::Slide);
+        assert_eq!(changes(false, false, true, 4), Changes::Group, "a playlist, or a trivia game");
+    }
+
+    #[test]
+    fn taking_the_groups_background_off_one_slide_leaves_the_others() {
+        use churchshow::doc::{Doc, Slide};
+        use churchshow::media::MediaKind;
+        let mut doc = Doc::new("Test");
+        for id in ["one", "two", "own"] {
+            let mut s = Slide::blank(doc.size);
+            s.id = id.into();
+            doc.slides.push(s);
+        }
+        doc.set_slide_media("own", std::path::Path::new("/a/own.png"), MediaKind::Image).unwrap();
+        super::keep_background_on_others(&mut doc, "one", std::path::Path::new("/a/group.png")).unwrap();
+        let shows: Vec<Option<&str>> = doc.slides.iter().map(|s| s.media.as_ref().map(|m| m.path.as_str())).collect();
+        assert_eq!(shows, [None, Some("/a/group.png"), Some("/a/own.png")]);
     }
 
     #[test]
