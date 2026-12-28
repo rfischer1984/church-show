@@ -3065,6 +3065,12 @@ impl Ui {
         self.renderer.lock().unwrap_or_else(|e| e.into_inner()).font_families()
     }
 
+    /// The installed font slides use for `name`: itself, or its look-alike (Arial for Helvetica Neue on Windows).
+    #[cfg(feature = "native-workspace")]
+    pub(crate) fn native_font_face(&self, name: &str) -> String {
+        self.renderer.lock().unwrap_or_else(|e| e.into_inner()).font_face(name).unwrap_or_else(|| name.into())
+    }
+
     /// Imports a file from disk (dragged in from Finder): presentations into the
     /// presentations folder, pictures/videos/audio into the media lists.
     fn import_path(&self, path: &Path, folder: &str) -> anyhow::Result<serde_json::Value> {

@@ -423,7 +423,6 @@ pub struct App {
     /// Bumped whenever the live deck's slides change.
     deck_gen: u64,
     /// When the Stage button last brought the stage window to the front.
-    stage_raised: Option<Instant>,
     /// Main screen shows pictures/video.
     main_media: bool,
     /// Testing: no workspace window (server only).
@@ -1135,11 +1134,7 @@ impl App {
             }).collect::<Vec<_>>(),
             // The main screen's own state while it plays a lane or was cleared by itself ("held"): the live preview's
             // labels say that, not Main's.
-            "main_channel": self.main_screen_apart().map(|c| {
-                let mut s = c.state();
-                s["held"] = c.is_held().into();
-                s
-            }),
+            "main_channel": self.main_screen_apart().map(|c| c.state()),
             // The main screen on a lane: "blank", or the lane item it shows.
             "main_lane": self.lanes.running(MAIN_SCREEN).and_then(|(_, blank)| {
                 if blank {
@@ -1939,16 +1934,14 @@ impl App {
                 }
             }
             // The Stage button, with the workspace's place: a stage window hidden behind it (or minimized) comes to the
-            // front. A second click soon after closes it.
+            // front. One you could see closes.
             button if button.starts_with("stage_button:") => {
                 let hidden = self.stage.as_ref().is_some_and(|st| stage::hidden_behind(&st.window, button));
-                let again = self.stage_raised.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-                if let Some(st) = self.stage.as_ref().filter(|_| hidden && !again) {
+                if let Some(st) = self.stage.as_mut().filter(|st| hidden && (st.window.is_minimized() == Some(true) || !st.front.was_in_front(Instant::now()))) {
                     st.window.set_minimized(false);
                     st.window.focus_window();
-                    self.stage_raised = Some(Instant::now());
+                    st.front.stage_focused();
                 } else {
-                    self.stage_raised = None;
                     self.menu_pick(el, "stage");
                 }
             }
@@ -2308,7 +2301,7 @@ impl App {
                 continue;
             }
             if ok {
-                c.sync(&self.src, self.deck_gen, &self.raw_slides, &self.title, shown[ci], self.index, self.slide_cleared, self.black, media.clone(), (self.slide_effect, self.slide_dur), started);
+                c.sync(&self.src, self.deck_gen, &self.raw_slides, &self.title, &self.items, shown[ci], self.index, self.slide_cleared, self.black, media.clone(), (self.slide_effect, self.slide_dur), started);
             } else {
                 // Not this screen's presentation: it keeps what it shows (its video keeps playing).
                 c.keep_media_playing(media.clone());
@@ -3056,6 +3049,11 @@ impl ApplicationHandler<Ev> for App {
                 self.key(el, logical_key.as_ref());
             }
             WindowEvent::RedrawRequested if is_stage => self.paint_stage(),
+            WindowEvent::Focused(true) if is_stage => {
+                if let Some(st) = &mut self.stage {
+                    st.front.stage_focused();
+                }
+            }
             WindowEvent::RedrawRequested if is_output => { let t = Instant::now(); self.paint_output(); slow("paint main", t) }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if is_workspace => {
                 if let Some(w) = &self.workspace {
@@ -3408,7 +3406,6 @@ fn main() -> anyhow::Result<()> {
         extras_now: Cell::new(false),
         raw_slides,
         deck_gen: 1,
-        stage_raised: None,
         main_media: main_look.media,
         no_window,
         main_hold: None,

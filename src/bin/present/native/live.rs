@@ -34,9 +34,9 @@ fn layer_lights(s: &serde_json::Value, pv: &str, ch: Option<&serde_json::Value>)
     let main = (on(&s["lit"]["slide"]), on(&s["lit"]["media"]));
     match ch {
         None => main,
+        // Cleared by itself: nothing is on this screen.
+        Some(c) if on(&c["held"]) => (false, false),
         Some(_) if pv != "main" && steer(s, pv) == "main" => main,
-        // Cleared by itself: the Clear buttons still act on what every other screen shows.
-        Some(c) if on(&c["held"]) => main,
         Some(c) => {
             let (black, cleared) = (on(&c["black"]), on(&c["cleared"]));
             // Main kept while the live item went to other screens stays lit.
@@ -425,6 +425,10 @@ mod steer_tests {
         assert_eq!(super::layer_lights(&s, "stream", Some(&chans[0])), (false, true), "Media, as on Main");
         assert_eq!(super::layer_lights(&s, "left", Some(&chans[1])), (true, false), "own slides: its own lights");
         assert_eq!(super::layer_lights(&s, "main", None), (false, true));
+        let cleared = json!({"id": "stream", "follow": true, "held": true, "shown": 1, "cleared": true, "media": false});
+        for screen in ["stream", "main"] {
+            assert_eq!(super::layer_lights(&s, screen, Some(&cleared)), (false, false), "cleared by itself in Multiview");
+        }
     }
 }
 

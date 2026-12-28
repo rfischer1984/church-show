@@ -510,6 +510,10 @@ pub(super) fn test_step(ws: &Workspace, what: &str, v: &str) {
                 w.invoke_move_tile(a.parse().unwrap_or(0), b.parse().unwrap_or(0));
             }
         }
+        "key" => {
+            w.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: v.into() });
+            w.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: v.into() });
+        }
         "clear" => w.invoke_act(v.into(), "clear".into()),
         "snap" => {
             if let Ok(px) = w.window().take_snapshot() {

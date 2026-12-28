@@ -4,6 +4,15 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.5 alpha — 2026-12-28
+
+- Improved: Opening a service or a section shows its slides from the start.
+- Improved: The letter keys and brackets for the show, such as B for Black, also work in the Multiview window.
+- Fixed an issue where the Stage button could take two or more clicks to close the Stage window.
+- Fixed an issue where the Slide and Media boxes stayed on for a screen you had cleared in Multiview.
+- Fixed an issue where the preview named the service instead of the item for a screen that shows Main.
+- Fixed an issue on Windows where words set in Helvetica Neue changed shape while you typed in Edit.
+
 ## 0.89.4 alpha — 2026-12-28
 
 - Improved: The Next caption shows the item's name on one line and its slide count under it, so the count is no longer cut off.

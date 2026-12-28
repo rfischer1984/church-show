@@ -6,6 +6,7 @@ use churchshow::render::{Image, PxRect, Renderer};
 use churchshow::rtf::{Align, Rgba};
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
@@ -39,6 +40,30 @@ impl StageView {
 pub struct Stage {
     pub window: Rc<Window>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    pub front: Front,
+}
+
+/// Whether the stage window is in front of the workspace. A click on the Stage button brings the workspace to the front
+/// first, so what counts is how it was just before the click.
+#[derive(Default)]
+pub struct Front {
+    /// When the workspace came in front of it (none: the stage window is in front).
+    behind_since: Option<Instant>,
+}
+
+impl Front {
+    pub fn stage_focused(&mut self) {
+        self.behind_since = None;
+    }
+
+    pub fn workspace_focused(&mut self, now: Instant) {
+        self.behind_since.get_or_insert(now);
+    }
+
+    /// It was in front until this click.
+    pub fn was_in_front(&self, now: Instant) -> bool {
+        self.behind_since.is_none_or(|t| now.duration_since(t) < Duration::from_secs(1))
+    }
 }
 
 /// Whether the stage window is minimized, or its middle is behind the workspace. `button`: "stage_button:x,y,w,h",
@@ -70,7 +95,7 @@ impl Stage {
         window.set_cursor_visible(fullscreen_on.is_none());
         let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer context");
         let surface = softbuffer::Surface::new(&ctx, window.clone()).expect("softbuffer surface");
-        Stage { window, surface }
+        Stage { window, surface, front: Front::default() }
     }
 
     pub fn paint(&mut self, v: &StageView, r: &mut Renderer) -> Option<Image> {
@@ -140,6 +165,23 @@ fn centered(img: &mut Image, r: &mut Renderer, rect: PxRect, text: &str, max: f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stage_button_closes_a_stage_window_you_could_see_and_raises_a_hidden_one() {
+        use std::time::{Duration, Instant};
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let mut f = super::Front::default();
+        assert!(f.was_in_front(t), "just opened");
+        // The click itself brings the workspace forward.
+        f.workspace_focused(t + s(60));
+        assert!(f.was_in_front(t + s(60) + Duration::from_millis(80)), "seen until the click");
+        assert!(!f.was_in_front(t + s(70)), "behind the workspace for a while");
+        // Back to the workspace from another app: it was behind all along.
+        f.workspace_focused(t + s(90));
+        assert!(!f.was_in_front(t + s(90)));
+        f.stage_focused();
+        assert!(f.was_in_front(t + s(95)));
+    }
+
     use super::*;
 
     fn view(message: Option<&str>) -> Image {

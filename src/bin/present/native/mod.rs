@@ -9,10 +9,10 @@
 //! dialogs runs on a worker thread (the dialogs need the main loop).
 
 use crate::{App, Ev};
-use slint::winit_030::{CustomApplicationHandler, EventResult, winit};
+use slint::winit_030::{CustomApplicationHandler, EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -317,7 +317,7 @@ fn ed_show(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, 
     ws.set_ed_notes(s["notes"].as_str().unwrap_or("").into());
     drop(st);
     let sel = if changed_slide { only.unwrap_or(-1) } else if ws.get_ed_selected() >= count { -1 } else { ws.get_ed_selected() };
-    ed_select(ws, state, sel);
+    ed_select(ui, ws, state, sel);
     ed_picture(ui, ws, cue);
 }
 
@@ -354,7 +354,7 @@ fn ed_picture(ui: &Arc<crate::ui::Ui>, ws: &Workspace, cue: &str) {
 }
 
 /// Selects box `element` (-1: none) and fills the inspector from it.
-fn ed_select(ws: &Workspace, state: &Rc<RefCell<State>>, element: i32) {
+fn ed_select(ui: &crate::ui::Ui, ws: &Workspace, state: &Rc<RefCell<State>>, element: i32) {
     ws.set_ed_selected(element);
     let st = state.borrow();
     let Some(t) = st.edit.as_ref().and_then(|d| ed_slide(d, &st.cue)).and_then(|s| s["texts"].as_array()?.iter().find(|t| t["element"].as_i64() == Some(element as i64))) else {
@@ -387,6 +387,10 @@ fn ed_select(ws: &Workspace, state: &Rc<RefCell<State>>, element: i32) {
         ws.set_ed_fonts(ModelRc::new(VecModel::from(std::iter::once(font.into()).chain(fonts.iter()).collect::<Vec<SharedString>>())));
     }
     ws.set_ed_font(font.into());
+    // Looked up once a font: the renderer may be busy drawing.
+    thread_local!(static FACES: RefCell<HashMap<String, String>> = RefCell::default());
+    let face = FACES.with(|f| f.borrow_mut().entry(font.into()).or_insert_with(|| ui.native_font_face(font)).clone());
+    ws.set_ed_font_face(face.into());
     ws.set_ed_swatch(l["color"].as_str().and_then(hex).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255)));
     ws.set_ed_valign(l["valign"].as_str().unwrap_or("middle").into());
     ws.set_ed_autosize(l["autosize"].as_bool() == Some(true));
@@ -408,7 +412,7 @@ fn ed_select(ws: &Workspace, state: &Rc<RefCell<State>>, element: i32) {
 
 thread_local! {
     /// The fill color each box had last (so turning Fill back on keeps it), like the regular workspace.
-    static FILL_COLORS: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
+    static FILL_COLORS: RefCell<HashMap<String, String>> = RefCell::default();
 }
 
 fn fill_key(doc: Option<&serde_json::Value>, cue: &str, element: i32) -> String {
@@ -1274,6 +1278,12 @@ impl CustomApplicationHandler for Bridge {
             && let Some(ws) = self.ws()
         {
             ws.set_repaint_tick(!ws.get_repaint_tick());
+            if matches!(event, winit::event::WindowEvent::Focused(true))
+                && ws.window().with_winit_window(|w| w.id() == window_id) == Some(true)
+                && let Some(st) = &mut self.app.stage
+            {
+                st.front.workspace_focused(Instant::now());
+            }
             if matches!(event, winit::event::WindowEvent::Resized(_)) {
                 winplace::resized(self.app.ui.as_ref(), &ws);
             }
@@ -1461,7 +1471,9 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
             return;
         }
     };
-    state.borrow_mut().current = Some(src.to_string());
+    if state.borrow_mut().current.replace(src.to_string()).as_deref() != Some(src) {
+        ws.invoke_slides_top();
+    }
     ready::soon(ui, ws, state);
     let playlist = src.starts_with("op:");
     // Church Show presentations can be edited here (playlists are edited item by item).
@@ -2420,11 +2432,11 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         });
     }
     {
-        let (st2, weak2, flush) = (state.clone(), ws.as_weak(), flush.clone());
+        let (ui, st2, weak2, flush) = (ui.clone(), state.clone(), ws.as_weak(), flush.clone());
         ws.on_ed_select_box(move |el| {
             flush();
             if let Some(ws) = weak2.upgrade() {
-                ed_select(&ws, &st2, el);
+                ed_select(&ui, &ws, &st2, el);
                 // Delete and the arrow keys act on it.
                 ws.invoke_take_keys();
             }
@@ -2441,7 +2453,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
     ed_cb!(on_ed_toggle_italic, |ui, ws, st| { ed_look(ui, &ws, st, |l| l["italic"] = (!l["italic"].as_bool().unwrap_or(false)).into()); });
     ed_cb!(on_ed_set_align, |ui, ws, st, a: SharedString| { ed_look(ui, &ws, st, |l| l["align"] = a.as_str().into()); });
     ed_cb!(on_ed_add_text, |ui, ws, st| {
-        if let Some(v) = ed_change(ui, &ws, st, "addtext", serde_json::json!({})) { ed_select(&ws, st, v["element"].as_i64().unwrap_or(-1) as i32); }
+        if let Some(v) = ed_change(ui, &ws, st, "addtext", serde_json::json!({})) { ed_select(ui, &ws, st, v["element"].as_i64().unwrap_or(-1) as i32); }
     });
     ed_cb!(on_ed_remove_box, |ui, ws, st| { let _ = (ui, st); ws.invoke_ed_action("removebox".into(), SharedString::default()); });
     ed_cb!(on_ed_new_slide, |ui, ws, st| {
@@ -2572,7 +2584,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
             }
             "order" => {
                 if let Some(r) = ed_change(ui, &ws, st, "order", serde_json::json!({ "text": v.as_str() })) {
-                    ed_select(&ws, st, r["element"].as_i64().unwrap_or(el as i64) as i32);
+                    ed_select(ui, &ws, st, r["element"].as_i64().unwrap_or(el as i64) as i32);
                 }
             }
             "move" => {
@@ -2673,7 +2685,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                     Ok(clip) => {
                         ED_CLIP.with(|c| *c.borrow_mut() = Some(clip));
                         if what == "cut" && ed_change(ui, &ws, st, "removebox", serde_json::json!({ "cue": cue, "element": el })).is_some() {
-                            ed_select(&ws, st, -1);
+                            ed_select(ui, &ws, st, -1);
                         }
                         ws.set_status(if what == "cut" { "Cut" } else { "Copied" }.into());
                     }
@@ -2684,13 +2696,13 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                 let Some((b, size)) = ED_CLIP.with(|c| c.borrow().clone()) else { return fail(&ws, "Copy a picture or text box first.") };
                 if let Some(r) = ed_change(ui, &ws, st, "pastebox", serde_json::json!({ "obj": b, "from": size })) {
                     ws.set_ed_itab(0);
-                    ed_select(&ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
+                    ed_select(ui, &ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
                 }
             }
             "duplicatebox" => {
                 if el < 0 { return; }
                 if let Some(r) = ed_change(ui, &ws, st, "duplicatebox", serde_json::json!({})) {
-                    ed_select(&ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
+                    ed_select(ui, &ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
                 }
             }
             "deletebox" | "removebox" => {
@@ -2702,7 +2714,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                 let (ui, st) = (ui.clone(), st.clone());
                 menus::ask(&ws, &q, ok, move |ws| {
                     if ed_change(&ui, ws, &st, "removebox", serde_json::json!({ "element": el })).is_some() {
-                        ed_select(ws, &st, -1);
+                        ed_select(&ui, ws, &st, -1);
                     }
                 });
             }
@@ -2733,7 +2745,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                     && st.borrow().cue.as_str() == cue.as_str().unwrap_or("")
                 {
                     ws.set_ed_itab(0);
-                    ed_select(&ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
+                    ed_select(ui, &ws, st, r["element"].as_i64().unwrap_or(-1) as i32);
                 }
             }
             "addsource" => {
@@ -2756,7 +2768,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
                         if ed_slide(&doc, &cue).is_some() {
                             st.borrow_mut().cue = cue;
                         }
-                        ed_select(&ws, st, -1);
+                        ed_select(ui, &ws, st, -1);
                         ed_apply(ui, &ws, st, doc);
                         save_soon(ui, &ws);
                         ws.set_status(if redo { "Done again" } else { "Undone" }.into());

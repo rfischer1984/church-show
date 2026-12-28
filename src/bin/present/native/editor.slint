@@ -172,6 +172,8 @@ export component Editor inherits Rectangle {
     in property <bool> box-is-picture;
     in property <[string]> fonts;
     in property <string> font;
+    // The installed font that stands in for it (itself when it is installed).
+    in property <string> font-face;
     in property <float> font-size: 60;
     in property <string> text-color: "#ffffff";
     in property <color> swatch: #ffffff;
@@ -580,7 +582,7 @@ export component Editor inherits Rectangle {
                                 width: max(1px, parent.width - (root.m-left + root.m-right) * canvas.kk * 1px);
                                 height: max(1px, parent.height - (root.m-top + root.m-bottom) * canvas.kk * 1px);
                                 color: root.swatch;
-                                font-family: root.font;
+                                font-family: root.font-face;
                                 // Auto-size: the size that about fills the box (text height grows with the square of its size).
                                 font-size: root.autosize ? clamp(root.font-size * canvas.kk * 1px * sqrt(max(0.0001, self.height / max(1px, fit.preferred-height))), 4px * canvas.kk, max(4px * canvas.kk, self.height)) : max(4px, root.font-size * canvas.kk * 1px);
                                 font-weight: root.bold ? 700 : 400;
@@ -606,7 +608,7 @@ export component Editor inherits Rectangle {
                                 visible: false;
                                 width: words.width;
                                 text: words.text == "" ? " " : words.text;
-                                font-family: root.font;
+                                font-family: root.font-face;
                                 font-size: max(4px, root.font-size * canvas.kk * 1px);
                                 font-weight: root.bold ? 700 : 400;
                                 font-italic: root.italic;

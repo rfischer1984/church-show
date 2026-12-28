@@ -922,6 +922,11 @@ impl Renderer {
         self.resolve(name).family.is_some()
     }
 
+    /// The installed family a font name is drawn with, if there is one.
+    pub fn font_face(&mut self, name: &str) -> Option<String> {
+        self.resolve(name).family
+    }
+
     /// Maps an RTF font name (usually a PostScript name like `ArialMT`) to an installed family.
     fn resolve(&mut self, name: &str) -> ResolvedFont {
         if let Some(r) = self.resolved.get(name) {

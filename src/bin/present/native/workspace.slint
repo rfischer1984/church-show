@@ -1928,6 +1928,7 @@ export component Workspace inherits Window {
     in property <color> ed-swatch <=> ed.swatch;
     in property <[string]> ed-fonts <=> ed.fonts;
     in property <string> ed-font <=> ed.font;
+    in property <string> ed-font-face <=> ed.font-face;
     in property <string> ed-valign <=> ed.valign;
     in property <bool> ed-autosize <=> ed.autosize;
     in property <string> ed-fill <=> ed.box-fill;
@@ -2035,6 +2036,8 @@ export component Workspace inherits Window {
         }
     }
     property <length> reveal-y;
+    // Another service or section: its slides show from the start.
+    public function slides-top() { grid.content-y = 0px; }
     // Ctrl+K when Scripture is open already: the cursor goes back to its reference box.
     public function focus-scripture() { ScriptureData.focus-seq += 1; }
     // Calls off a drag or a selection box (Esc, or a list that lost its pointer).

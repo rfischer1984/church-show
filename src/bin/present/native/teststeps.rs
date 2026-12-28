@@ -294,6 +294,7 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("press", "multiview")) => ws.invoke_open_multiview(),
         Some(("mvbig", n)) => multiview::test_step(ws, "big", n),
         Some(("mvmove", v)) => multiview::test_step(ws, "move", v),
+        Some(("mvkey", k)) => multiview::test_step(ws, "key", k),
         Some(("mvclear", id)) => multiview::test_step(ws, "clear", id),
         Some(("mvsnap", f)) => multiview::test_step(ws, "snap", f),
         Some(("press", "mv-state")) => multiview::test_step(ws, "state", ""),
@@ -304,7 +305,7 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("press", "live-state")) => {
             let s = ui.native_state();
             let pv = ws.get_pv_choices().iter().find(|c| c.selected).map(|c| c.id.to_string()).unwrap_or_default();
-            eprintln!("live: main_index={} shown={} pv={} next_to={} next={:?} next_sub={:?} next_pic={}", s["index"], s["shown"], ws.get_pv_name(), super::live::steer(&s, &pv), ws.get_next_text().to_string(), ws.get_next_sub().to_string(), ws.get_next_picture().size().width);
+            eprintln!("live: now={:?} slide_on={} media_on={} state={:?} stage={} black={} main_index={} shown={} pv={} next_to={} next={:?} next_sub={:?} next_pic={}", ws.get_now_title().to_string(), ws.get_lit_slide(), ws.get_lit_media(), ws.get_live_state().to_string(), s["stage"], s["black"], s["index"], s["shown"], ws.get_pv_name(), super::live::steer(&s, &pv), ws.get_next_text().to_string(), ws.get_next_sub().to_string(), ws.get_next_picture().size().width);
         }
         Some(("press", "ready-state")) => eprintln!("ready: dot={} auto={} open={} presenting={} chip={:?} go={:?} cards={:?}", ws.get_ready_dot(), crate::settings::Settings::load().auto_check, ws.get_ready_open(), ws.get_presenting(), ws.get_ready_chip().to_string(), ws.get_ready_go().to_string(), ws.get_ready_cards().iter().map(|c| (c.level, c.title.to_string(), c.detail.to_string(), c.fix.to_string())).collect::<Vec<_>>()),
         Some(("readyfix", n)) => ws.invoke_ready_fix(n.parse().unwrap_or(0)),

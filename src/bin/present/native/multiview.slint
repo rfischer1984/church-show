@@ -53,6 +53,15 @@ export component MultiviewWindow inherits Window {
             }
             if (ev.text == Key.RightArrow || ev.text == Key.DownArrow || ev.text == " " || ev.text == Key.PageDown) { root.key-cmd("next"); return accept; }
             if (ev.text == Key.LeftArrow || ev.text == Key.UpArrow || ev.text == Key.PageUp) { root.key-cmd("prev"); return accept; }
+            // The main window's other show keys.
+            if (ev.text == "b" || ev.text == "B") { root.key-cmd("black"); return accept; }
+            if (ev.text == "c" || ev.text == "C") { root.key-cmd("clear_slide"); return accept; }
+            if (ev.text == "m" || ev.text == "M") { root.key-cmd("clear_media"); return accept; }
+            if (ev.text == "a" || ev.text == "A") { root.key-cmd("clear_audio"); return accept; }
+            if (ev.text == "p" || ev.text == "P") { root.key-cmd("pause"); return accept; }
+            if (ev.text == "r" || ev.text == "R") { root.key-cmd("restart"); return accept; }
+            if (ev.text == "]") { root.key-cmd("next_item"); return accept; }
+            if (ev.text == "[") { root.key-cmd("prev_item"); return accept; }
             reject
         }
         VerticalLayout {

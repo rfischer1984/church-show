@@ -269,6 +269,7 @@ pub(super) fn click_service(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<Sta
         if current == src {
             state.borrow_mut().focus = None;
             show_all(ws);
+            ws.invoke_slides_top();
             super::screens::clear_lanes(ws);
             if let Some(l) = list_of(src) {
                 ws.set_title_text(l.title().into());
@@ -293,6 +294,9 @@ pub(super) fn click_section(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<Sta
         super::load_slides(ui, ws, state, src, &list.label());
     }
     show_section(ui, ws, state, &list, &s, true);
+    if !shown {
+        ws.invoke_slides_top();
+    }
     menus::fill(ui, ws, state, false);
 }
 

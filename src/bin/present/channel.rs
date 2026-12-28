@@ -228,6 +228,7 @@ impl Channel {
         deck_gen: u64,
         raw: &[Slide],
         title: &str,
+        items: &[String],
         shown: Option<usize>,
         index: usize,
         cleared: bool,
@@ -250,6 +251,7 @@ impl Channel {
             self.slides = slides;
             self.src = src.into();
             self.title = title.into();
+            self.items = items.to_vec();
             // (The last frame stays, so the change into the new deck can be shown.)
             self.generation += 1;
         }
@@ -614,6 +616,8 @@ impl Channel {
             "at_cleared": self.place_cleared(),
             "black": self.black,
             "follow": self.follow,
+            // Cleared by itself while Main plays on.
+            "held": self.is_held(),
             "media": self.media.is_some() && !self.media_off,
             "media_name": self.own_media.as_deref().or(self.media_key.as_deref().map(std::path::Path::new)).map(crate::teams::media_name),
             "media_hidden": self.media.is_some() && self.media_off,
@@ -674,7 +678,7 @@ mod tests {
         let path = slides[1].media.as_ref().unwrap().path.clone().unwrap();
         let pic = (path.display().to_string(), r.images.get(&path).unwrap(), Default::default());
         let mut c = screen("stream");
-        let sync = |c: &mut Channel, index, media| c.sync("op:x", 1, &slides, "", Some(0), index, false, false, media, Default::default(), Instant::now());
+        let sync = |c: &mut Channel, index, media| c.sync("op:x", 1, &slides, "", &[], Some(0), index, false, false, media, Default::default(), Instant::now());
         sync(&mut c, 1, Some(pic.clone()));
         assert_eq!(c.place_up(), Some(1), "not the words shown before it");
         sync(&mut c, 2, Some(pic));
@@ -688,7 +692,7 @@ mod tests {
         let path = |i: usize| slides[i].media.as_ref().unwrap().path.clone().unwrap();
         let main = (path(1).display().to_string(), r.images.get(&path(1)).unwrap(), ScaleMode::default());
         let mut c = screen("main");
-        c.sync("media:a", 1, &slides, "", None, 1, true, false, Some(main.clone()), Default::default(), Instant::now());
+        c.sync("media:a", 1, &slides, "", &[], None, 1, true, false, Some(main.clone()), Default::default(), Instant::now());
         // The lane plays its own picture; Main's keeps being offered on every pass.
         c.advance(2, &mut r);
         c.keep_media_playing(Some(main));
@@ -725,7 +729,7 @@ mod hold_tests {
     use super::*;
 
     fn pass(c: &mut Channel, index: usize) {
-        c.sync("op:s", 1, &[], "S", Some(index), index, false, false, None, (Default::default(), 0.0), Instant::now());
+        c.sync("op:s", 1, &[], "S", &[], Some(index), index, false, false, None, (Default::default(), 0.0), Instant::now());
     }
 
     #[test]
