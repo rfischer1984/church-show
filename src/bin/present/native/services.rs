@@ -212,7 +212,8 @@ pub(super) fn show_settings(ws: &Workspace, list: &List, s: &Section) {
 }
 
 /// Shows one section of the service on show. `picked`: chosen by hand, so the bottom
-/// panel opens what the section needs (not when it follows what's on screen).
+/// panel opens what the section needs (not when it follows what's on screen, and not when
+/// the Library is open: its pictures may be about to be dragged).
 fn show_section(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: &List, s: &Section, picked: bool) {
     let current = state.borrow().current.clone().unwrap_or_default();
     let block = state.borrow().block_sections.iter().position(|b| *b == s.key()).map_or(-1, |b| b as i32);
@@ -228,11 +229,12 @@ fn show_section(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, list: 
     super::lay_out_blocks(ws, ws.get_grid_cols());
     // The screen tabs over this section (and a screen's lane, if one is open).
     super::screens::refresh(ui, ws, state);
-    if picked {
+    const LIBRARY: i32 = 0;
+    if picked && ws.get_tab() != LIBRARY {
         let tab = match s.kind {
             SectionKind::Worship => Some(2),
             SectionKind::Message => Some(1),
-            SectionKind::Announcements => Some(0),
+            SectionKind::Announcements => Some(LIBRARY),
             SectionKind::Loop | SectionKind::Other => None,
         };
         if let Some(t) = tab.filter(|t| *t != ws.get_tab()) {

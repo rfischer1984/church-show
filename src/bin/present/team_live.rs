@@ -668,7 +668,31 @@ impl crate::App {
                 let got_words = its_media
                     && live.is_some_and(|slide| slide.scene.is_none())
                     && next.is_some_and(|index| fresh[index].scene.is_some());
-                if pin.is_some() || got_words {
+                // The live slide got another picture or video (a new background, or its item was replaced), or lost it.
+                let changed_at = next.or_else(|| replaced_in_place(&self.raw_slides, self.index, &fresh));
+                let new_picture = live.zip(changed_at).is_some_and(|(live, index)| {
+                    let playing = self.media.as_ref().and_then(|layer| layer.r.path.as_deref());
+                    picture_changed(live, &fresh[index], playing, self.visible_slide().is_some())
+                });
+                if new_picture && pin.is_none() && !got_words {
+                    let src = self.src.clone();
+                    let cleared = self.slide_cleared;
+                    let index = changed_at.unwrap_or(self.index);
+                    let gone = visual(&fresh[index]).is_none();
+                    // Read again in place: only the picture fades, the words stay where they are.
+                    self.reloading = true;
+                    self.open_src_with_black(&src, index, true);
+                    self.reloading = false;
+                    if gone {
+                        self.begin_media_fade(self.default_transition);
+                        self.media = None;
+                        self.media_hidden = None;
+                    }
+                    if cleared {
+                        self.slide_cleared = true;
+                        self.shown = None;
+                    }
+                } else if pin.is_some() || got_words {
                     let src = self.src.clone();
                     let cleared = self.slide_cleared;
                     if media_gone {
@@ -729,10 +753,79 @@ impl crate::App {
     }
 }
 
+/// The picture or video a slide puts up (not a sound).
+fn visual(slide: &crate::deck::Slide) -> Option<&Path> {
+    slide.media.as_ref().filter(|media| media.kind != churchshow::media::MediaKind::Audio)?.path.as_deref()
+}
+
+/// Whether what's behind the slide that is up has to change on the screens: `live` is the slide as it went
+/// up, `fresh` the same slide now, `playing` the picture or video up, `words_up` whether its words are up.
+/// A picture put up since (from the Library), or taken down with Clear, is left alone.
+fn picture_changed(live: &crate::deck::Slide, fresh: &crate::deck::Slide, playing: Option<&Path>, words_up: bool) -> bool {
+    let (was, now) = (visual(live), visual(fresh));
+    was != now
+        && match was {
+            Some(was) => playing == Some(was),
+            None => words_up,
+        }
+}
+
+/// Where the live slide is now when its item was swapped for another one in the same place (nothing was
+/// added, removed or moved: every other item is still where it was).
+fn replaced_in_place(old: &[crate::deck::Slide], index: usize, fresh: &[crate::deck::Slide]) -> Option<usize> {
+    let item = old.get(index)?.item;
+    let sources = |deck: &[crate::deck::Slide]| -> Vec<(usize, String)> {
+        let mut all: Vec<(usize, String)> = deck.iter().filter(|slide| slide.item != item).map(|slide| (slide.item, slide.source.clone())).collect();
+        all.dedup();
+        all
+    };
+    (sources(old) == sources(fresh)).then(|| fresh.iter().position(|slide| slide.item == item)).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use churchshow::doc::Doc;
+
+    fn picture_slide(item: usize, source: &str, picture: Option<&str>) -> crate::deck::Slide {
+        let media = picture.map(|path| churchshow::media::MediaRef {
+            original: path.into(),
+            path: Some(path.into()),
+            kind: churchshow::media::MediaKind::Image,
+            scale: churchshow::media::ScaleMode::Fit,
+            end: churchshow::media::EndBehavior::Stop,
+            poster_time: 0.0,
+            transition: None,
+        });
+        crate::deck::Slide { group: String::new(), text: String::new(), notes: String::new(), uuid: String::new(), group_color: None, scene: Some(churchshow::scene::Scene::blank()), media, item, transition: None, effect: None, source: source.into(), team_item_id: None, service_item: None }
+    }
+
+    #[test]
+    fn a_new_background_goes_behind_the_live_words_at_once() {
+        let slide = |picture| picture_slide(0, "file:song", picture);
+        let (none, blue, red) = (slide(None), slide(Some("/blue.png")), slide(Some("/red.png")));
+        let up = |path: &'static str| Some(Path::new(path));
+        assert!(picture_changed(&none, &blue, None, true), "a first background");
+        assert!(picture_changed(&none, &blue, up("/last.png"), true), "over the last item's picture");
+        assert!(picture_changed(&blue, &red, up("/blue.png"), true), "another background");
+        assert!(picture_changed(&blue, &none, up("/blue.png"), true), "Undo takes it off");
+        assert!(!picture_changed(&blue, &blue, up("/blue.png"), true), "a change elsewhere in the service");
+        assert!(!picture_changed(&none, &none, up("/last.png"), true), "the last picture stays");
+        assert!(!picture_changed(&none, &blue, None, false), "after Clear nothing comes up by itself");
+        assert!(!picture_changed(&blue, &red, None, true), "the picture was cleared");
+        assert!(!picture_changed(&blue, &red, up("/library.png"), true), "a Library picture was put up since");
+    }
+
+    #[test]
+    fn a_replaced_item_is_found_in_its_place_but_a_removed_one_is_not() {
+        let deck = |sources: &[&str]| sources.iter().enumerate().map(|(i, source)| picture_slide(i, source, None)).collect::<Vec<_>>();
+        let old = deck(&["file:a", "media:/blue.png", "file:b"]);
+        assert_eq!(replaced_in_place(&old, 1, &deck(&["file:a", "media:/red.png", "file:b"])), Some(1));
+        assert_eq!(replaced_in_place(&old, 1, &deck(&["file:a", "file:b"])), None, "removed: the next item doesn't come up");
+        assert_eq!(replaced_in_place(&old, 2, &deck(&["file:a", "media:/blue.png"])), None, "the last item removed");
+        assert_eq!(replaced_in_place(&old, 1, &deck(&["file:a", "file:new", "media:/red.png", "file:b"])), None, "one was added too");
+    }
+
     fn item(id: &str, path: &str) -> Entry {
         let mut entry = Entry::new(id, path);
         entry.extra.insert("team_item_id".into(), id.into());

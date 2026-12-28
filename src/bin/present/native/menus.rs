@@ -496,23 +496,37 @@ pub(super) fn pick_template(ui: &Ui, ws: &Workspace, title: &str, help: &str, ok
         cards.push(ThemeCard { name: t["name"].as_str().unwrap_or_default().into(), path: t["path"].as_str().unwrap_or_default().into(), thumb: Default::default() });
         paths.push(t["path"].as_str().unwrap_or_default().to_string());
     }
+    let srcs: Vec<(usize, String, String)> = themes.iter().enumerate().filter_map(|(i, t)| Some((i + first.len(), t["src"].as_str()?.to_string(), t["path"].as_str()?.to_string()))).collect();
+    ws.set_theme_removable(true);
+    ws.set_theme_other("".into());
+    ws.set_theme_empty("No templates yet. Make one in Settings, Templates.".into());
+    pick_card(ws, title, help, ok, cards, paths, then);
+    // Their first slides.
+    let ui = ui.clone();
+    card_pictures(ws, srcs, move |src| ui.native_thumb(src, 0, 416).ok().and_then(|png| png_pixels(&png)));
+}
+
+/// Shows `cards` to pick one from; `then` gets the one picked from `paths`.
+fn pick_card(ws: &Workspace, title: &str, help: &str, ok: &str, cards: Vec<ThemeCard>, paths: Vec<String>, then: impl FnOnce(&Workspace, String) + 'static) {
     {
         let rc = menus();
         let mut m = rc.borrow_mut();
         m.theme = Some(Box::new(then));
         m.theme_paths = paths;
     }
-    let srcs: Vec<(usize, String, String)> = themes.iter().enumerate().filter_map(|(i, t)| Some((i + first.len(), t["src"].as_str()?.to_string(), t["path"].as_str()?.to_string()))).collect();
     ws.set_themes(ModelRc::new(VecModel::from(cards)));
     ws.set_theme_pick(-1);
     ws.set_theme_help(help.into());
     ws.set_theme_ok(ok.into());
     ws.set_theme_title(title.into());
-    // Their first slides, on a worker.
-    let (ui, weak) = (ui.clone(), ws.as_weak());
+}
+
+/// Draws the picker's cards on a worker: (card, what `draw` makes its picture from, the card's path).
+fn card_pictures(ws: &Workspace, srcs: Vec<(usize, String, String)>, draw: impl Fn(&str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> + Send + 'static) {
+    let weak = ws.as_weak();
     std::thread::spawn(move || {
         for (i, src, path) in srcs {
-            let Some(px) = ui.native_thumb(&src, 0, 416).ok().and_then(|png| png_pixels(&png)) else { continue };
+            let Some(px) = draw(&src) else { continue };
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ws) = weak.upgrade() else { return };
@@ -869,6 +883,22 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     }
     {
         let weak = ws.as_weak();
+        ws.on_theme_other_clicked({
+            let weak = weak.clone();
+            move || {
+                let Some(ws) = weak.upgrade() else { return };
+                ws.set_theme_title("".into());
+                let then = {
+                    let rc = menus();
+                    let mut m = rc.borrow_mut();
+                    m.theme_paths.clear();
+                    m.theme.take()
+                };
+                if let Some(then) = then {
+                    then(&ws, String::new());
+                }
+            }
+        });
         ws.on_theme_done(move |ok| {
             let Some(ws) = weak.upgrade() else { return };
             let pick = ws.get_theme_pick();
@@ -1452,7 +1482,7 @@ fn own_slide_items(ui: &Ui, state: &Rc<RefCell<State>>, src: &str, title: &str, 
     let (ui1, state1, s1, c1) = (ui.clone(), state.clone(), src.clone(), cue.clone());
     out.push(item(if listed { "Set Slide Background…" } else { "Set Background…" }, move |ws: &Workspace| {
         let (ui1, state1, s1, c1) = (ui1.clone(), state1.clone(), s1.clone(), c1.clone());
-        choose_background(ws, move |ws, path| match ui1.native_pres_media_at(&path_of(&s1), &path, Some(&c1)) {
+        choose_background(&ui1.clone(), ws, move |ws, path| match ui1.native_pres_media_at(&path_of(&s1), &path, Some(&c1)) {
             Ok(()) => {
                 ui1.invalidate(&s1);
                 fill(&ui1, ws, &state1, true);
@@ -1718,16 +1748,31 @@ thread_local! {
     static TEST_BACKGROUND: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
 }
 
-/// Asks for a picture or video (on a worker; the dialog blocks), then does `then` with it.
-fn choose_background(ws: &Workspace, then: impl FnOnce(&Workspace, String) + 'static) {
+/// Asks for a background: a picture in Library > Backgrounds, or any picture or video file. Then does `then` with it.
+fn choose_background(ui: &Ui, ws: &Workspace, then: impl FnOnce(&Workspace, String) + 'static) {
     if let Some(path) = TEST_BACKGROUND.take() {
         return then(ws, path);
     }
-    background(ws, || churchshow::platform::choose_files("Choose a picture or video for the background:", false).into_iter().next(), move |ws, p| {
-        if let Some(p) = p {
-            then(ws, p.display().to_string());
+    let pictures = super::panels::backgrounds(ui);
+    let cards = pictures.iter().map(|(name, path)| ThemeCard { name: name.into(), path: path.into(), thumb: Default::default() }).collect();
+    let paths: Vec<String> = pictures.iter().map(|(_, path)| path.clone()).collect();
+    let srcs = paths.iter().enumerate().map(|(i, p)| (i, p.clone(), p.clone())).collect();
+    ws.set_theme_removable(false);
+    ws.set_theme_other("Choose a File…".into());
+    ws.set_theme_empty("No pictures in Library > Backgrounds yet. Choose a file instead.".into());
+    pick_card(ws, "Change Background", "", "Use Picture", cards, paths, move |ws, path| {
+        if !path.is_empty() {
+            return then(ws, path);
         }
+        // On a worker: the file window blocks.
+        background(ws, || churchshow::platform::choose_files("Choose a picture or video for the background:", false).into_iter().next(), move |ws, p| {
+            if let Some(p) = p {
+                then(ws, p.display().to_string());
+            }
+        });
     });
+    let ui = ui.clone();
+    card_pictures(ws, srcs, move |path| ui.native_media_thumb(std::path::Path::new(path), 416).and_then(|png| png_pixels(&png)));
 }
 
 /// Set Background… / Remove Background for a service or playlist item: its slides show
@@ -1738,7 +1783,7 @@ fn background_menu(ui: &Ui, state: &Rc<RefCell<State>>, list: &str, k: usize, ha
     {
         let (ui, state, src) = (ui.clone(), state.clone(), src.clone());
         out.push(item("Set Background…", move |ws: &Workspace| {
-            choose_background(ws, move |ws, path| {
+            choose_background(&ui.clone(), ws, move |ws, path| {
                 let ui = ui.clone();
                 super::services::change(&ui, ws, &state, &src, "Changed the background", |l| l.set_item_background(k, Some(&path)));
             });
@@ -2141,7 +2186,7 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
     let slide_background = || {
         let (ui, state, op, seen) = (ui.clone(), state.clone(), op.clone(), seen.clone());
         item("This Slide…", move |ws: &Workspace| {
-            choose_background(ws, move |ws, path| {
+            choose_background(&ui.clone(), ws, move |ws, path| {
                 // The file window can be open for a while.
                 if !seen.still(ws) {
                     return;
@@ -2153,7 +2198,7 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
     let group_background = |label: &str| {
         let (ui, state, op, name, seen) = (ui.clone(), state.clone(), op.clone(), g.name.clone(), seen.clone());
         item(label, move |ws: &Workspace| {
-            choose_background(ws, move |ws, path| {
+            choose_background(&ui.clone(), ws, move |ws, path| {
                 if !seen.still(ws) {
                     return;
                 }

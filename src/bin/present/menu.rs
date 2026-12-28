@@ -24,13 +24,11 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
         let _ = proxy.lock().unwrap().send_event(Ev::Menu(e.id.0.clone()));
     }));
     let sep = PredefinedMenuItem::separator;
-    let check_updates = item("check_updates", "Check for Updates…", None);
     let app = Submenu::with_items(
         "Church Show",
         true,
         &[
             &item("about", "About Church Show", None),
-            &check_updates,
             &sep(),
             &item("settings", "Settings…", Some((CMD, Code::Comma))),
             &sep(),
@@ -51,10 +49,6 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
         ],
     )
     .expect("menu");
-    // A build without an update server (tools/release-servers.sh) never checks.
-    if !crate::updates::available() {
-        let _ = app.remove(&check_updates);
-    }
     // Native presentations save as you go. Save Project and Close Project are
     // here only while an older .finn project is open (`set_usable`).
     let file = if native {
@@ -159,7 +153,7 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
             &item("clear_slide", "Clear Slide  (C)", None),
             &item("clear_media", "Clear Media  (M)", None),
             &item("clear_audio", "Stop Audio  (A)", None),
-            &item("black", "Fade to Black  (B)", None),
+            &item("black", "Black  (B)", None),
             &sep(),
             &item("pause", "Pause / Play Video  (P)", None),
             &item("restart", "Restart Video  (R)", None),

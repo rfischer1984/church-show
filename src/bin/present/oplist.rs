@@ -911,6 +911,20 @@ impl List {
         Ok(())
     }
 
+    /// Puts `with` in the place of an item. It keeps the item's screens and loop timing.
+    pub fn replace_item(&mut self, index: usize, mut with: Entry) -> anyhow::Result<()> {
+        let old = self.item_mut(index)?;
+        with.screens = old.screens.take();
+        // Its ids too: it's the same item, showing something else.
+        for key in ["loop_secs", "loop_skip", "team_item_id", "planner_item_id"] {
+            if let Some(v) = old.extra.remove(key) {
+                with.extra.insert(key.into(), v);
+            }
+        }
+        *old = with;
+        Ok(())
+    }
+
     /// Sets an item's own look (a presentation whose first text slide restyles all its slides), or None.
     pub fn set_item_template(&mut self, index: usize, path: Option<&str>) -> anyhow::Result<()> {
         self.item_mut(index)?.set_template(path);

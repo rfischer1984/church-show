@@ -245,6 +245,9 @@ export struct SlideCard {
     // (a presentation, Bible passage or picture).
     item-head: int,
     item-joins: bool,
+    // What one picture let go on it does (drops::Onto): 0 its item's background, 1 the same, and the whole group
+    // takes it (a song or passage), 2 replaces it (a picture or video), 3 nothing (it goes before or after).
+    onto: int,
 }
 
 /// A screen in the preview's screen menu.
@@ -335,6 +338,8 @@ export struct ItemHead {
     card: int,
     // Pictures dropped into the box join the item's slides.
     joins: bool,
+    // One picture dropped on the box is the item's background (a song or passage).
+    backs: bool,
     // The last item of its section (the gap under its box means a new item after it).
     last-in-block: bool,
 }
@@ -782,6 +787,43 @@ component ListenCard inherits Rectangle {
         }
         Btn { primary: true; label: "Show"; clicked => { root.show(); } }
         Btn { ghost: true; icon: "close"; clicked => { root.close(); } }
+    }
+}
+
+// A message that slides in and fades; it keeps its words while fading out. `action`: its button ("" = none).
+component Toast inherits Rectangle {
+    in property <string> message;
+    in property <bool> error;
+    in property <string> action;
+    in property <length> max-w;
+    callback act();
+    property <string> last;
+    property <string> last-action;
+    property <bool> up: self.message != "";
+    changed message => { if (self.message != "") { self.last = self.message; self.last-action = self.action; } }
+    changed action => { if (self.up) { self.last-action = self.action; } }
+    property <string> button: self.up ? self.action : self.last-action;
+    visible: self.opacity > 0.01;
+    opacity: self.up ? 1 : 0;
+    animate opacity { duration: 200ms; }
+    out property <length> lift: self.up ? 0px : 20px;
+    animate lift { duration: 200ms; }
+    width: min(words.preferred-width + 30px + (self.button != "" ? 80px : 0px), self.max-w);
+    height: max(38px, words.preferred-height + 20px);
+    border-radius: 12px;
+    background: self.error ? #402330f5 : (Theme.brenton ? #152133f0 : #1f1f23f0);
+    border-width: 1px;
+    border-color: self.error ? #8b4e64 : (Theme.brenton ? #cfe7ff36 : #e3e3e736);
+    drop-shadow-color: (Theme.brenton ? #00030d6b : #0202066b);
+    drop-shadow-blur: 30px;
+    // A click beside the button, or while it fades out, doesn't reach what's under it.
+    TouchArea { }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: root.button != "" ? 8px : 14px;
+        spacing: 12px;
+        words := Text { text: root.up ? root.message : root.last; color: Theme.text; font-size: 13px; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+        if root.button != "": VerticalLayout { alignment: center; Btn { ghost: true; label: root.button; clicked => { if (root.up) { root.act(); } } } }
     }
 }
 
@@ -1492,6 +1534,7 @@ export component Workspace inherits Window {
     // The message it goes with: any other message shows no Undo.
     in-out property <string> undo-text;
     property <bool> undo-on: root.undo-label != "" && root.status == root.undo-text;
+    property <bool> undo-over-slides: root.undo-on && !root.editing && !root.overlay-open;
     callback undo();
     // Theme picker.
     in property <string> import-files;
@@ -1512,6 +1555,12 @@ export component Workspace inherits Window {
     in property <string> theme-ok;
     in property <[ThemeCard]> themes;
     in-out property <int> theme-pick: -1;
+    // What it says with nothing to pick, whether a card can be removed (right-click), and a button beside Cancel for
+    // something that isn't there ("" = none).
+    in property <string> theme-empty;
+    in property <bool> theme-removable;
+    in property <string> theme-other;
+    callback theme-other-clicked();
     callback theme-done(bool);
     callback show-slide(int);
     // ⌘-click / Shift-click: (index, ⌘ held, Shift held).
@@ -1698,6 +1747,11 @@ export component Workspace inherits Window {
     in-out property <int> box-aim-join: -1;
     // The item a drop now would go into (its first card; -1: none): its box lights up.
     in-out property <int> join-item: -1;
+    // The item (its first card) a drop now gives a background to, or replaces.
+    in-out property <int> onto-item: -1;
+    // Where something in hand is over a card or an item's box (drops::card_zone, drops::box_zone).
+    pure callback card-zone(length, length, length, length, bool, int) -> int;
+    pure callback box-zone(length, length, bool, bool, bool) -> int;
     in-out property <string> drop-src <=> DragState.drop-src;
     in-out property <string> drop-name <=> DragState.drop-name;
     // What's in hand: how many (a stack), its picture or icon, and where it started
@@ -1983,10 +2037,10 @@ export component Workspace inherits Window {
     callback ed-done <=> ed.done;
 
     // Messages fade away like the workspace's toasts.
-    // Messages: 2.2 s, problems 4.5 s, with Undo 7 s (like the regular workspace); a new one starts over.
+    // Messages: 2.2 s, problems 4.5 s, with Undo 10 s; a new one starts over.
     in-out property <string> err-text;
     property <bool> status-error: root.status != "" && root.status == root.err-text;
-    status-timer := Timer { interval: root.undo-on ? 7s : root.status-error ? 4.5s : 2.2s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
+    status-timer := Timer { interval: root.undo-on ? 10s : root.status-error ? 4.5s : 2.2s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
     changed status => { if (root.status != "") { status-timer.restart(); } }
     // Opening the sheet starts with every shortcut listed.
     changed keys-open => { if (root.keys-open) { root.keys-query = ""; root.keys-search(""); } else { keys.focus(); } }
@@ -2806,8 +2860,10 @@ export component Workspace inherits Window {
                                     // A heading over each part. A service with only one section still shows it (its name, its time, a place to drop).
                                     property <bool> headed: root.blocks.length > 1 || (root.blocks.length == 1 && root.blocks[0].src != "" && !root.is-presentation);
                                     property <length> head-h: root.focus-on && root.loop-bar-on ? 84px : self.headed || root.focus-on ? 34px : 0px;
-                                    // A service item's header row (its panel's top bar and the gap under it).
-                                    property <length> item-h: 46px;
+                                    // The space over each item's panel, wide enough to drop something between two of them.
+                                    property <length> item-gap: 10px;
+                                    // A service item's header row (the space over it, its panel's top bar and the gap under it).
+                                    property <length> item-h: 46px + self.item-gap;
                                     // Where a row of cards starts: under its section heading (several sections), the item
                                     // headers above it (`heads`) and the rows of cards above it in its section (`rows`). Cards,
                                     // item panels and scrolling a slide into view all use this.
@@ -2962,30 +3018,30 @@ export component Workspace inherits Window {
                                         property <length> top: grid.row-top(h.block, h.idx, h.rows);
                                         visible: !root.focus-on || h.block == root.focus-block;
                                         x: grid.pad - 8px;
-                                        y: self.top - 4px;
+                                        y: self.top - 4px + grid.item-gap;
                                         width: grid.visible-width - 2 * grid.pad + 16px;
-                                        height: (h.span > 0 ? grid.item-h + h.span * (grid.cell-h + grid.row-gap) - grid.row-gap + 10px : 36px);
+                                        height: (h.span > 0 ? grid.item-h - grid.item-gap + h.span * (grid.cell-h + grid.row-gap) - grid.row-gap + 10px : 36px);
                                         // Something in hand by this box, off its cards (they say where on their own): the gap
                                         // above it or the top of its header (1, a new item before it), the gap under the last
                                         // box of a section (2, a new item after it), or the rest of the box (3: pictures join
                                         // the item's slides; anything else, or an item that can't take them, goes after it).
+                                        // One picture in hand over a song's or passage's box, its header too: that item's background (4).
                                         property <length> px: root.drag-x - self.absolute-position.x;
                                         property <length> py: root.drag-y - self.absolute-position.y;
                                         property <bool> near: self.visible && grid.inside && grid.card-drops && root.is-playlist && self.px >= -8px && self.px < self.width + 8px;
                                         property <bool> joining: h.joins && root.drag-joins;
-                                        // The gap between two boxes is 8px: it belongs to the box under it.
-                                        property <int> zone: !self.near ? 0 : self.py >= -8px && self.py < 18px ? 1 : self.py >= 18px && self.py < self.height ? 3 : h.last-in-block && self.py >= self.height && self.py < self.height + 24px ? 2 : 0;
-                                        property <string> aim: self.zone == 0 ? "" : (self.zone == 3 && self.joining ? "into:" : "gap:") + h.card;
+                                        property <int> zone: !self.near ? 0 : root.box-zone(self.py, self.height, h.span > 0, h.last-in-block, h.backs && root.drag-from == "media" && root.drag-count == 1);
+                                        property <string> aim: self.zone == 0 ? "" : (self.zone == 4 ? "onto:" : self.zone == 3 && self.joining ? "into:" : "gap:") + h.card;
                                         function claim() {
                                             root.box-aim-after = self.zone != 1;
                                             root.box-aim-join = self.zone == 3 && self.joining ? h.card : -1;
-                                            root.box-aim-name = self.zone == 3 && self.joining ? "into “" + h.name + "”" : (self.zone == 1 ? "before “" : "after “") + h.name + "”";
+                                            root.box-aim-name = self.zone == 4 ? "the background of “" + h.name + "”" : self.zone == 3 && self.joining ? "into “" + h.name + "”" : (self.zone == 1 ? "before “" : "after “") + h.name + "”";
                                             root.box-aim = self.aim;
                                         }
                                         changed zone => {
                                             if (self.aim != "") {
                                                 self.claim();
-                                            } else if (root.box-aim == "gap:" + h.card || root.box-aim == "into:" + h.card) {
+                                            } else if (root.box-aim == "gap:" + h.card || root.box-aim == "into:" + h.card || root.box-aim == "onto:" + h.card) {
                                                 root.box-aim = "";
                                                 root.box-aim-join = -1;
                                             }
@@ -2996,15 +3052,15 @@ export component Workspace inherits Window {
                                         // The group in hand shows faded where it was.
                                         opacity: root.drag-active && root.drag-from == "group" && root.drag-from-index == h.card ? 0.4 : 1;
                                         border-radius: 9px;
-                                        // Lit while a drop now would go into this item's slides.
-                                        property <bool> lit: root.drag-active && root.join-item == h.card && root.drop-src != "";
+                                        // Lit while a drop now would go into this item's slides, or be its background.
+                                        property <bool> lit: root.drag-active && root.drop-src != "" && (root.join-item == h.card || root.drop-src == "onto:" + h.card || (root.drop-on && root.onto-item == h.card));
                                         border-width: self.lit ? 2px : 1px;
                                         border-color: self.lit ? Theme.accent : Theme.line2;
                                         background: self.lit ? #ffffff12 : #ffffff08;
                                         // A new item here: a line in the gap above the box, or under it.
                                         if root.drag-active && root.drop-src == self.aim && (self.zone == 1 || self.zone == 2): Rectangle {
                                             x: 8px;
-                                            y: item-box.zone == 1 ? -6px : parent.height + 3px;
+                                            y: item-box.zone == 1 ? -10px : parent.height + 7px;
                                             width: parent.width - 16px;
                                             height: 3px;
                                             border-radius: 2px;
@@ -3088,14 +3144,12 @@ export component Workspace inherits Window {
                                         property <int> slot: s.pos;
                                         visible: !s.hidden && (!root.focus-on || s.block == root.focus-block);
                                         // Something in hand over this card (or half the gap around it): where it would land.
-                                        // One picture or video over the middle goes onto the card (it asks to make it the
-                                        // background); anywhere else, before or after the card, shown by a line.
+                                        // One picture or video over the middle goes onto the card (the background, or in place
+                                        // of a picture); anywhere else, before or after the card, shown by a line.
                                         property <length> px: root.drag-x - self.absolute-position.x;
                                         property <length> py: root.drag-y - self.absolute-position.y;
-                                        property <bool> over: self.visible && grid.inside && grid.card-drops
-                                            && self.px >= -7px && self.px < self.width + 7px && self.py >= -9px && self.py < self.height + 9px;
-                                        property <bool> onto-ok: root.drag-from == "media" && root.drag-count == 1;
-                                        property <float> along: root.slide-list-view ? self.py / self.height : self.px / self.width;
+                                        // What letting go on its middle does (-1: nothing in hand that goes onto a card).
+                                        property <int> onto: root.drag-from == "media" && root.drag-count == 1 ? (root.is-playlist ? s.onto : 0) : -1;
                                         // In a playlist or service: whether the gap is at the start or end of this card's item
                                         // (between two items) rather than between two slides of the same item.
                                         property <bool> at-item-edge: self.zone == 1 ? s.item-start : (i + 1 >= root.slides.length || root.slides[i + 1].item-start);
@@ -3103,15 +3157,16 @@ export component Workspace inherits Window {
                                         property <bool> joining: root.drag-joins && s.item-joins;
                                         property <bool> into-item: root.is-playlist && (self.zone == 1 || self.zone == 2) && (!self.at-item-edge || self.joining);
                                         // 0 none, 1 before, 2 after, 3 onto.
-                                        property <int> zone: !self.over ? 0 : self.onto-ok && self.along > 0.25 && self.along < 0.75 ? 3 : self.along < 0.5 ? 1 : 2;
+                                        property <int> zone: self.visible && grid.inside && grid.card-drops ? root.card-zone(self.px, self.py, self.width, self.height, root.slide-list-view, self.onto) : 0;
                                         changed zone => {
                                             if (self.zone != 0) {
                                                 root.hover-card = i;
                                                 root.drop-src = "card:" + i;
                                                 root.drop-after = self.zone == 2;
                                                 root.drop-on = self.zone == 3;
+                                                root.onto-item = self.zone == 3 && !root.is-presentation ? s.item-head : -1;
                                                 root.join-item = self.into-item ? s.item-head : -1;
-                                                root.drop-name = self.zone == 3 ? (root.is-playlist ? "the background of “" + s.label + "”" : "the background of slide " + (i + 1))
+                                                root.drop-name = self.zone == 3 ? (self.onto == 2 ? "replace “" + s.label + "”" : root.is-playlist ? "the background of “" + s.label + "”" : "the background of slide " + (i + 1))
                                                     : root.is-playlist && self.joining && self.at-item-edge ? "into “" + s.label + (self.zone == 1 ? "”, at the start" : "”, at the end")
                                                     : root.is-playlist && !self.at-item-edge ? (self.joining ? "into “" + s.label + "”, " : "") + "between slides " + (self.zone == 2 ? i + 1 : i) + " and " + (self.zone == 2 ? i + 2 : i + 1)
                                                     : (self.zone == 2 ? "after " : "before ") + (root.is-playlist ? "“" + s.label + "”" : "slide " + (i + 1));
@@ -3240,6 +3295,16 @@ export component Workspace inherits Window {
                                     BoxRect { list: "slides"; }
                                 }
                             }
+                        }
+                        // UndoOver: a message with Undo, over the title.
+                        Toast {
+                            x: (parent.width - self.width) / 2;
+                            y: 9px - self.lift;
+                            max-w: parent.width - 24px;
+                            message: root.undo-over-slides ? root.status : "";
+                            error: root.status-error;
+                            action: root.undo-label;
+                            act => { root.undo(); }
                         }
                     }
                 }
@@ -4258,35 +4323,16 @@ export component Workspace inherits Window {
 
     if ScriptureData.open: ScriptureWindow { }
 
-    // A message, like the workspace's toasts.
-    // (Slides in and fades, like the regular workspace's; keeps its words while fading out.)
-    toast-box := Rectangle {
-        property <string> words: root.status;
-        changed words => { if (self.words != "") { self.last = self.words; } }
-        property <string> last;
-        property <bool> up: root.status != "";
-        visible: self.opacity > 0.01;
-        opacity: self.up ? 1 : 0;
-        animate opacity { duration: 200ms; }
-        property <length> lift: self.up ? 0px : 20px;
-        animate lift { duration: 200ms; }
+    // A message, like the workspace's toasts. One with Undo shows over the slides' title instead (UndoOver below), away
+    // from the Library's pictures, unless Edit or a window covers that.
+    Toast {
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - 16px + self.lift;
-        width: min(toast.preferred-width + 30px + (root.undo-on ? 80px : 0px), parent.width * 0.7);
-        height: max(38px, toast.preferred-height + 20px);
-        border-radius: 12px;
-        background: root.status-error ? #402330f5 : (Theme.brenton ? #152133f0 : #1f1f23f0);
-        border-width: 1px;
-        border-color: root.status-error ? #8b4e64 : (Theme.brenton ? #cfe7ff36 : #e3e3e736);
-        drop-shadow-color: (Theme.brenton ? #00030d6b : #0202066b);
-        drop-shadow-blur: 30px;
-        HorizontalLayout {
-            padding-left: 14px;
-            padding-right: root.undo-on ? 8px : 14px;
-            spacing: 12px;
-            toast := Text { text: root.status != "" ? root.status : toast-box.last; color: Theme.text; font-size: 13px; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
-            if root.undo-on: VerticalLayout { alignment: center; Btn { ghost: true; label: root.undo-label; clicked => { root.undo(); } } }
-        }
+        max-w: parent.width * 0.7;
+        message: root.undo-over-slides ? "" : root.status;
+        error: root.status-error;
+        action: root.undo-on ? root.undo-label : "";
+        act => { root.undo(); }
     }
 
     // A question at the bottom (vMix): stays until answered.
@@ -4458,14 +4504,15 @@ export component Workspace inherits Window {
                             clicked => { root.theme-pick = i; }
                             double-clicked => { root.theme-pick = i; root.theme-done(true); }
                             // Right-click a theme: Remove (like the regular workspace).
-                            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && t.path != "") { root.theme-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && t.path != "" && root.theme-removable) { root.theme-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
                         }
                     }
                 }
-                if root.themes.length == 0: Text { text: "No templates yet. Make one in Settings, Templates."; color: Theme.faint; horizontal-alignment: center; }
+                if root.themes.length == 0: Text { text: root.theme-empty; color: Theme.faint; horizontal-alignment: center; }
                 HorizontalLayout {
                     spacing: 8px;
-                    alignment: end;
+                    if root.theme-other != "": Btn { height: 34px; ghost: true; icon: "folder_open"; label: root.theme-other; clicked => { root.theme-other-clicked(); } }
+                    Rectangle { horizontal-stretch: 1; }
                     Btn { height: 34px; ghost: true; label: "Cancel"; clicked => { root.theme-done(false); } }
                     Btn { height: 34px; primary: true; label: root.theme-ok; enabled: root.theme-pick >= 0; clicked => { root.theme-done(true); } }
                 }

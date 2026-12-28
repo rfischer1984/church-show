@@ -4,6 +4,19 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.0 alpha — 2026-12-28
+
+- New: Drop a picture or video anywhere on the title bar of a song or a Bible passage to make it the background of the whole group. This also works when the group is closed.
+- New: Change Background shows the pictures in Library > Backgrounds. Choose a File opens the file window, as before.
+- Improved: The whole group lights up while you hold a picture over it.
+- Improved: The space between groups is bigger, so it's easier to drop something there as its own item.
+- Improved: A background is set as soon as you drop it. Church Show asks first only when that group is on the screens.
+- Improved: Undo stays for 10 seconds and shows over the service's title, so it no longer covers the Library's pictures.
+- Improved: The Library stays open when you click a section.
+- Improved: Check for Updates is on the About page only. The menu and the list of shortcuts now say Black, like the button.
+- Fixed an issue where a picture dropped on another picture changed nothing. It now replaces that picture.
+- Fixed an issue where a new background for the song on the screens didn't show until you clicked its slide again.
+
 ## 0.89.7 alpha — 2026-12-28
 
 - Fixed an issue where a very faint trace of the slide could stay on a screen after you cleared it in Multiview.

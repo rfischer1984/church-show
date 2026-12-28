@@ -688,6 +688,18 @@ pub(super) fn confirm_remove(ui: &Ui, ws: &Workspace, what: &str, then: impl FnO
     }
 }
 
+/// The pictures in Library > Backgrounds, as (name, file), in the order they show there.
+pub(super) fn backgrounds(ui: &Ui) -> Vec<(String, String)> {
+    let lib = ui.native_library();
+    let mut seen = std::collections::HashSet::new();
+    lib["media"].as_array().into_iter().flatten()
+        .flat_map(|bin| bin["items"].as_array().into_iter().flatten())
+        .filter(|m| m["kind"].as_str() == Some("image"))
+        .filter_map(|m| Some((m["name"].as_str().unwrap_or_default().to_string(), m["path"].as_str()?.to_string())))
+        .filter(|(_, path)| seen.insert(path.clone()))
+        .collect()
+}
+
 /// The Library's folders, then what the one open holds.
 fn fill_media(ui: &Ui, ws: &Workspace, panels: &Rc<RefCell<Panels>>) {
     let lib = ui.native_library();
@@ -1864,6 +1876,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             ws.set_box_aim("".into());
             ws.set_box_aim_join(-1);
             ws.set_join_item(-1);
+            ws.set_onto_item(-1);
             ws.set_hover_card(-1);
             ws.set_drag_active(true);
             // Esc has the keys, to call the drag off.
@@ -1884,6 +1897,8 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     }
     {
         let (ui, state, dragged, weak) = (ui.clone(), state.clone(), dragged.clone(), ws.as_weak());
+        ws.on_card_zone(super::drops::card_zone);
+        ws.on_box_zone(super::drops::box_zone);
         ws.on_drag_drop(move || {
             let Some(ws) = weak.upgrade() else { return };
             let target = ws.get_drop_src().to_string();
@@ -1918,6 +1933,11 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                     }
                 }
                 None => target,
+            };
+            // On a song's or passage's box: the same as on one of its slides.
+            let (target, onto) = match target.strip_prefix("onto:") {
+                Some(i) => (format!("card:{i}"), true),
+                None => (target, onto),
             };
             // In a service: the gap between two items' boxes (a new item there), or inside an item's box
             // (into its slides), read as a card from here on.
@@ -2061,7 +2081,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 let current = state.borrow().current.clone().unwrap_or_default();
                 let card = target.strip_prefix("card:").and_then(|i| i.parse::<usize>().ok());
                 // Between two cards of a playlist or service (where the line shows), or onto one: a picture
-                // or video asks to become that item's background.
+                // or video becomes that item's background, or takes the place of a picture.
                 if let Some((current, card)) = service_card.as_ref() {
                     if onto && kind == "media" {
                         // A slide of the presentation itself takes it as that slide's background.
@@ -2070,7 +2090,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                         if let Some((path, cues)) = super::presentations::own_slides(&ui, current, &cards) {
                             return ask_slide_background(&ui, &ws, &state, current, path, cues, *card, &src, &name);
                         }
-                        return super::drops::ask_item_background(&ui, &ws, &state, current, *card, &src, &name);
+                        return super::drops::onto_item(&ui, &ws, &state, current, *card, &src, &name);
                     }
                     let item_src = if kind == "media" { format!("media:{src}") } else { src.clone() };
                     // Between two slides of one item (two verses of a passage): into its slides there. A picture or

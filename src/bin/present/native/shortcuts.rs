@@ -208,7 +208,7 @@ const SHEET: &[(&str, &str, &str)] = &[
     ("Running a service", "C", "Clear slide (toggle)"),
     ("Running a service", "M", "Clear media"),
     ("Running a service", "A", "Stop audio"),
-    ("Running a service", "B", "Fade to black (toggle)"),
+    ("Running a service", "B", "Black (toggle)"),
     ("Running a service", "P  /  R", "Pause / restart video"),
     ("Running a service", "Ctrl+Enter", "Present / stop presenting"),
     ("Slides", "Enter", "Show the selected slide"),

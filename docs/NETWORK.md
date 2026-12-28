@@ -110,7 +110,7 @@ Slide: `{ index, item, group, color: "#rrggbb"|null, text, notes, uuid, media: "
 | `POST /api/cmd/item/<n>` | First slide of playlist item `n` |
 | `POST /api/cmd/next_item` / `prev_item` | Next / previous playlist item |
 | `POST /api/cmd/clear_all` / `clear_slide` / `clear_media` / `clear_audio` | Clears |
-| `POST /api/cmd/black` | Fade to black (toggle) |
+| `POST /api/cmd/black` | Black (toggle) |
 | `POST /api/cmd/pause` / `restart` | Video pause/play, restart |
 | `POST /api/open?src=<src>&slide=<n>` | Makes `src` (as above) live at slide `n` |
 | `POST /api/play/<playlist>/<item>` | Open playlist number `playlist` (index into `/api/playlists`) and show item `item` |

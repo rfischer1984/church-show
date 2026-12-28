@@ -1639,6 +1639,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
                 // Services: the item's first card, and whether pictures dropped into its box join its slides.
                 item_head: (0..=i).rev().take_while(|j| slides[*j].item == s.item).last().unwrap_or(i) as i32,
                 item_joins: has_sections && joins_ok && drops::takes_slides(&s.source),
+                onto: drops::Onto::of(&s.source, s.scene.is_some()) as i32,
                 head_count: slides.iter().filter(|x| x.item == s.item).count() as i32,
                 // "John 3:16 (KJV)": the name, and the version as a small badge.
                 head: if has_sections && item_start { head_name(items.get(s.item).map_or("", |n| n.as_str())).0.into() } else { SharedString::default() },
@@ -1723,6 +1724,7 @@ pub(super) fn lay_out_blocks(ws: &Workspace, cols: i32) {
                 live: false,
                 card: c.index,
                 joins: c.item_joins,
+                backs: c.onto == drops::Onto::Group as i32,
                 last_in_block: l.panels.get(k + 1).is_none_or(|n| n.block != p.block),
             };
             // The headers' live marks follow the cards (mark_live keeps them up to date).

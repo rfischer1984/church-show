@@ -1,5 +1,5 @@
 //! Where dragged things land in the slides shown: between two cards (a line shows where), onto a
-//! card (one picture or video: it asks to make it the background), or at the end. The same rules for
+//! card (one picture or video: the background, or in place of a picture), or at the end. The same rules for
 //! presentations, playlists, services and a screen's lane; the cards work out where in the Slint
 //! (`zone` on each card or lane tile) and say it as `card:<i>` / `lanetile:<i>` plus `drop-after`
 //! and `drop-on`.
@@ -81,15 +81,115 @@ pub(super) fn gap_for(ui: &Ui, state: &Rc<RefCell<State>>, current: &str, card: 
     }
 }
 
-/// One picture or video dropped onto a playlist's or service's card: asks, then it becomes that item's
-/// background. Cancel leaves everything as it was.
-pub(super) fn ask_item_background(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str) {
+/// What one picture or video let go on a slide of a playlist or service does (the card's `onto`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Onto {
+    /// The background of the item's slides.
+    Background = 0,
+    /// The same, for a song or a Bible passage: its header and the rest of its box take the picture too.
+    Group = 1,
+    /// Takes the place of the item, a picture or video (one behind it would never show).
+    Replace = 2,
+    /// Nothing: it can only go before or after (a PDF's pages cover the whole screen).
+    Nothing = 3,
+}
+
+impl Onto {
+    /// `words`: the slide is drawn by Church Show, so a background shows behind it.
+    pub(super) fn of(src: &str, words: bool) -> Onto {
+        use churchshow::media::MediaKind;
+        if let Some(p) = src.strip_prefix("media:") {
+            return match MediaKind::of_path(std::path::Path::new(p)) {
+                Some(MediaKind::Image | MediaKind::Video) => Onto::Replace,
+                _ => Onto::Nothing,
+            };
+        }
+        match words {
+            false => Onto::Nothing,
+            true if src.starts_with("song:") || src.starts_with("scripture:") => Onto::Group,
+            true => Onto::Background,
+        }
+    }
+}
+
+/// Where something in hand is over a slide `w` by `h` (`x`, `y` from its corner; half the gap around it counts):
+/// 0 not over it, 1 before it, 2 after it, 3 onto it. `onto`: what letting go on it does (`Onto`), -1 when what's in
+/// hand can't go onto a slide.
+pub(super) fn card_zone(x: f32, y: f32, w: f32, h: f32, list_view: bool, onto: i32) -> i32 {
+    // Over and under a song's slides in the grid is its box, which takes a picture as the background.
+    let edge = if onto == Onto::Group as i32 && !list_view { 0.0 } else { 9.0 };
+    if x < -7.0 || x >= w + 7.0 || y < -edge || y >= h + edge {
+        return 0;
+    }
+    let along = if list_view { y / h } else { x / w };
+    let takes = onto >= 0 && onto != Onto::Nothing as i32;
+    if takes && along > 0.25 && along < 0.75 { 3 } else if along < 0.5 { 1 } else { 2 }
+}
+
+/// Where something in hand is over an item's box `h` tall (`y` from its top), off its slides: 0 not over it, 1 a new
+/// item before it, 2 a new item after it, 3 on the box, 4 on the box and it's the item's background (`back`: one
+/// picture or video in hand, over a song or passage). `open`: its slides show. `last`: the last item of its section.
+pub(super) fn box_zone(y: f32, h: f32, open: bool, last: bool, back: bool) -> i32 {
+    // The space between two boxes is 18 to 20 px. It belongs to the box under it, but for the last bit.
+    const ABOVE: f32 = 18.0;
+    let below = if last { 24.0 } else { 2.0 };
+    // One picture: only the header's own edge ends the space above, and the strip under the slides belongs to the space below.
+    let (top, bottom) = match (back, open) {
+        (false, _) => (18.0, h),
+        (true, true) => (0.0, h - 6.0),
+        (true, false) => (0.0, h),
+    };
+    if y < -ABOVE || y >= h + below {
+        0
+    } else if y < top {
+        1
+    } else if y >= bottom {
+        2
+    } else if back {
+        4
+    } else {
+        3
+    }
+}
+
+/// Whether one of the slides of the item card `card` belongs to is on a screen people see now.
+fn on_screens(ws: &Workspace, card: usize) -> bool {
+    use slint::Model;
+    let slides = ws.get_slides();
+    slides.row_data(card).is_some_and(|c| slides.iter().any(|x| x.item_head == c.item_head && x.live))
+}
+
+/// One picture or video dropped onto a playlist's or service's item: it becomes the background of the item's slides,
+/// or takes the place of a picture or video. Undo puts it back. Asks first only while the item is on the screens.
+pub(super) fn onto_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, card: usize, path: &str, name: &str) {
     let Some(at) = item_of(ui, current, card) else { return };
-    let item = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).map(|e| e.name.clone())).unwrap_or_default();
-    let (ui, state, current, path) = (ui.clone(), state.clone(), current.to_string(), path.to_string());
-    menus::ask(ws, &format!("Make “{name}” the background of “{item}”?\nIts slides show over it."), "Make Background", move |ws| {
-        services::change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
-    });
+    let Some(entry) = crate::oplist::find(current.strip_prefix("op:").unwrap_or_default()).and_then(|l| l.items.get(at).cloned()) else { return };
+    let item = entry.name.clone();
+    let replace = Onto::of(&entry.src, true) == Onto::Replace;
+    let seen = services::Seen::now(current);
+    let go = {
+        let (ui, state, current, path, name, item) = (ui.clone(), state.clone(), current.to_string(), path.to_string(), name.to_string(), item.clone());
+        move |ws: &Workspace| {
+            // The question can be open for a while.
+            if !seen.still(ws) {
+                return;
+            }
+            if replace {
+                services::change(&ui, ws, &state, &current, &format!("Replaced “{item}”"), |l| l.replace_item(at, Entry::new(&name, &format!("media:{path}"))));
+            } else {
+                services::change(&ui, ws, &state, &current, "Background set", |l| l.set_item_background(at, Some(&path)));
+            }
+        }
+    };
+    if !on_screens(ws, card) {
+        return go(ws);
+    }
+    let (question, ok) = if replace {
+        (format!("Replace “{item}” with “{name}”?\n“{item}” is on the screens now."), "Replace")
+    } else {
+        (format!("Make “{name}” the background of “{item}”?\n“{item}” is on the screens now."), "Make Background")
+    };
+    menus::ask(ws, &question, ok, go);
 }
 
 /// What a drop in a service aims at: a card (before it, after it or onto it), the gap between two
@@ -1042,10 +1142,89 @@ pub(super) fn lane_move(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, fro
 
 #[cfg(test)]
 mod tests {
-    use super::{last_card_of_item, slot_in_item};
+    use super::{Onto, last_card_of_item, slot_in_item};
 
     // Cards of three items: item 0 has three slides, item 1 one, item 2 two.
     const POS: [usize; 6] = [0, 0, 0, 1, 2, 2];
+
+    const SONG: &str = "song:{}";
+    const PASSAGE: &str = "scripture:{}";
+    const PICTURE: &str = "media:/a/Dawn.JPG";
+
+    /// The box's zone with one picture in hand.
+    fn box_of(src: &str, y: f32, open: bool) -> i32 {
+        super::box_zone(y, if open { 200.0 } else { 36.0 }, open, false, Onto::of(src, true) == Onto::Group)
+    }
+
+    #[test]
+    fn one_picture_on_the_header_of_a_song_or_passage_is_its_background() {
+        for src in [SONG, PASSAGE] {
+            for open in [true, false] {
+                for y in [0.0, 5.0, 18.0, 35.0] {
+                    assert_eq!(box_of(src, y, open), 4, "{src} open={open} y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_picture_on_the_header_of_a_picture_goes_before_or_after_it() {
+        for open in [true, false] {
+            assert_eq!(box_of(PICTURE, 5.0, open), 1);
+            assert_eq!(box_of(PICTURE, 30.0, open), 3);
+        }
+    }
+
+    #[test]
+    fn the_space_between_two_groups_is_a_new_item() {
+        for src in [SONG, PASSAGE, PICTURE] {
+            for open in [true, false] {
+                let h = if open { 200.0 } else { 36.0 };
+                assert_eq!(box_of(src, -18.0, open), 1);
+                assert_eq!(box_of(src, -1.0, open), 1);
+                // Closed boxes are 20 px apart: the next box takes the last 18, this one the first 2.
+                assert_eq!(box_of(src, h + 1.0, open), 2);
+                assert_eq!(box_of(src, h + 2.0, open), 0);
+            }
+        }
+        // Under a song's slides, and under the last group of a section.
+        assert_eq!(box_of(SONG, 195.0, true), 2);
+        assert_eq!(super::box_zone(220.0, 200.0, true, true, true), 2);
+    }
+
+    #[test]
+    fn anything_else_on_a_songs_header_goes_before_or_after_it() {
+        assert_eq!(super::box_zone(5.0, 36.0, false, false, false), 1);
+        assert_eq!(super::box_zone(30.0, 36.0, false, false, false), 3);
+    }
+
+    #[test]
+    fn one_picture_on_a_slide_goes_onto_its_middle_and_beside_its_edges() {
+        let at = |x: f32, y: f32, src: &str| super::card_zone(x, y, 200.0, 120.0, false, Onto::of(src, true) as i32);
+        for src in [SONG, PASSAGE, PICTURE] {
+            assert_eq!(at(100.0, 60.0, src), 3, "{src}");
+            assert_eq!(at(10.0, 60.0, src), 1, "{src}");
+            // The gap between two verses.
+            assert_eq!(at(-5.0, 60.0, src), 1, "{src}");
+            assert_eq!(at(205.0, 60.0, src), 2, "{src}");
+            assert_eq!(at(210.0, 60.0, src), 0, "{src}");
+        }
+        // Between two rows of verses is the song's box.
+        assert_eq!(at(100.0, 125.0, SONG), 0);
+        assert_eq!(at(100.0, 125.0, PICTURE), 3);
+        // As a list, it's the gap between two verses.
+        assert_eq!(super::card_zone(100.0, 58.0, 400.0, 56.0, true, Onto::Group as i32), 2);
+    }
+
+    #[test]
+    fn what_cannot_go_onto_a_slide_goes_before_or_after_it() {
+        // A song or several pictures in hand (-1), and one picture over a PDF's page.
+        for onto in [-1, Onto::of("media:/a/Notes.pdf", false) as i32] {
+            assert_eq!(super::card_zone(90.0, 60.0, 200.0, 120.0, false, onto), 1);
+            assert_eq!(super::card_zone(110.0, 60.0, 200.0, 120.0, false, onto), 2);
+        }
+        assert_eq!(Onto::of("file:/a/Welcome.bcog", true), Onto::Background);
+    }
 
     #[test]
     fn picked_cards_are_sorted_by_group_with_each_groups_size() {
