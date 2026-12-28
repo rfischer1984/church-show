@@ -65,6 +65,8 @@ pub struct Channel {
     /// Cleared by hand while following Main: stays cleared until Main changes or Show Main.
     /// What Main was doing when it was cleared by hand.
     held: Option<MainState>,
+    /// Clear hid the picture too: it comes back with Main's next slide (the slide Main was on then).
+    picture_held: Option<usize>,
 }
 
 /// What Main is doing, as a following screen gets it: (deck version, slide shown, slide,
@@ -118,6 +120,7 @@ impl Channel {
             countdown_to: None,
             chip: None,
             held: None,
+            picture_held: None,
         }
     }
 
@@ -129,9 +132,12 @@ impl Channel {
     }
 
     pub fn hold_clear(&mut self, renderer: &mut Renderer, main: MainState) {
+        // A picture hidden before (Clear media) stays hidden.
+        let picture = !self.media_off || self.picture_held.is_some();
         self.cmd(Cmd::ClearAll, renderer);
         if self.follow {
             self.held = Some(main);
+            self.picture_held = picture.then_some(main.2);
         }
     }
 
@@ -151,6 +157,7 @@ impl Channel {
     pub fn show_main(&mut self) {
         self.followed = (String::new(), u64::MAX);
         self.held = None;
+        self.picture_held = None;
         self.chip = None;
         self.cleared = !self.follow;
         self.media_off = !self.follow;
@@ -258,7 +265,9 @@ impl Channel {
         self.media_allowed = self.look.media;
         let media = media.filter(|_| self.media_allowed);
         let key = media.as_ref().map(|m| m.0.clone());
-        let state_changed = (self.shown, self.cleared, self.black) != (shown, cleared, black) || key != self.media_key;
+        // Main went to another slide, or put its words back (Clear slide or Black alone brings nothing new).
+        let picture_back = self.picture_held.is_some_and(|i| i != index || !cleared);
+        let state_changed = (self.shown, self.cleared, self.black) != (shown, cleared, black) || key != self.media_key || picture_back;
         if state_changed || (deck_changed && shown.is_some()) {
             // A slide coming in (a new one, another deck's, or back after a clear)
             // arrives the way Main shows it; clearing, black and media changes dissolve.
@@ -267,8 +276,9 @@ impl Channel {
             self.shown = shown.filter(|i| *i < self.slides.len());
             self.cleared = cleared;
             self.black = black;
-            if key != self.media_key {
+            if key != self.media_key || picture_back {
                 self.media_off = false;
+                self.picture_held = None;
             }
             self.media_key = key;
             self.own_media = None;
@@ -503,6 +513,7 @@ impl Channel {
                 self.cleared = !self.cleared;
             }
             Cmd::HideMedia => {
+                self.picture_held = None;
                 if self.media.is_some() && !self.media_off {
                     self.begin_fade();
                     self.media_off = true;
@@ -510,6 +521,7 @@ impl Channel {
             }
             Cmd::ClearMedia => {
                 // Hide / show again.
+                self.picture_held = None;
                 if self.media.is_some() {
                     self.begin_fade();
                     self.media_off = !self.media_off;
@@ -753,6 +765,41 @@ mod hold_tests {
 
     fn at(i: usize) -> MainState {
         (1, Some(i), i, false, false)
+    }
+
+    #[test]
+    fn a_picture_cleared_with_the_words_comes_back_with_mains_next_slide() {
+        let mut r = Renderer::new();
+        let pic = Arc::new(Image::filled(4, 4, 0xffff_0000));
+        // Main at `index` with the same picture behind every slide; `cleared`: words off, or a picture by itself.
+        let on = |c: &mut Channel, index: usize, cleared: bool| {
+            c.sync("op:s", 1, &[], "S", &[], Some(index), index, cleared, false, Some(("p.jpg".into(), pic.clone(), Default::default())), (Default::default(), 0.0), Instant::now());
+        };
+        let screen = |r: &mut Renderer| {
+            let mut c = Channel::new("right", "Right", 0.0, true, Default::default());
+            on(&mut c, 0, false);
+            assert!(c.media_showing());
+            c.hold_clear(r, at(0));
+            on(&mut c, 0, false);
+            assert!(!c.media_showing(), "cleared until Main moves");
+            c
+        };
+        let mut c = screen(&mut r);
+        c.hold_clear(&mut r, at(0));
+        on(&mut c, 1, false);
+        assert!(c.media_showing(), "the next verse has the picture behind it, after two Clears too");
+
+        let mut c = screen(&mut r);
+        on(&mut c, 0, true);
+        assert!(!c.media_showing(), "Clear slide on Main doesn't light a cleared screen");
+        on(&mut c, 1, true);
+        assert!(c.media_showing(), "Main went to the picture by itself");
+
+        // Hidden with Clear media before Clear: still hidden.
+        c.cmd(Cmd::HideMedia, &mut r);
+        c.hold_clear(&mut r, (1, Some(1), 1, true, false));
+        on(&mut c, 2, false);
+        assert!(!c.media_showing() && !c.cleared);
     }
 
     #[test]

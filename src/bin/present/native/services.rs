@@ -307,8 +307,8 @@ fn section_of_slide(ws: &Workspace, state: &Rc<RefCell<State>>, slide: usize) ->
 }
 
 
-/// What's on screen changed: the red dot moves and the shown section follows.
-pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, words: Option<usize>, index: usize, main_item: &(String, u64), presenting: bool) {
+/// What's on screen changed: the red dot moves and the shown section follows. True if that opened another section.
+pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, words: Option<usize>, index: usize, main_item: &(String, u64), presenting: bool) -> bool {
     let here = state.borrow().current.as_deref() == Some(src) && src.starts_with("op:");
     // Main's place in the service. A picture or video leaves the words of an earlier slide up over it, so
     // those words (`words`) only say where Main is when the slide it went to is on other screens.
@@ -328,18 +328,22 @@ pub(super) fn follow_live(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State
     let list = now.as_ref().and_then(|_| list_of(src));
     let section = now.as_ref().zip(list.as_ref()).and_then(|((_, k, _), l)| l.section(k));
     let was_presenting = PRESENTING.with(|p| p.replace(presenting));
+    let mut opened = false;
     if moved {
         // The shown section follows what's on screen when that changes. Present on or off alone doesn't move it:
         // the operator stays on the section they were looking at (0.77.3).
         let focus = state.borrow().focus.clone();
         if let (Some(_), Some(l), Some(s)) = (focus.filter(|f| Some(f) != now.as_ref().map(|n| &n.1)), list.as_ref(), section.as_ref()) {
             show_section(ui, ws, state, l, s, false);
+            ws.invoke_slides_top();
+            opened = true;
         }
     }
     if moved || was_presenting != presenting {
         // LIVE marks in the sidebar show only while presenting.
         menus::fill(ui, ws, state, false);
     }
+    opened
 }
 
 /// A Loop setting changed (from the settings bar or Loop Options).

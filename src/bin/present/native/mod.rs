@@ -1099,7 +1099,8 @@ impl Bridge {
         ws.set_presenting(key.presenting);
         mark_live(&ws, &self.state, &key);
         if let Some(ui) = &self.app.ui {
-            services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.black), key.index, &key.main_item, key.presenting);
+            let opened = services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.black), key.index, &key.main_item, key.presenting);
+            reveal_live(&ws, &self.state, &key, opened);
             menus::mark_live(ui, &ws);
             panels::fill_audio_with(ui, &ws, key.audio.as_deref().unwrap_or(""));
         }
@@ -1180,9 +1181,14 @@ fn mark_live(ws: &Workspace, state: &Rc<RefCell<State>>, key: &LiveKey) {
             }
         }
     }
-    // Next or Previous (not a Loop section moving on by itself): the slide it went to scrolls into view.
+}
+
+/// Next or Previous (not a Loop section moving on by itself), or a section that opened because Main went to it
+/// (`opened`): the slide Main is on scrolls into view. Call it once that section is laid out.
+fn reveal_live(ws: &Workspace, state: &Rc<RefCell<State>>, key: &LiveKey, opened: bool) {
     let stepped = LAST_STEPS.with(|l| l.replace(key.steps)) != key.steps;
-    if stepped && live_here && !ws.get_editing() && let Some(at) = slides.iter().position(|c| c.index as usize == key.index) {
+    let live_here = state.borrow().current.as_deref() == Some(key.src.as_str());
+    if (stepped || opened) && live_here && !ws.get_editing() && let Some(at) = ws.get_slides().iter().position(|c| c.index as usize == key.index) {
         ws.invoke_reveal_slide(at as i32);
     }
 }
