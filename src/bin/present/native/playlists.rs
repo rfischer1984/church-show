@@ -18,8 +18,13 @@ pub(super) fn words_items(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, n
 pub(super) fn pl_label(key: &str) -> String {
     let (id, section) = crate::oplist::split_key(key);
     let Some(l) = crate::oplist::find(id) else { return String::new() };
-    match section.and_then(|k| l.section(k)) {
-        Some(s) => format!("{} · {}", l.label(), s.name),
+    let (section, lane) = match section.map(|k| k.split_once('@').map_or((k, None), |(k, lane)| (k, Some(lane)))) {
+        Some((k, lane)) => (l.section(k), lane),
+        None => (None, None),
+    };
+    let lane = lane.and_then(|id| crate::lanelist::read().into_iter().find(|d| d.id == id)).map(|d| format!(" · {} lane", d.name));
+    match section {
+        Some(s) => format!("{} · {}{}", l.label(), s.name, lane.unwrap_or_default()),
         None => l.label(),
     }
 }

@@ -156,7 +156,7 @@ export component Splitter inherits Rectangle {
         mouse-cursor: root.vertical ? MouseCursor.col-resize : MouseCursor.row-resize;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
-                fs.focus();
+                // The keyboard stays with the show (Tab still gets here, for the arrow keys).
                 root.from = root.vertical ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y;
                 root.started();
             }
@@ -170,6 +170,8 @@ export component Splitter inherits Rectangle {
         // It lies on top of the TouchArea: taking focus on click would swallow the first press of a drag.
         focus-on-click: false;
         key-pressed(e) => {
+            // Ctrl and Alt keys are the window's.
+            if (e.modifiers.control || e.modifiers.meta || e.modifiers.alt) { return reject; }
             if (e.text == Key.Return) { root.reset(); return accept; }
             if (root.vertical && (e.text == Key.LeftArrow || e.text == Key.RightArrow)) {
                 root.started();

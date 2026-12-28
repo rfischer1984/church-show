@@ -43,6 +43,33 @@ fn layer_lights(s: &serde_json::Value, pv: &str, ch: Option<&serde_json::Value>)
     }
 }
 
+/// The picture or video up on a screen with no slide's words over it (`t`: Main's state or a screen's): its name.
+/// The slide shown before it, or cleared, isn't what is on that screen.
+pub(super) fn only_media(t: &serde_json::Value) -> Option<String> {
+    let slide = t["at"].as_u64().is_some() && t["at_cleared"].as_bool() != Some(true);
+    let name = t["media"]["name"].as_str().or_else(|| t["media_name"].as_str().filter(|_| t["media"].as_bool() == Some(true)));
+    name.filter(|_| !slide && t["black"].as_bool() != Some(true)).map(str::to_string)
+}
+
+/// The live item's name on Main or a screen (`t`: its state): the item in a service, not the service's name.
+pub(super) fn item_title(t: &serde_json::Value) -> String {
+    let items = t["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let item = items.get(t["item"].as_u64().unwrap_or(0) as usize).and_then(|v| v.as_str()).unwrap_or_default();
+    let service = t["src"].as_str().is_some_and(|s| s.starts_with("op:") || s.starts_with("lane:"));
+    if items.len() > 1 || (service && !item.is_empty()) { item.into() } else { t["title"].as_str().unwrap_or_default().into() }
+}
+
+/// The picture or video the Media box names for the screen previewed: its own when it plays a lane or its own
+/// slides (`own`), else Main's.
+fn media_box(s: &serde_json::Value, own: Option<&serde_json::Value>) -> String {
+    match own {
+        Some(c) => c["media_name"].as_str().filter(|_| c["media"].as_bool() == Some(true)),
+        None => s["media"]["name"].as_str(),
+    }
+    .unwrap_or_default()
+    .into()
+}
+
 /// Buttons and the screen menu.
 pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &Proxy) {
     // Remembered for this computer (like the regular workspace).
@@ -168,7 +195,7 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         id: "main".into(),
         name: settings.main_name.as_str().into(),
         color: color(&settings.main_color, "#4f8dff"),
-        detail: if presenting { "Presenting" } else { "Preview only" }.into(),
+        detail: if presenting { "Presenting" } else { "Not presenting" }.into(),
         selected: pv == "main",
         what: Default::default(),
         lane: false,
@@ -178,7 +205,7 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         let detail = [
             if o["kind"] == "ndi" { "NDI" } else { "Display" },
             if o["own"].as_bool() == Some(true) { "Own slides" } else { "Follows Main" },
-            if !o["error"].is_null() { "Not running" } else if o["running"].as_bool() == Some(true) { "Presenting" } else { "Preview only" },
+            screen_status(o, presenting),
         ]
         .join(" · ");
         choices.push(ScreenChoice {
@@ -218,7 +245,8 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
 
     let ch = if pv == "main" { s.get("main_channel").filter(|c| c.is_object()) } else { chans.iter().find(|c| c["id"] == pv.as_str()) };
     let t = ch.unwrap_or(&s);
-    let (black, cleared) = (t["black"].as_bool() == Some(true), t["cleared"].as_bool() == Some(true));
+    let media_up = only_media(t);
+    let (black, cleared) = (t["black"].as_bool() == Some(true), t["at_cleared"].as_bool() == Some(true) && media_up.is_none());
     ws.set_live_state(if black { "BLACK" } else if cleared { "SLIDE CLEARED" } else { "" }.into());
     let on = |v: &serde_json::Value| v.as_bool() == Some(true);
     let (lit_slide, lit_media) = layer_lights(&s, &pv, ch);
@@ -229,34 +257,31 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
 
     // What's showing.
     let live_deck = s["src"].as_str().filter(|x| !x.is_empty()).and_then(|src| ui.native_deck(src).ok());
-    let (title, sub) = if let Some(c) = ch {
-        match c["shown"].as_u64() {
+    let main_excluded = ch.is_none() && s["main_excluded"].as_bool() == Some(true);
+    let (title, sub) = if let Some(name) = media_up.filter(|_| !main_excluded) {
+        let video = churchshow::media::MediaKind::of_path(std::path::Path::new(&name)) == Some(churchshow::media::MediaKind::Video);
+        (name, if video { "Video" } else { "Picture" }.to_string())
+    } else if let Some(c) = ch {
+        match c["at"].as_u64() {
             Some(n) => {
-                let items = c["items"].as_array().cloned().unwrap_or_default();
-                let title = if items.len() > 1 { items.get(c["item"].as_u64().unwrap_or(0) as usize).and_then(|v| v.as_str()).unwrap_or_default().to_string() } else { c["title"].as_str().unwrap_or_default().to_string() };
+                let title = item_title(c);
                 let own = if c["follow"].as_bool() == Some(true) { "" } else { " · own slides" };
                 (if title.is_empty() { "Showing".into() } else { title }, format!("Slide {} of {}{own}", n + 1, c["count"].as_u64().unwrap_or(0)))
             }
             None => ("Nothing showing".into(), String::new()),
         }
-    } else if s["main_excluded"].as_bool() == Some(true) {
+    } else if main_excluded {
         let label = s["main_label"].as_str().unwrap_or_default();
         let mut parts = label.split(" · ");
         let first = parts.next().filter(|x| !x.is_empty()).unwrap_or("Unchanged").to_string();
         let rest: Vec<&str> = parts.collect();
         (first, format!("{} — “{}” went to other screens", rest.join(" · "), s["title"].as_str().unwrap_or_default()))
     } else {
-        match s["shown"].as_u64().filter(|_| s["count"].as_u64().unwrap_or(0) > 0) {
+        match s["at"].as_u64().filter(|_| s["count"].as_u64().unwrap_or(0) > 0) {
             Some(n) => {
-                let items = s["items"].as_array().cloned().unwrap_or_default();
-                let title = if items.len() > 1 { items.get(s["item"].as_u64().unwrap_or(0) as usize).and_then(|v| v.as_str()).unwrap_or_default().to_string() } else { s["title"].as_str().unwrap_or_default().to_string() };
-                let group = live_deck.as_ref().and_then(|(_, _, sl)| sl.get(n as usize)).map(|x| x.group.clone()).filter(|g| !g.is_empty());
+                let title = item_title(&s);
+                let group = live_deck.as_ref().and_then(|(_, _, sl)| sl.get(n as usize)).filter(|x| x.scene.is_some()).map(|x| x.group.clone()).filter(|g| !g.is_empty());
                 (title, format!("Slide {} of {}{}", n + 1, s["count"].as_u64().unwrap_or(0), group.map(|g| format!(" · {g}")).unwrap_or_default()))
-            }
-            // No slide up, but a picture or video is.
-            None if s["media"]["name"].is_string() => {
-                let kind = if s["media"]["kind"] == "video" { "Video" } else { "Picture" };
-                (s["media"]["name"].as_str().unwrap_or_default().to_string(), kind.to_string())
             }
             None => ("Nothing showing".into(), String::new()),
         }
@@ -265,7 +290,8 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
     ws.set_now_sub(sub.into());
 
     // The media and audio that are up.
-    ws.set_media_name(s["media"]["name"].as_str().unwrap_or_default().into());
+    let own = ch.filter(|c| pv == "main" || c["follow"].as_bool() != Some(true) || c["lane"].is_string());
+    ws.set_media_name(media_box(&s, own).into());
     let video = &s["video"];
     ws.set_video_on(!video.is_null());
     let paused = s["paused"].as_bool() == Some(true);
@@ -312,14 +338,14 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
     };
     let next = next_deck.and_then(|(title, items, sl)| {
         let i = nx["index"].as_u64()? as usize;
-        let at = if nx["cleared"].as_bool() == Some(true) || nx["black"].as_bool() == Some(true) { i } else { i + 1 };
+        let at = if nx["at_cleared"].as_bool() == Some(true) || nx["black"].as_bool() == Some(true) { i } else { i + 1 };
         let x = sl.get(at)?;
-        let media = x.media.as_ref().and_then(|m| m.path.as_ref()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let media = x.media.as_ref().and_then(|m| m.path.as_deref()).map(crate::teams::media_name).unwrap_or_default();
         let words = [x.text.as_str(), x.group.as_str(), media.as_str()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
         let name = items.get(x.item).filter(|n| !n.is_empty()).unwrap_or(title);
         let of_item: Vec<usize> = sl.iter().enumerate().filter(|(_, y)| y.item == x.item).map(|(k, _)| k).collect();
         let place = of_item.iter().position(|k| *k == at).map(|k| format!("Slide {} of {}", k + 1, of_item.len())).unwrap_or_default();
-        let label = [name.as_str(), x.group.as_str(), place.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let label = [name.as_str(), if x.scene.is_some() { x.group.as_str() } else { "" }, place.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         Some((at, words.chars().take(220).collect::<String>(), label))
     });
     // The picture is drawn once per slide (and again when its words change), off the main thread.
@@ -341,6 +367,18 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         .collect();
     if !same_rows(&ws.get_screen_problems(), &problems) {
         ws.set_screen_problems(ModelRc::new(VecModel::from(problems)));
+    }
+}
+
+/// A screen's status in the screen menu. An NDI screen stays on the network without Present, but only a
+/// blank picture goes out, so it isn't presenting (Multiview says the same).
+fn screen_status(o: &serde_json::Value, presenting: bool) -> &'static str {
+    let running = o["running"].as_bool() == Some(true);
+    match (o["error"].is_null(), running && presenting) {
+        (false, _) => "Not running",
+        (true, true) => "Presenting",
+        (true, false) if running && o["kind"] == "ndi" => "Not presenting (NDI sends a blank picture)",
+        (true, false) => "Not presenting",
     }
 }
 
@@ -383,6 +421,50 @@ mod steer_tests {
         assert_eq!(super::layer_lights(&s, "stream", Some(&chans[0])), (false, true), "Media, as on Main");
         assert_eq!(super::layer_lights(&s, "left", Some(&chans[1])), (true, false), "own slides: its own lights");
         assert_eq!(super::layer_lights(&s, "main", None), (false, true));
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_picture_or_video_up_alone_is_what_the_screen_shows() {
+        let after_song = json!({"at": 1, "at_cleared": true, "black": false, "media": {"name": "Walk.mp4"}});
+        assert_eq!(super::only_media(&after_song).as_deref(), Some("Walk.mp4"), "not the cleared song");
+        assert_eq!(super::only_media(&json!({"at": null, "at_cleared": false, "media": true, "media_name": "Cross.jpg"})).as_deref(), Some("Cross.jpg"), "another screen");
+        assert_eq!(super::only_media(&json!({"at": 1, "at_cleared": false, "media": {"name": "Walk.mp4"}})), None, "words over it: the slide counts");
+        assert_eq!(super::only_media(&json!({"at": 1, "at_cleared": true, "media": null})), None, "all cleared");
+        assert_eq!(super::only_media(&json!({"at": null, "media": false, "media_name": "Cross.jpg"})), None, "hidden with Clear media");
+        assert_eq!(super::only_media(&json!({"at": null, "black": true, "media": {"name": "Walk.mp4"}})), None, "Black");
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_lane_is_named_by_its_item_and_its_own_picture() {
+        let lane = json!({"src": "lane:svc#pre@screen:left", "title": "Sunday", "items": ["Welcome"], "item": 0, "media": true, "media_name": "Welcome.jpg"});
+        let main = json!({"media": {"name": "Main.jpg"}});
+        assert_eq!(super::item_title(&lane), "Welcome", "not the service's name");
+        assert_eq!(super::media_box(&main, Some(&lane)), "Welcome.jpg");
+        assert_eq!(super::media_box(&main, Some(&json!({"media": false, "media_name": "Welcome.jpg"}))), "", "words only on the lane");
+        assert_eq!(super::media_box(&main, None), "Main.jpg");
+        assert_eq!(super::item_title(&json!({"src": "song:1", "title": "Amazing Grace", "items": ["1"], "item": 0})), "Amazing Grace");
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    #[test]
+    fn ndi_on_the_network_without_present_is_not_presenting() {
+        let o = |kind: &str, running: bool| serde_json::json!({"kind": kind, "running": running, "error": null});
+        assert_eq!(super::screen_status(&o("ndi", true), false), "Not presenting (NDI sends a blank picture)");
+        assert_eq!(super::screen_status(&o("ndi", true), true), "Presenting");
+        assert_eq!(super::screen_status(&o("display", false), false), "Not presenting");
+        assert_eq!(super::screen_status(&serde_json::json!({"kind": "ndi", "running": true, "error": "No NDI"}), true), "Not running");
     }
 }
 

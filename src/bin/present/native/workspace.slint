@@ -530,6 +530,7 @@ component Field inherits Rectangle {
     callback edited();
     callback accepted();
     public function focus-select() { input.focus(); input.select-all(); }
+    out property <bool> focused: input.has-focus;
     height: 36px;
     border-radius: 10px;
     background: Theme.field;
@@ -559,6 +560,8 @@ component Field inherits Rectangle {
 
 // A header tool: icon over a small label.
 component HeadTool inherits Rectangle {
+    // Closer together, in a narrow window.
+    in property <bool> small;
     in property <string> icon;
     in property <string> label;
     in property <bool> on: false;
@@ -567,7 +570,7 @@ component HeadTool inherits Rectangle {
     callback clicked;
     // Centred on the Present button (y 9, 38 tall).
     y: 3px;
-    width: 64px;
+    width: root.small ? 54px : 64px;
     height: 49px;
     border-radius: 10px;
     background: root.on ? (Theme.brenton ? #2ea1e41f : #2e64e41f) : t.has-hover ? Theme.raised : transparent;
@@ -972,6 +975,7 @@ component LoopBar inherits Rectangle {
     in property <bool> timer-needs-loop: false;
     in property <bool> read-only;
     property <bool> timed: root.looping || !root.timer-needs-loop;
+    property <bool> roomy: self.width >= 480px;
     callback set(string, string);
     callback options();
     height: 40px;
@@ -987,9 +991,10 @@ component LoopBar inherits Rectangle {
         Btn { y: 6px; height: 28px; ghost: true; icon: "remove"; enabled: !root.read-only && root.timed; clicked => { root.set("step", "-1"); } }
         Text { text: root.every + " s"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; min-width: 34px; horizontal-alignment: center; opacity: root.timed ? 1 : 0.45; }
         Btn { y: 6px; height: 28px; ghost: true; icon: "add"; enabled: !root.read-only && root.timed; clicked => { root.set("step", "1"); } }
-        Rectangle { width: 6px; }
-        LoopToggle { on: root.shuffle; enabled: !root.read-only && root.timed; label: "Shuffle"; toggled(v) => { root.set("shuffle", v ? "true" : "false"); } }
-        LoopToggle { on: root.countdown; enabled: !root.read-only && root.countdown-ok; label: root.countdown-label; shrinks: true; toggled(v) => { root.set("countdown", v ? "true" : "false"); } }
+        // A narrow bar leaves Shuffle and the countdown to Options.
+        if root.roomy: Rectangle { width: 6px; }
+        if root.roomy: LoopToggle { on: root.shuffle; enabled: !root.read-only && root.timed; label: "Shuffle"; toggled(v) => { root.set("shuffle", v ? "true" : "false"); } }
+        if root.roomy: LoopToggle { on: root.countdown; enabled: !root.read-only && root.countdown-ok; label: root.countdown-label; shrinks: true; toggled(v) => { root.set("countdown", v ? "true" : "false"); } }
         LoopToggle { on: root.looping; enabled: !root.read-only; label: "Loop"; toggled(v) => { root.set("loop", v ? "true" : "false"); } }
         if !root.timed: Text { text: "Off: the clicker moves the slides"; color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
         if root.timed: Rectangle { horizontal-stretch: 1; }
@@ -1352,6 +1357,8 @@ export component Workspace inherits Window {
     in property <[ScreenRow]> screen-rows;
     callback screen-act(string, string);
     in property <bool> alerts-on;
+    // The Alerts button's left edge: its menu opens under it.
+    out property <length> alerts-x: alerts-tool.absolute-position.x;
     // The Go live button (vMix): 0 vMix off, 1 ready, 2 counting down, 3 live; and a question at the bottom.
     in property <bool> gl-on;
     in property <int> gl-kind: 0;
@@ -1773,6 +1780,8 @@ export component Workspace inherits Window {
     changed width => { root.win-w = self.width; }
     changed height => { root.win-h = self.height; }
     property <bool> compact: root.win-w <= 1180px;
+    // Snapped to half of a 1920 screen or so: the top bar and the service's heading show less, so nothing is cut off.
+    property <bool> narrow: root.win-w < 1200px;
     property <length> want-l: max(160px, root.layout-left < 0 ? (root.compact ? 210px : 250px) : root.layout-left);
     property <length> want-r: max(250px, root.layout-right < 0 ? (root.compact ? 300px : 380px) : root.layout-right);
     property <length> room: max(410px, root.win-w - 36px - 280px);
@@ -2011,6 +2020,7 @@ export component Workspace inherits Window {
     property <int> cancel-seq <=> DragState.cancel-seq;
     changed cancel-seq => { if (root.drag-active || DragState.box-list != "") { root.end-drag(); } }
     // Edit → Find: the library's filter.
+    property <bool> filter-focused: libf.focused;
     public function focus-filter() { libf.focus-select(); }
     // View → Reset panel sizes (Show or Edit, whichever is open).
     public function reset-layout() { if (root.editing) { ed.reset-panels(); } else { root.reset-panels(); } }
@@ -2019,6 +2029,15 @@ export component Workspace inherits Window {
     kb-timer := Timer { interval: 4s; running: root.kb-lit; triggered => { root.kb-lit = false; } }
     changed kb-seq => { root.kb-lit = true; kb-timer.restart(); }
     keys := FocusScope {
+        capture-key-pressed(e) => {
+            // Present, wherever the keyboard is: a text field or a divider would take the Enter.
+            if ((e.modifiers.control || e.modifiers.meta) && e.text == Key.Return && !root.overlay-open && !root.quit-asking) {
+                if (root.shortcut(e.text, true, e.modifiers.shift, e.modifiers.alt, self.has-focus)) { return accept; }
+            }
+            // Esc in the library's filter gives the keyboard back to the show. The next Esc clears the screens.
+            if (e.text == Key.Escape && root.filter-focused && !root.overlay-open && !root.drag-active && !root.quit-asking) { self.focus(); return accept; }
+            reject
+        }
         key-pressed(e) => {
             // Alt-drag: slides dropped in their own presentation are copied (see DragState.copy).
             DragState.copy = e.modifiers.alt || e.text == Key.Alt;
@@ -2184,17 +2203,18 @@ export component Workspace inherits Window {
                         }
                     }
                 }
-                if root.editing: Text { text: root.ed-readonly ? "Read-only: this file has data Church Show can't re-save exactly" : root.ed-dirty ? "Saving…" : "Saved"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; }
+                if root.editing && (!root.narrow || root.ed-dirty): Text { text: root.ed-readonly ? "Read-only: this file has data Church Show can't re-save exactly" : root.ed-dirty ? "Saving…" : "Saved"; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; }
                 if root.editing && !root.ed-readonly: Btn { y: 13px; ghost: true; icon: "history"; label: root.win-w < 1360px ? "" : "Earlier Versions"; accessible-role: button; accessible-label: "Earlier Versions"; clicked => { root.ed-revert-ask(); } }
-                if SettingsData.sync-feature: SyncPill { y: 12px; state: root.sync-state; open: root.sync-open; clicked => { root.sync-x = self.absolute-position.x; root.sync-open = !root.sync-open; } }
+                if SettingsData.sync-feature: SyncPill { y: 12px; small: root.narrow; state: root.sync-state; open: root.sync-open; clicked => { root.sync-x = self.absolute-position.x; root.sync-open = !root.sync-open; } }
                 Rectangle { horizontal-stretch: 1; }
-                if root.upd-chip != "": HeadTool { icon: "system_update_alt"; label: root.upd-chip; on: true; clicked => { root.upd-show(); } }
-                HeadTool { icon: "menu_book"; label: "Scripture"; on: ScriptureData.open; clicked => { root.open-scripture(false); } }
-                HeadTool { icon: "campaign"; label: "Alerts"; on: root.alerts-on; clicked => { root.open-menu("alerts"); } }
-                HeadTool { icon: "speaker_notes"; label: "Stage"; on: root.stage-on; clicked => { root.open-menu("stage"); } }
-                HeadTool { icon: "smartphone"; label: "Remote"; on: root.remote-on; clicked => { root.open-menu("remote"); } }
+                // (In a narrow window the mark on the profile bubble says so.)
+                if root.upd-chip != "" && !root.narrow: HeadTool { icon: "system_update_alt"; label: root.upd-chip; on: true; clicked => { root.upd-show(); } }
+                HeadTool { small: root.narrow; icon: "menu_book"; label: "Scripture"; on: ScriptureData.open; clicked => { root.open-scripture(false); } }
+                alerts-tool := HeadTool { small: root.narrow; icon: "campaign"; label: "Alerts"; on: root.alerts-on; clicked => { root.open-menu("alerts"); } }
+                HeadTool { small: root.narrow; icon: "speaker_notes"; label: "Stage"; on: root.stage-on; clicked => { root.open-menu("stage"); } }
+                HeadTool { small: root.narrow; icon: "smartphone"; label: "Remote"; on: root.remote-on; clicked => { root.open-menu("remote"); } }
                 if root.win-w >= 1200px: HeadTool { icon: "grid_view"; label: "Multiview"; on: root.mv-open; clicked => { root.open-multiview(); } }
-                HeadTool { icon: "playlist_add_check"; label: "Check"; on: root.ready-open; dot: root.ready-dot; clicked => { root.ready-check(); } }
+                HeadTool { small: root.narrow; icon: "playlist_add_check"; label: "Check"; on: root.ready-open; dot: root.ready-dot; clicked => { root.ready-check(); } }
                 // Streaming stays compact beside the main Present action (not there when Streaming software is None).
                 if root.gl-on: Rectangle {
                     y: 14px;
@@ -2243,7 +2263,7 @@ export component Workspace inherits Window {
                         alignment: center;
                         spacing: 8px;
                         Icon { name: "present_to_all"; font-size: 21px; color: root.presenting ? #25070b : Theme.brenton ? #092527 : Theme.accent-ink; }
-                        Text { text: root.presenting ? "Stop presenting" : "Present"; font-size: 14px; font-weight: 700; color: root.presenting ? #25070b : Theme.brenton ? #092527 : Theme.accent-ink; vertical-alignment: center; }
+                        Text { text: root.presenting ? (root.narrow ? "Stop" : "Stop presenting") : "Present"; font-size: 14px; font-weight: 700; color: root.presenting ? #25070b : Theme.brenton ? #092527 : Theme.accent-ink; vertical-alignment: center; }
                     }
                     pt := TouchArea { clicked => { root.present(!root.presenting); } }
                 }
@@ -2475,12 +2495,12 @@ export component Workspace inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 height: 32px;
-                                Text { text: root.title-text; color: Theme.text; font-size: 16px; font-weight: 700; overflow: elide; vertical-alignment: center; }
+                                Text { text: root.title-text; min-width: min(self.preferred-width, 180px); color: Theme.text; font-size: 16px; font-weight: 700; overflow: elide; vertical-alignment: center; }
                                 if root.title-live: LiveFlag { y: 8px; }
-                                if TeamsData.access != "": TeamToolbar {}
+                                if TeamsData.access != "" && !root.narrow: TeamToolbar {}
                                 Rectangle { horizontal-stretch: 1; }
                                 if root.is-file || root.is-presentation: Btn { ghost: true; icon: "add"; label: "Service"; clicked => { root.add-open(1, "show", self.absolute-position.x, self.absolute-position.y + self.height + 4px); } }
-                                if !root.lane-open && !root.slide-list-view && root.slides.length > 0: Slider {
+                                if !root.narrow && !root.lane-open && !root.slide-list-view && root.slides.length > 0: Slider {
                                     width: 90px;
                                     minimum: 150;
                                     maximum: 420;
@@ -2492,7 +2512,7 @@ export component Workspace inherits Window {
                                 if root.layout-switch && root.is-service && !root.lane-open: Btn {
                                     ghost: true;
                                     icon: root.item-groups ? "view_agenda" : "account_tree";
-                                    label: root.item-groups ? "Layout: Grid groups" : "Layout: Sidebar lists";
+                                    label: root.narrow ? "" : root.item-groups ? "Layout: Grid groups" : "Layout: Sidebar lists";
                                     accessible-role: button;
                                     accessible-label: "Switch service layout";
                                     clicked => { root.open-menu("service_layout"); }
@@ -2552,7 +2572,7 @@ export component Workspace inherits Window {
                                         ghost: true;
                                         icon: "tune";
                                         // Just the icon when the lanes need the room.
-                                        label: root.lane-tabs.length > 5 ? "" : "Edit Lanes…";
+                                        label: root.lane-tabs.length > 5 || root.narrow ? "" : "Edit Lanes…";
                                         accessible-role: button;
                                         accessible-label: "Edit Lanes";
                                         clicked => { root.edit-lanes(); }
@@ -3683,7 +3703,7 @@ export component Workspace inherits Window {
                                 vertical-stretch: 1;
                                 padding: 16px;
                                 Text { text: "Choose a book"; color: Theme.dim; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
-                                Text { text: "Then a chapter, then click a verse. Drag across verses, Shift-click or ⌘-click to pick several. Drag them onto a playlist, or right-click."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                                Text { text: "Then a chapter, then click a verse. Drag across verses, Shift-click or " + (SettingsData.mac ? "⌘" : "Ctrl") + "-click to pick several. Drag them onto a playlist, or right-click."; color: Theme.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
                             }
                             if root.tab == 1 && root.sc-mode != 0: vsv := ScrollView {
                                 vertical-stretch: 1;
@@ -4026,10 +4046,17 @@ export component Workspace inherits Window {
                         LayerCard { horizontal-stretch: 1; name: "Media"; on: root.lit-media; what: root.media-name; clear => { root.clear-media(); } }
                         LayerCard { horizontal-stretch: 1; name: "Audio"; on: root.lit-audio; what: root.audio-name; clear => { root.clear-audio(); } }
                     }
+                    // Black and Clear all (every screen, straight away). Above the video's controls, so they stay in one place.
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+                        ClearBtn { horizontal-stretch: 1; height: 44px; icon: "dark_mode"; label: "Black"; lit: root.lit-black; red: true; clicked => { root.go-black(); } }
+                        ClearBtn { horizontal-stretch: 1; height: 44px; icon: "close"; label: "Clear all"; danger: true; clicked => { root.clear-all(); } }
+                    }
                     // A video's controls: play/pause, play from the start, and its place (drag along the bar to move
                     // to any point). A video waiting on its first frame shows a highlighted Play.
                     if root.video-on: HorizontalLayout {
-                        padding-top: 8px;
                         spacing: 6px;
                         Btn {
                             height: 32px;
@@ -4051,6 +4078,7 @@ export component Workspace inherits Window {
                     // The video's sound: mute, and how loud (drag along the bar).
                     if root.video-on: HorizontalLayout {
                         padding-top: 4px;
+                        padding-bottom: 8px;
                         spacing: 6px;
                         Btn {
                             height: 32px;
@@ -4066,14 +4094,6 @@ export component Workspace inherits Window {
                             changed(f) => { root.video-level-set(f); }
                         }
                         Text { text: root.video-muted ? "Muted" : round(root.video-level * 100) + "%"; color: Theme.dim; font-size: 11px; vertical-alignment: center; min-width: 38px; horizontal-alignment: right; }
-                    }
-                    // Black and Clear all (every screen, straight away).
-                    HorizontalLayout {
-                        padding-top: 8px;
-                        padding-bottom: 8px;
-                        spacing: 6px;
-                        ClearBtn { horizontal-stretch: 1; height: 44px; icon: "dark_mode"; label: "Black"; lit: root.lit-black; red: true; clicked => { root.go-black(); } }
-                        ClearBtn { horizontal-stretch: 1; height: 44px; icon: "close"; label: "Clear all"; danger: true; clicked => { root.clear-all(); } }
                     }
                     if SettingsData.listen-feature: ListenBtn { on: root.listen-on; level: root.listen-level; clicked => { root.listen-toggle(); } }
                     if SettingsData.listen-feature && root.listen-card != "": ListenCard { text: root.listen-card; icon: root.listen-card-icon; show => { root.listen-card-show(); } close => { root.listen-card-close(); } }
@@ -4827,7 +4847,7 @@ export component Workspace inherits Window {
                             spacing: 1px;
                             Text { text: c.name; color: Theme.text; font-size: 12.5px; font-weight: 700; overflow: elide; }
                             if c.what != "": Text { text: c.what; color: c.lane ? Theme.accent : Theme.dim; font-size: 11.5px; overflow: elide; }
-                            if c.detail != "": Text { text: c.detail; color: Theme.faint; font-size: 10.5px; overflow: elide; }
+                            if c.detail != "": Text { text: c.detail; color: Theme.faint; font-size: 10.5px; wrap: word-wrap; }
                         }
                         if c.id != "main": VerticalLayout {
                             alignment: center;

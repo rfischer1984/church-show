@@ -8,7 +8,12 @@ export enum SyncState { up-to-date, syncing, problem, signed-out, files-left-out
 export component SyncPill inherits Rectangle {
     in property <SyncState> state;
     in property <bool> open;
+    // Just the icon, in a narrow window.
+    in property <bool> small;
     callback clicked;
+    accessible-role: button;
+    accessible-label: "Sync";
+    accessible-action-default => { root.clicked(); }
     height: 32px;
     width: sl.preferred-width + 26px;
     border-radius: self.height / 2;
@@ -23,7 +28,7 @@ export component SyncPill inherits Rectangle {
             font-size: 17px;
             color: root.state == SyncState.problem ? Theme.live : root.state == SyncState.signed-out ? Theme.faint : root.state == SyncState.syncing ? Theme.accent2 : Theme.ok;
         }
-        Text { text: "Sync"; font-size: 12.5px; font-weight: 500; color: Theme.dim; vertical-alignment: center; }
+        if !root.small: Text { text: "Sync"; font-size: 12.5px; font-weight: 500; color: Theme.dim; vertical-alignment: center; }
         Icon { name: "expand_more"; font-size: 16px; color: Theme.faint; }
     }
     st := TouchArea { clicked => { root.clicked(); } }

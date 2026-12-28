@@ -405,6 +405,13 @@ impl Workspace {
         Ok(())
     }
 
+    /// The name a team file was added with, by its code.
+    pub fn file_name(&self, code: &str) -> Option<String> {
+        let pending = self.state.pending.values().flat_map(|p| std::iter::once(&p.first).chain(&p.following)).filter_map(|e| e.body.as_ref());
+        let saved = self.state.services.values().map(|s| &s.body);
+        pending.chain(saved).find_map(|b| b.files.get(code)).map(|f| f.name.clone()).filter(|n| !n.is_empty())
+    }
+
     pub fn default_team(&self) -> Option<String> {
         if !self.state.default_to_team {
             return None;

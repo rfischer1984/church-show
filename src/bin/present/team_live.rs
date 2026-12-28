@@ -591,10 +591,12 @@ impl crate::App {
             if main_revoked || revoked_media {
                 ui.set_preview(&blank);
             }
-            for id in revoked_channels {
-                ui.set_channel_preview(&id, &blank);
+            // Not Main's: its preview is the one just blanked. A picture put here for it would never be replaced.
+            for id in revoked_channels.iter().filter(|id| *id != crate::MAIN_SCREEN) {
+                ui.set_channel_preview(id, &blank);
             }
         }
+        self.forget_main_lane_preview();
         self.redraw_all();
     }
 

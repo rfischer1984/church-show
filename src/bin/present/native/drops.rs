@@ -1012,7 +1012,8 @@ fn lane_here(state: &Rc<RefCell<State>>) -> Option<(String, String, String)> {
 pub(super) fn lane_insert(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, tile: Option<usize>, after: bool, name: &str, src: &str) {
     let Some((id, key, lane)) = lane_here(state) else { return };
     let entry = Entry::new(name, src);
-    services::change(ui, ws, state, &format!("op:{id}"), "Added to the lane", |l| {
+    let said = format!("Added “{name}” to “{}”", super::playlists::pl_label(&format!("{id}#{key}@{lane}")));
+    services::change(ui, ws, state, &format!("op:{id}"), &said, |l| {
         let Some(t) = tile else { return l.lane_add(&key, &lane, entry) };
         l.edit_lane(&key, &lane, |x| {
             let at = (t + usize::from(after)).min(x.items.len());

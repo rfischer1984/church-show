@@ -46,6 +46,8 @@ pub struct Channel {
     followed: (String, u64),
     /// What the media picture is (path), so new video frames don't restart the fade.
     media_key: Option<String>,
+    /// The picture or video of its own slides or lane that is up (its file). None while it follows Main.
+    own_media: Option<std::path::PathBuf>,
     /// Pictures/video allowed for what's showing (the look of the item it came from).
     media_allowed: bool,
     /// When the main show's change started: a fade begun for it runs on the same
@@ -109,6 +111,7 @@ impl Channel {
             look,
             followed: (String::new(), u64::MAX),
             media_key: None,
+            own_media: None,
             media_off: false,
             next_start: None,
             alert: None,
@@ -266,6 +269,7 @@ impl Channel {
                 self.media_off = false;
             }
             self.media_key = key;
+            self.own_media = None;
         }
         self.next_start = None;
         self.index = index;
@@ -329,6 +333,7 @@ impl Channel {
     pub(crate) fn clear_cue_media(&mut self) {
         self.media = None;
         self.media_key = None;
+        self.own_media = None;
     }
 
     pub(crate) fn playing_media_cue(&self) -> bool {
@@ -392,6 +397,7 @@ impl Channel {
                 };
                 if let Some(p) = pic {
                     self.media = Some((p, m.scale));
+                    self.own_media = Some(path.clone());
                     self.media_off = false;
                 }
             }
@@ -420,6 +426,29 @@ impl Channel {
         self.media.is_some() && !self.media_off
     }
 
+    /// The slide this screen is on is a picture or video by itself (no words).
+    fn on_picture(&self) -> bool {
+        let Some(media) = self.slides.get(self.index).filter(|s| s.scene.is_none()).and_then(|s| s.media.as_ref()) else { return false };
+        // Following Main: a picture shown from the library since then took its place.
+        media.kind != MediaKind::Audio
+            && self.media_key.as_ref().is_none_or(|k| !self.follow || media.path.as_ref().is_some_and(|p| p.display().to_string() == *k))
+    }
+
+    /// Where this screen is, for the slide counter: a picture by itself counts, like a slide with words.
+    fn place(&self) -> Option<usize> {
+        if self.on_picture() && (self.shown.is_some() || self.media.is_some()) { Some(self.index) } else { self.shown }
+    }
+
+    /// The slide at `place` was cleared. Words cleared earlier don't count once a picture is up.
+    fn place_cleared(&self) -> bool {
+        self.cleared && (!self.on_picture() || self.media_off)
+    }
+
+    /// The slide to mark as up in the workspace.
+    pub fn place_up(&self) -> Option<usize> {
+        self.place().filter(|_| !self.black && !self.place_cleared())
+    }
+
     /// A slide is up (not cleared).
     pub fn slide_up(&self) -> bool {
         self.shown.is_some() && !self.cleared
@@ -432,7 +461,7 @@ impl Channel {
 
     pub fn cmd(&mut self, c: Cmd, renderer: &mut Renderer) {
         let last = self.slides.len().saturating_sub(1);
-        let showing = !self.cleared && !self.black && self.shown.is_some();
+        let showing = !self.place_cleared() && !self.black && self.shown.is_some();
         match c {
             Cmd::Next => self.go(if showing { (self.index + 1).min(last) } else { self.index }, renderer),
             Cmd::Prev => self.go(if showing { self.index.saturating_sub(1) } else { self.index }, renderer),
@@ -579,9 +608,12 @@ impl Channel {
             "item": self.slides.get(self.index).map(|s| s.item),
             "shown": self.shown,
             "cleared": self.cleared,
+            "at": self.place(),
+            "at_cleared": self.place_cleared(),
             "black": self.black,
             "follow": self.follow,
             "media": self.media.is_some() && !self.media_off,
+            "media_name": self.own_media.as_deref().or(self.media_key.as_deref().map(std::path::Path::new)).map(crate::teams::media_name),
             "media_hidden": self.media.is_some() && self.media_off,
         })
     }
@@ -593,6 +625,58 @@ mod tests {
 
     fn screen(id: &str) -> Channel {
         Channel::new(id, id, 0.0, true, crate::settings::ScreenLook::default())
+    }
+
+    /// Words, then two pictures by themselves.
+    fn words_then_pictures() -> Channel {
+        let mut c = screen("left");
+        c.follow = false;
+        let picture = |name: &str| {
+            let mut s = deck::load(&format!("media:{name}")).unwrap().2.remove(0);
+            s.item = 1;
+            s
+        };
+        let dir = std::env::temp_dir().join(format!("churchshow-place-{}", churchshow::doc::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let files: Vec<String> = ["a.png", "b.png"].iter().map(|n| {
+            let p = dir.join(n);
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 0, 0, 255])).save(&p).unwrap();
+            p.display().to_string()
+        }).collect();
+        let mut words = picture(&files[0]);
+        words.scene = Some(churchshow::scene::Scene::blank());
+        words.media = None;
+        c.slides = vec![words, picture(&files[0]), picture(&files[1])];
+        c
+    }
+
+    #[test]
+    fn next_walks_through_pictures_and_the_counter_follows() {
+        let mut r = Renderer::new();
+        let mut c = words_then_pictures();
+        c.go(0, &mut r);
+        for want in [1, 2, 2] {
+            c.cmd(Cmd::Next, &mut r);
+            assert_eq!((c.index, c.place(), c.place_cleared(), c.place_up()), (want, Some(want), false, Some(want)));
+        }
+        c.cmd(Cmd::ClearAll, &mut r);
+        assert_eq!((c.place_cleared(), c.place_up()), (true, None), "cleared by hand");
+        c.cmd(Cmd::Next, &mut r);
+        assert_eq!((c.index, c.place_up()), (2, Some(2)), "Next brings the cleared picture back first");
+    }
+
+    #[test]
+    fn a_screen_following_main_is_on_the_picture_main_went_to() {
+        let mut r = Renderer::new();
+        let slides = words_then_pictures().slides;
+        let path = slides[1].media.as_ref().unwrap().path.clone().unwrap();
+        let pic = (path.display().to_string(), r.images.get(&path).unwrap(), Default::default());
+        let mut c = screen("stream");
+        let sync = |c: &mut Channel, index, media| c.sync("op:x", 1, &slides, "", Some(0), index, false, false, media, Default::default(), Instant::now());
+        sync(&mut c, 1, Some(pic.clone()));
+        assert_eq!(c.place_up(), Some(1), "not the words shown before it");
+        sync(&mut c, 2, Some(pic));
+        assert_eq!(c.place_up(), Some(0), "another picture is up over the words");
     }
 
     #[test]

@@ -518,7 +518,7 @@ fn live(ui: &Arc<Ui>) -> Value {
     json!({
         "screens_on": s["output"].as_bool() == Some(true),
         "showing": s["title"], "service": service, "item": item,
-        "slide": s["shown"].as_u64().map(|n| n + 1), "slides": s["count"],
+        "slide": s["at"].as_u64().map(|n| n + 1), "slides": s["count"],
         "words": if s["cleared"].as_bool() == Some(true) { None } else { words },
         "words_cleared": s["cleared"], "black": s["black"],
         "media": s["media"]["name"], "audio": s["audio"],

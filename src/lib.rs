@@ -1,5 +1,15 @@
 //! Church Show: presentation software for churches and events.
 
+// What the app writes goes to its log file: each line starts with the date and time.
+#[allow(unused_macros)]
+macro_rules! println {
+    ($($t:tt)*) => { std::println!("{} {}", $crate::platform::log_time(), format_args!($($t)*)) };
+}
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($t:tt)*) => { std::eprintln!("{} {}", $crate::platform::log_time(), format_args!($($t)*)) };
+}
+
 pub mod bible;
 pub mod hear;
 pub mod doc;

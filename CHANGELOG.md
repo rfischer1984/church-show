@@ -4,6 +4,36 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.1 alpha — 2026-12-27
+
+- New: Deleting a service that is on your screens now says so first, and that the screens will go blank.
+- Improved: Only one copy of Church Show runs at a time. Starting it again brings the open window to the front.
+- Improved: Next and Previous now scroll the service to the slide they go to.
+- Improved: Ctrl+Enter (⌘Return on Mac) starts and stops Present from anywhere in the main window, also while you type in Filter Library. Esc in Filter Library gives the keyboard back to the show.
+- Improved: Black and Clear all stay in one place. The video controls now open below them.
+- Improved: In a window half a screen wide, the service's name, the lane tabs and the Present button all fit.
+- Improved: The message after you add something to a lane names the lane and the section.
+- Improved: The screen menu now says an NDI screen isn't presenting while Present is off, as Multiview does. Only a blank picture goes out over NDI then.
+- Improved: On Windows, the window stays clear of the taskbar and opens maximized if you left it that way. The menus follow the dark look.
+- Improved: The log file now has the date and time on every line.
+- Fixed an issue where the Now preview went black and stayed black after you deleted a service whose slide you had edited.
+- Fixed an issue where the slide counter and the highlight stayed on an earlier slide when Next went to a picture or video in another group.
+- Fixed an issue where Next stayed on the same picture after you cleared a slide and then showed a picture.
+- Fixed an issue where SLIDE CLEARED and an earlier song's name stayed on after a picture or video was shown.
+- Fixed an issue where Multiview said "Nothing showing" under a screen that showed a picture.
+- Fixed an issue where the live pane named the service and Main's picture while a lane was playing.
+- Fixed an issue where a slide still said "On screen" after Clear all.
+- Fixed an issue where the main window and Stage could show different slides as next.
+- Fixed an issue where the keyboard stopped working for the show after you dragged a panel's divider or switched libraries.
+- Fixed an issue where a deleted service left an empty outline in the middle of the window.
+- Fixed an issue where pictures in a team service showed a long code instead of their name.
+- Fixed an issue where the Alerts menu opened away from its button.
+- Fixed an issue where Multiview opened behind the main window.
+- Fixed an issue where a page in Settings opened already scrolled down, and where Template looked empty when there were no templates.
+- Fixed an issue on Windows where Church Show could crash while closing after Multiview had been open.
+- Fixed an issue on Windows where some menus and help used Mac names, such as Finder and ⌘.
+- Fixed an issue on Windows where showing a file in its folder could open the wrong folder when the path had a space in it.
+
 ## 0.89.0 alpha — 2026-12-27
 
 - New: Every section of a service now shows in the service, even an empty one. An empty section has a box to drop things in, and it lights up when you're over it.

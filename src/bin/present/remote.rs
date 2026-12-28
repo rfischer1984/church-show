@@ -62,6 +62,8 @@ pub struct Live {
     /// Slide on the slide layer (None when nothing has been shown yet).
     pub shown: Option<usize>,
     pub slide_cleared: bool,
+    /// The slide Next puts up (the same one again after clearing).
+    pub next: usize,
     pub black: bool,
     pub media: Option<String>,
     pub media_is_video: bool,

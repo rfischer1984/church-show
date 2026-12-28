@@ -577,7 +577,7 @@ fn ensure_room(dir: &Path, need: u64) -> Result<()> {
     room(churchshow::platform::free_space(dir), need)
 }
 fn room(free: Option<u64>, need: u64) -> Result<()> {
-    ensure!(free.is_none_or(|f| f >= need.saturating_add(KEEP_FREE)), "There isn't enough free space on this computer to open this project. Delete files you don't need, or empty the Trash, then try again.");
+    ensure!(free.is_none_or(|f| f >= need.saturating_add(KEEP_FREE)), "There isn't enough free space on this computer to open this project. Delete files you don't need, or empty the {}, then try again.", if cfg!(windows) { "Recycle Bin" } else { "Trash" });
     Ok(())
 }
 /// Unpacks one file, which has to be exactly as long as the project says it is.

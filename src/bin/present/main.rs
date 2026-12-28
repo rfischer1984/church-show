@@ -24,12 +24,24 @@
 //!   A                   stop audio
 //!   B                   black (toggle)      Esc         clear all
 //!   F                   toggle output fullscreen        Q quit
+
+// What the app writes goes to its log file: each line starts with the date and time.
+#[allow(unused_macros)]
+macro_rules! println {
+    ($($t:tt)*) => { std::println!("{} {}", churchshow::platform::log_time(), format_args!($($t)*)) };
+}
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($t:tt)*) => { std::eprintln!("{} {}", churchshow::platform::log_time(), format_args!($($t)*)) };
+}
+
 mod alerts;
 mod assistant;
 mod cover;
 mod readiness;
 mod quickactions;
 mod livesession;
+mod onecopy;
 mod safestart;
 mod applanes;
 mod apploops;
@@ -181,6 +193,8 @@ impl Fade {
 
 /// What's on the media layer.
 struct MediaLayer {
+    /// The file's name, as people know it.
+    label: String,
     r: MediaRef,
     image: Option<Arc<Image>>,
     #[cfg(any(target_os = "macos", windows))]
@@ -199,7 +213,7 @@ impl MediaLayer {
     }
 
     fn name(&self) -> String {
-        self.r.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.label.clone()
     }
 }
 
@@ -246,6 +260,8 @@ pub enum Ev {
     TeamApplyLive,
     /// An AI assistant changed a service: the lists are filled again and the status line says what changed.
     AssistantChanged(String),
+    /// Church Show was started again: this window comes to the front.
+    ComeForward,
     /// After a safe start: the operator turned on what was left off.
     SafeStartResume,
     /// Open a playlist and show item `item` (from another computer on the network).
@@ -475,6 +491,8 @@ pub struct App {
     /// The slide whose scene is on the slide layer.
     shown: Option<usize>,
     slide_cleared: bool,
+    /// Goes up with each Next or Previous, so the workspace scrolls to the slide.
+    steps: u64,
     black: bool,
     paused: bool,
     /// The video is paused only because nothing shows it (not presenting); presenting plays it again.
@@ -634,6 +652,7 @@ impl App {
             MediaKind::Image => {
                 let image = self.renderer.images.get(&path);
                 self.media = Some(MediaLayer {
+                    label: teams::media_name(&path),
                     r,
                     image,
                     #[cfg(any(target_os = "macos", windows))]
@@ -654,7 +673,7 @@ impl App {
                                 self.audio_paused = false;
                                 self.audio_fade = None;
                                 self.audio_path = Some(path.clone());
-                                self.audio_name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
+                                self.audio_name = Path::new(&teams::media_name(&path)).file_stem().map(|n| n.to_string_lossy().into_owned());
                                 return;
                             }
                             self.video_muted = false;
@@ -664,7 +683,7 @@ impl App {
                                 v.set_paused(true);
                                 self.paused = true;
                             }
-                            self.media = Some(MediaLayer { r, image: None, video: Some(v), generation });
+                            self.media = Some(MediaLayer { label: teams::media_name(&path), r, image: None, video: Some(v), generation });
                             self.held = false;
                             self.hold_video();
                         }
@@ -826,7 +845,10 @@ impl App {
 
     fn cmd_inner(&mut self, c: Cmd) {
         let last = self.slides.len().saturating_sub(1);
-        let showing = !self.slide_cleared && !self.black;
+        if matches!(c, Cmd::Next | Cmd::Prev | Cmd::NextItem | Cmd::PrevItem) {
+            self.steps += 1;
+        }
+        let showing = !self.place_cleared() && !self.black;
         match c {
             Cmd::Next if showing && self.index >= last && self.unplanned.as_ref().is_some_and(|u| u.0 == self.src) => self.resume(),
             Cmd::Next => self.go(if showing { (self.index + 1).min(last) } else { self.index }),
@@ -1148,6 +1170,9 @@ impl App {
             "main_window": self.settings.lock().unwrap().main_window,
             "status": self.status(),
         });
+        // The slide the show is on, also when it's only a picture, and whether that one is cleared.
+        v["at"] = self.place().into();
+        v["at_cleared"] = self.place_cleared().into();
         // The audio playing: paused, fading out, and its place (kept apart: one json! this big hits the macro's depth).
         v["video_sound"] = serde_json::json!({ "level": (self.video_level * 100.0).round() as u8, "muted": self.video_muted });
         v["audio_state"] = serde_json::json!({
@@ -1176,6 +1201,7 @@ impl App {
             index: self.index,
             item: self.slides.get(self.index).map(|s| s.item),
             shown: self.shown,
+            next: self.next_index(),
             slide_cleared: self.slide_cleared,
             black: self.black,
             media: self.media.as_ref().map(|m| m.name()),
@@ -1192,13 +1218,18 @@ impl App {
         });
     }
 
+    /// The slide Next puts up: the one after this one, or this one again after clearing.
+    fn next_index(&self) -> usize {
+        if self.place_cleared() || self.black { self.index } else { self.index + 1 }
+    }
+
     fn stage_view(&self) -> stage::StageView {
         let showing = !self.black && !self.slide_cleared;
         let cur = self.shown.filter(|_| showing).and_then(|i| self.slides.get(i));
         // An item marked "Don't show on stage" leaves its words off the Stage screen.
         let hidden = |s: &Slide| self.item_nostage.get(s.item).copied().unwrap_or(false);
         let cur = cur.filter(|s| !hidden(s));
-        let next = self.slides.get(self.index + 1).filter(|s| !hidden(s)).map(|s| s.text.clone()).unwrap_or_default();
+        let next = self.slides.get(self.next_index()).filter(|s| !hidden(s)).map(|s| s.text.clone()).unwrap_or_default();
         let item = self
             .slides
             .get(self.index)
@@ -1208,8 +1239,11 @@ impl App {
         let info = if self.black {
             "BLACK".to_string()
         } else {
-            match cur {
-                Some(c) => format!("{item}{}/{}  {}", self.shown.unwrap() + 1, self.slides.len(), c.group),
+            match self.place().filter(|i| !self.place_cleared() && self.slides.get(*i).is_some_and(|s| !hidden(s))) {
+                Some(i) => {
+                    let group = cur.filter(|_| self.shown == Some(i)).map(|c| c.group.as_str()).unwrap_or_default();
+                    format!("{item}{}/{}  {group}", i + 1, self.slides.len()).trim_end().to_string()
+                }
                 None => format!("{item}CLEAR"),
             }
         };
@@ -1356,6 +1390,34 @@ impl App {
     /// trivia stays a slide.
     fn trivia_slide(&self, i: usize) -> bool {
         self.raw_slides.get(i).is_some_and(|s| deck::video_trivia(s, &self.src).is_some())
+    }
+
+    /// The slide Main is on is a picture or video by itself (no words). The words that were up stay `shown`.
+    fn on_picture(&self) -> Option<&Path> {
+        let s = self.raw_slides.get(self.index).filter(|s| s.scene.is_none())?;
+        let path = s.media.as_ref().filter(|m| m.kind != MediaKind::Audio)?.path.as_deref()?;
+        // A picture shown from the library since then took its place.
+        self.media.as_ref().is_none_or(|m| m.r.path.as_deref() == Some(path)).then_some(path)
+    }
+
+    /// The picture Main is on was taken off with Media or Clear all.
+    fn picture_hidden(&self) -> bool {
+        self.on_picture().is_some_and(|p| self.media_hidden.as_ref().is_some_and(|m| m.r.path.as_deref() == Some(p)))
+    }
+
+    /// Where the show is, for the slide counter: a picture by itself counts, like a slide with words.
+    fn place(&self) -> Option<usize> {
+        if self.on_picture().is_some() { Some(self.index) } else { self.shown }
+    }
+
+    /// The slide at `place` was cleared. Words cleared earlier don't count once a picture is up.
+    fn place_cleared(&self) -> bool {
+        self.slide_cleared && (self.on_picture().is_none() || self.picture_hidden())
+    }
+
+    /// The slide to mark as up in the workspace.
+    fn place_up(&self) -> Option<usize> {
+        if self.on_picture().is_some() && self.media.is_some() { Some(self.index) } else { self.visible_slide() }
     }
 
     /// Video-style trivia is up on Main.
@@ -1929,6 +1991,7 @@ impl App {
     /// shutdown), it's told yes and ends the app itself; winit's exit isn't used then,
     /// since stopping NSApp could end AppKit's wait for the answer early.
     fn quit_now(&mut self, el: &ActiveEventLoop) {
+        onecopy::closing();
         livesession::clean_exit();
         safestart::started_fine();
         // A downloaded update waiting for quit goes in now.
@@ -1953,6 +2016,15 @@ impl App {
         self.publish();
     }
 
+    /// The main screen shows Main itself again, so its preview does too. A lane's picture left there would cover
+    /// Main's until Church Show is restarted.
+    fn forget_main_lane_preview(&mut self) {
+        self.last_main_lane_preview = None;
+        if let Some(ui) = &self.ui {
+            ui.forget_channel_preview(MAIN_SCREEN);
+        }
+    }
+
     /// The main screen gets a channel ("main") only while it is in a lane (Settings → Lanes): it
     /// shows Main itself until the lane plays. Made again when its look changes.
     fn sync_main_channel(&mut self) {
@@ -1961,6 +2033,9 @@ impl App {
             st.screens_here().first().filter(|m| !m.lane.is_empty()).map(|m| (m.name.clone(), st.main_look.clone()))
         };
         let had = self.channels.iter().any(|c| c.id == MAIN_SCREEN);
+        if had && main_lane.is_none() {
+            self.forget_main_lane_preview();
+        }
         self.channels.retain(|c| c.id != MAIN_SCREEN || main_lane.as_ref().is_some_and(|(_, look)| *look == c.look));
         if had && main_lane.is_none() {
             // Out of every lane: the main window draws Main again.
@@ -2235,8 +2310,8 @@ impl App {
                 // Not presenting: the main screen's lane only feeds the live preview (a few times a second).
                 let held = self.channels[ci].is_held();
                 if !self.lanes.has(MAIN_SCREEN) && !held {
-                    if self.last_main_lane_preview.take().is_some() && let Some(ui) = &ui {
-                        ui.forget_channel_preview(MAIN_SCREEN);
+                    if self.last_main_lane_preview.is_some() {
+                        self.forget_main_lane_preview();
                     }
                     continue;
                 }
@@ -2580,12 +2655,19 @@ impl ApplicationHandler<Ev> for App {
                 self.item_routes.clear(); self.item_nostage.clear();
                 self.update_remote_slides();
                 self.channels.clear(); self.last_synced.0 = 0;
+                self.forget_main_lane_preview();
                 self.lanes.reset(); self.lane_sig = None; self.lane_section = None; self.vmix_reset();
                 self.compute_routes(); self.publish();
             }
             // The web workspace has no question for it: the phone's request runs out.
             Ev::PhoneAsk { .. } => {}
             Ev::AssistantChanged(_) => {}
+            Ev::ComeForward => {
+                if let Some(w) = &self.workspace {
+                    w.window.set_minimized(false);
+                    w.window.focus_window();
+                }
+            }
             Ev::RemoteMoved(url) => {
                 if let Some((old, pin)) = &mut self.remote_info {
                     *old = url.clone();
@@ -2968,7 +3050,8 @@ fn log_to_file() {
         let _ = SetStdHandle(STD_OUTPUT_HANDLE, HANDLE(f.into_raw_handle()));
         let _ = SetStdHandle(STD_ERROR_HANDLE, HANDLE(f2.into_raw_handle()));
     }
-    println!("\n--- Church Show {} started ---", churchshow::version_label());
+    std::println!();
+    println!("--- Church Show {} started ---", churchshow::version_label());
 }
 
 /// The same items in the same order (each item by its source and its slides' ids).
@@ -3003,6 +3086,24 @@ fn follow_slide(old: &[deck::Slide], index: usize, fresh: &[deck::Slide]) -> Opt
     range.get(offset.min(range.len().saturating_sub(1))).copied()
 }
 
+/// A file from Explorer or Finder that opens in the workspace (a presentation or a project).
+fn opens_in_workspace(arg: &str) -> bool {
+    churchshow::doc::is_native_path(Path::new(arg)) || arg.to_ascii_lowercase().ends_with(".finn")
+}
+
+/// Church Show is open but doesn't answer: says what to do.
+fn already_open() {
+    let text = "Church Show is already open, but it isn't answering.\n\nWait a moment and look for its window. If it still doesn't answer, close it in Task Manager, then start Church Show again.";
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_SETFOREGROUND, MessageBoxW};
+        use windows::core::HSTRING;
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Church Show"), MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+    #[cfg(not(windows))]
+    eprintln!("{}", text.replace("Task Manager", "Activity Monitor"));
+}
+
 fn main() -> anyhow::Result<()> {
     // The AI assistant helper (Claude, ChatGPT): talks MCP on stdin/stdout to the Church Show that is open.
     // Nothing else of the app starts (no settings, no safe-start note, no window).
@@ -3013,6 +3114,20 @@ fn main() -> anyhow::Result<()> {
     // First start after the rename from OpenPresenter: move the old folders over
     // (before anything reads settings or the library).
     let moved = churchshow::platform::move_old_folders();
+    // Already open: that window comes to the front, with any files this start was given, and this one ends. (Not for
+    // the starts that only answer something and end, or run without a window.)
+    let quiet = ["--list-screens", "--snapshot", "--no-window"];
+    if !std::env::args().any(|a| quiet.contains(&a.as_str())) {
+        let given: Vec<PathBuf> = std::env::args().skip(1).filter(|a| opens_in_workspace(a)).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
+        match onecopy::start(&given) {
+            onecopy::Start::First => {}
+            onecopy::Start::Handed => return Ok(()),
+            onecopy::Start::Stuck => {
+                already_open();
+                return Ok(());
+            }
+        }
+    }
     // What the last run left open, if it didn't quit normally (read before this run notes its own).
     let _ = livesession::left_behind();
     // The last start ended in its first 30 seconds: this one leaves off what starts by itself.
@@ -3084,7 +3199,7 @@ fn main() -> anyhow::Result<()> {
                 snapshot = Some((dir, Instant::now(), 0));
             }
             // A .bcog opened from Explorer/Finder: show it in the workspace (like a drop).
-            _ if churchshow::doc::is_native_path(Path::new(a)) || a.to_ascii_lowercase().ends_with(".finn") => opened.push(PathBuf::from(a)),
+            _ if opens_in_workspace(a) => opened.push(PathBuf::from(a)),
             _ => file = Some(a.clone()),
         }
     }
@@ -3096,7 +3211,7 @@ fn main() -> anyhow::Result<()> {
             fn resumed(&mut self, el: &ActiveEventLoop) {
                 for (i, m) in el.available_monitors().enumerate() {
                     let s = m.size();
-                    println!("{i}: {} {}x{}", m.name().unwrap_or_default(), s.width, s.height);
+                    std::println!("{i}: {} {}x{}", m.name().unwrap_or_default(), s.width, s.height);
                 }
                 el.exit();
             }
@@ -3207,6 +3322,14 @@ fn main() -> anyhow::Result<()> {
             Err(e) => eprintln!("warning: couldn't check for unused service clips: {e}"),
         });
         // Double-clicked .bcog files (and files dropped on the Dock icon) come in like a Finder drop.
+        // Church Show started again while it's open: the same, and the window comes to the front.
+        let (again, front) = (ui.clone(), proxy.clone());
+        onecopy::on_second_start(Box::new(move |files| {
+            if !files.is_empty() {
+                again.import_dropped(files);
+            }
+            let _ = front.send_event(Ev::ComeForward);
+        }));
         let opener = ui.clone();
         open_files::install(Box::new(move |paths| opener.import_dropped(paths)));
         if !opened.is_empty() {
@@ -3288,6 +3411,7 @@ fn main() -> anyhow::Result<()> {
         index: 0,
         shown: None,
         slide_cleared: false,
+        steps: 0,
         black: false,
         paused: false,
         held: false,

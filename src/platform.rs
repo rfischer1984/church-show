@@ -31,6 +31,11 @@ pub fn app_dir() -> PathBuf {
     app_dir_named(APP_NAME)
 }
 
+/// The date and time at the start of a line in the log.
+pub fn log_time() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
 /// Where logs go: ~/Library/Logs/Church Show or %LOCALAPPDATA%\Church Show\Logs.
 pub fn logs_dir() -> PathBuf {
     #[cfg(windows)]
@@ -294,7 +299,11 @@ pub fn choose_folder(prompt: &str) -> Option<PathBuf> {
 /// Shows a file selected in Finder / Explorer.
 pub fn reveal(path: &Path) {
     #[cfg(windows)]
-    let _ = quiet("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+    {
+        // Explorer reads its command line itself: only the path goes in quotes, or a path with spaces opens Documents.
+        use std::os::windows::process::CommandExt;
+        let _ = quiet("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display().to_string().replace('/', "\\"))).spawn();
+    }
     #[cfg(not(windows))]
     let _ = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
 }

@@ -972,6 +972,13 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
         g.on_pick_library(move |index| {
             if let Some(ws) = weak.upgrade() {
                 pick_library(&ui, &ws, &state, index);
+                // The keyboard goes back to the show, not to the picker or the filter under it.
+                let weak = ws.as_weak();
+                slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+                    if let Some(ws) = weak.upgrade() {
+                        ws.invoke_take_keys();
+                    }
+                });
             }
         });
     }

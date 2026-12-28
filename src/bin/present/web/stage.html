@@ -76,7 +76,7 @@ function render() {
   const onStage = (s) => s && !(live.nostage_items || []).includes(s.item) ? s : null;
   const cur = onStage(showing ? slides[live.shown] : null);
   fit($("cur"), cur ? cur.text : "", 16);
-  fit($("next"), onStage(slides[live.index + 1])?.text ?? "", 8);
+  fit($("next"), onStage(slides[live.next ?? live.index + 1])?.text ?? "", 8);
   $("notes").textContent = cur?.notes || "";
   const item = live.item !== null && live.items.length > 1 ? live.items[live.item] + " · " : "";
   $("info").textContent = item + (live.black ? "BLACK" : cur ? (live.shown + 1) + "/" + slides.length + "  " + (cur.group || "") : "CLEAR");

@@ -233,7 +233,7 @@ const TAKEN: &[(&str, &str)] = &[
     ("Ctrl+Shift+N", "New Service"),
     ("Ctrl+I", "Import Presentation"),
     ("Ctrl+Shift+I", "Import Media"),
-    ("Ctrl+Shift+R", "Show in Finder"),
+    ("Ctrl+Shift+R", crate::menu::FILE_BROWSER),
     ("Ctrl+W", "Close Panel"),
     ("Ctrl+O", "Open Project"),
     ("Ctrl+S", "Save"),

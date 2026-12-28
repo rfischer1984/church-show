@@ -243,8 +243,7 @@ pub(super) fn fill(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, reload: 
                 state.borrow_mut().current = None;
                 ws.set_selected_src("".into());
                 ws.set_title_text("Choose a presentation or playlist".into());
-                super::screens::clear_lanes(ws);
-                ws.set_slides(ModelRc::new(VecModel::<super::SlideCard>::default()));
+                super::empty_slides(ws, state);
             }
         },
     }
@@ -341,6 +340,31 @@ fn update_item(v: &crate::updates::View) -> Option<String> {
 pub(super) fn ask(ws: &Workspace, text: &str, ok: &str, then: impl FnOnce(&Workspace) + 'static) {
     ask_with(ws, text, ok, None, then);
 }
+/// Whether the audience sees something from one of these services or playlists (`s`: the app's state), a lane's
+/// item too.
+fn on_the_screens(s: &serde_json::Value, ids: &[String]) -> bool {
+    let up = |t: &serde_json::Value| {
+        let from = t["src"].as_str().and_then(|x| x.strip_prefix("op:").or_else(|| x.strip_prefix("lane:"))).is_some_and(|x| ids.iter().any(|id| crate::oplist::split_key(x).0 == id));
+        from && t["at"].as_u64().is_some() && t["at_cleared"].as_bool() != Some(true) && t["black"].as_bool() != Some(true)
+    };
+    s["output"].as_bool() == Some(true) && (up(s) || up(&s["main_channel"]) || s["channels"].as_array().into_iter().flatten().any(up))
+}
+
+#[cfg(test)]
+mod live_tests {
+    use serde_json::json;
+
+    #[test]
+    fn deleting_asks_differently_when_the_service_is_on_the_screens() {
+        let on = |s: serde_json::Value| super::on_the_screens(&s, &["svc".into()]);
+        assert!(on(json!({"output": true, "src": "op:svc", "at": 2, "at_cleared": false})));
+        assert!(on(json!({"output": true, "src": "op:other", "at": 0, "channels": [{"src": "lane:svc#pre@screen:left", "at": 0}]})), "only in a lane");
+        assert!(!on(json!({"output": false, "src": "op:svc", "at": 2})), "Present is off");
+        assert!(!on(json!({"output": true, "src": "op:svc", "at": 2, "at_cleared": true})), "cleared");
+        assert!(!on(json!({"output": true, "src": "op:svc2", "at": 2})), "another service");
+    }
+}
+
 /// `ask` with a third button (`alt`: its label and what it does) that leaves the question open.
 pub(super) fn ask_with(ws: &Workspace, text: &str, ok: &str, alt: Option<(&str, Rc<dyn Fn(&Workspace)>)>, then: impl FnOnce(&Workspace) + 'static) {
     if !ws.get_ask_text().is_empty() {
@@ -731,7 +755,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                             Err(e) => super::fail(ws, e.to_string()),
                         }),
                         line(),
-                        item("Show in Finder", move |_: &Workspace| churchshow::platform::reveal(std::path::Path::new(&path))),
+                        item(crate::menu::FILE_BROWSER, move |_: &Workspace| churchshow::platform::reveal(std::path::Path::new(&path))),
                     ]
                     .into_iter()
                     .chain(crate::sharedsync::is_shared(std::path::Path::new(which.as_str())).then(|| {
@@ -987,7 +1011,8 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
             let (ui, state) = (ui.clone(), state.clone());
             return vec![item(&format!("Delete {n} Playlists"), move |ws: &Workspace| {
                 let (ui, state, names) = (ui.clone(), state.clone(), names.clone());
-                ask(ws, &format!("Delete {n} playlists?"), "Delete", move |ws| {
+                let live = if on_the_screens(&ui.native_state(), &names) { "One of these is on the screens now. If you delete it, the screens go blank.\n" } else { "" };
+                ask(ws, &format!("{live}Delete {n} playlists?"), "Delete", move |ws| {
                     for l in &names {
                         if let Err(e) = ui.native_playlist_change("delete", serde_json::json!({ "playlist": l })) {
                             super::fail(ws, e.to_string());
@@ -1072,7 +1097,14 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
             out.push(
                 item(if what == "service" { "Delete Service" } else { "Delete Playlist" }, move |ws: &Workspace| {
                     let l3 = l2.clone();
-                    ask(ws, &format!("Delete the {what2} “{label}”? The presentations in it are not deleted."), "Delete", move |ws| {
+                    let live = on_the_screens(&ui2.native_state(), std::slice::from_ref(&l3));
+                    let text = if live {
+                        format!("“{label}” is on the screens now. If you delete it, the screens go blank.\nDelete the {what2} “{label}”? The presentations in it are not deleted.")
+                    } else {
+                        format!("Delete the {what2} “{label}”? The presentations in it are not deleted.")
+                    };
+                    let (ui2, state2) = (ui2.clone(), state2.clone());
+                    ask(ws, &text, "Delete", move |ws| {
                         match ui2.native_playlist_change("delete", serde_json::json!({ "playlist": l3 })) {
                             Ok(()) => {
                                 if state2.borrow().current.as_deref() == Some(&format!("op:{l3}")) {
@@ -1129,7 +1161,7 @@ pub(super) fn entry_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, sr
     }
     {
         let p1 = path.clone();
-        items.push(item("Show in Finder", move |_: &Workspace| churchshow::platform::reveal(std::path::Path::new(&p1))));
+        items.push(item(crate::menu::FILE_BROWSER, move |_: &Workspace| churchshow::platform::reveal(std::path::Path::new(&p1))));
     }
     if own {
         items.push(line());

@@ -1,6 +1,6 @@
 [package]
 name = "churchshow"
-version = "0.89.0"
+version = "0.89.1"
 edition = "2024"
 description = "Presentation software for churches and events"
 license = "GPL-3.0-or-later"
@@ -72,6 +72,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
+    # Dark menus, and keeping the window clear of the taskbar.
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
     "Win32_System_Variant",
     # The file and folder pickers (Windows' own Open dialog).
     "Win32_UI_Shell",

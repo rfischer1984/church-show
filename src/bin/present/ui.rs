@@ -1882,7 +1882,7 @@ impl Ui {
                 "seconds": s.transition,
                 "media": s.media.as_ref().filter(|m| m.path.is_some()).map(|m| serde_json::json!({
                     "kind": churchshow::doc::kind_name(m.kind),
-                    "name": m.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+                    "name": m.path.as_deref().map(crate::teams::media_name),
                 })),
             })).collect::<Vec<_>>(),
         }))
@@ -4031,7 +4031,7 @@ impl Ui {
                     } else {
                         match self.peer_request(&id, "POST", &path, pin.as_deref()) {
                             Ok((204 | 200, _)) => json(&serde_json::json!({})),
-                            Ok((401, _)) => error(401, "That computer needs its remote PIN (shown under Remote on that Mac)."),
+                            Ok((401, _)) => error(401, "That computer needs its remote PIN (shown under Remote on that computer)."),
                             Ok((429, _)) => error(429, "Too many wrong PINs — try again in a little while."),
                             Ok((code, _)) => error(502, format!("that computer answered {code}")),
                             Err(e) => error(502, e),

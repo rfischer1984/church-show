@@ -562,7 +562,7 @@ pub fn check(src: &str, env: &mut Env) -> Report {
 
     // This computer: room on the disk, and a Remote phones can reach.
     if let Some(free) = env.free_bytes.filter(|f| *f < 5 * GB) {
-        problems.push(Problem { check: Check::Computer, level: if free < GB { Level::Critical } else { Level::Warning }, text: format!("Only {} free on this computer", size(free)), detail: "Saving and downloads can fail when the disk is full. Delete files you don't need, or empty the Trash.".into(), fix: None });
+        problems.push(Problem { check: Check::Computer, level: if free < GB { Level::Critical } else { Level::Warning }, text: format!("Only {} free on this computer", size(free)), detail: format!("Saving and downloads can fail when the disk is full. Delete files you don't need, or empty the {}.", if cfg!(windows) { "Recycle Bin" } else { "Trash" }), fix: None });
     }
     if env.remote_local_only {
         problems.push(Problem { check: Check::Computer, level: Level::Warning, text: "Phones can't reach the Remote".into(), detail: "This computer isn't on Wi-Fi or Ethernet, so the Remote only works on this computer. Connect it to the church network.".into(), fix: None });

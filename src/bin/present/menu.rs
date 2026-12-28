@@ -15,8 +15,8 @@ fn item(id: &str, text: &str, accel: Option<(Modifiers, Code)>) -> MenuItem {
 const CMD: Modifiers = Modifiers::META;
 #[cfg(not(target_os = "macos"))]
 const CMD: Modifiers = Modifiers::CONTROL;
-/// What Finder is called on this system.
-const FILE_BROWSER: &str = if cfg!(windows) { "Show in Explorer" } else { "Show in Finder" };
+/// Shows a file in Finder, or in File Explorer on Windows.
+pub const FILE_BROWSER: &str = if cfg!(windows) { "Show in File Explorer" } else { "Show in Finder" };
 
 pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
     let proxy = Mutex::new(proxy);
@@ -34,11 +34,17 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
             &sep(),
             &item("settings", "Settings…", Some((CMD, Code::Comma))),
             &sep(),
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::services(None),
+            #[cfg(target_os = "macos")]
             &sep(),
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::hide(None),
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::hide_others(None),
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::show_all(None),
+            #[cfg(target_os = "macos")]
             &sep(),
             // Our own Quit (not the system one), so unsaved changes are asked about first.
             &item("quit", "Quit Church Show", Some((CMD, Code::KeyQ))),
@@ -265,12 +271,31 @@ pub fn attach_to_window(menu: &Menu, window: &winit::window::Window, hidden: boo
     let hwnd = w.hwnd.get();
     // SAFETY: a live top-level window handle owned by this process.
     unsafe {
+        dark_menus();
         let _ = menu.init_for_hwnd(hwnd);
         if hidden {
             let _ = menu.hide_for_hwnd(hwnd);
         }
     }
     Some(hwnd)
+}
+
+/// Windows draws this app's menus dark, like its windows. Windows has no published call for it: these two, by number in
+/// uxtheme.dll since Windows 10 1903, are what other apps use. Without them the menus stay light.
+#[cfg(windows)]
+unsafe fn dark_menus() {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::{PCSTR, w};
+    const FORCE_DARK: i32 = 2;
+    // SAFETY: the signatures of SetPreferredAppMode (135) and FlushMenuThemes (136).
+    unsafe {
+        let Ok(lib) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+        let (Some(set), Some(flush)) = (GetProcAddress(lib, PCSTR(135 as *const u8)), GetProcAddress(lib, PCSTR(136 as *const u8))) else { return };
+        let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+        let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+        set(FORCE_DARK);
+        flush();
+    }
 }
 
 /// Windows, native workspace: the menu bar is attached but hidden, and opens as a popup from

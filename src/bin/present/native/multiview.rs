@@ -40,14 +40,15 @@ fn showing(t: &serde_json::Value) -> String {
     if t["black"].as_bool() == Some(true) {
         return "Black".into();
     }
-    match t["shown"].as_u64().filter(|_| t["count"].as_u64().unwrap_or(0) > 0 && t["cleared"].as_bool() != Some(true)) {
+    if let Some(name) = super::live::only_media(t) {
+        return name;
+    }
+    match t["at"].as_u64().filter(|_| t["count"].as_u64().unwrap_or(0) > 0 && t["at_cleared"].as_bool() != Some(true)) {
         Some(n) => {
-            let items = t["items"].as_array().cloned().unwrap_or_default();
-            let title = if items.len() > 1 { items.get(t["item"].as_u64().unwrap_or(0) as usize).and_then(|v| v.as_str()).unwrap_or_default().to_string() } else { t["title"].as_str().unwrap_or_default().to_string() };
+            let title = super::live::item_title(t);
             let slide = format!("Slide {} of {}", n + 1, t["count"].as_u64().unwrap_or(0));
             if title.is_empty() { slide } else { format!("{title} · {slide}") }
         }
-        None if t["media"]["name"].is_string() => t["media"]["name"].as_str().unwrap_or_default().to_string(),
         None => "Nothing showing".into(),
     }
 }
@@ -187,6 +188,12 @@ fn window() -> Option<MultiviewWindow> {
     WINDOW.with_borrow(|w| w.as_ref().filter(|_| OPEN.get()).map(|w| w.clone_strong()))
 }
 
+/// The app is ending: the window goes now, with what it drew on the graphics card.
+pub(super) fn drop_window() {
+    OPEN.set(false);
+    drop(WINDOW.take());
+}
+
 /// Whether `win` is Multiview's window (its events aren't the workspace's: closing it must not quit Church Show).
 pub(super) fn owns(win: &slint::Window) -> bool {
     WINDOW.with_borrow(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.window(), win)))
@@ -312,8 +319,7 @@ mod full_screen {
 /// Opens Multiview, or brings it to the front.
 fn open(ui: &Ui, ws: &Workspace, proxy: &Proxy) {
     if let Some(w) = window() {
-        w.window().set_minimized(false);
-        w.window().with_winit_window(|w| w.focus_window());
+        super::winplace::to_front(w.window());
         return;
     }
     let made = WINDOW.with_borrow_mut(|slot| -> Result<MultiviewWindow, slint::PlatformError> {
@@ -335,6 +341,13 @@ fn open(ui: &Ui, ws: &Workspace, proxy: &Proxy) {
     };
     OPEN.set(true);
     ws.set_mv_open(true);
+    // In front of the workspace, also when it was made or shown behind it.
+    let weak = w.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(100), move || {
+        if let Some(w) = weak.upgrade().filter(|_| OPEN.get()) {
+            super::winplace::to_front(w.window());
+        }
+    });
     // Where it was last time, if that display is still connected.
     if let Some((at, size)) = ui.native_pref(PLACE_PREF).as_deref().and_then(read_place) {
         let weak = w.as_weak();
@@ -515,7 +528,7 @@ mod tests {
         let s = json!({
             "output": true, "displays": 2, "ndi": false, "stage": true,
             "screens": ["Display 1 · Built-in", "Display 2 · TV"],
-            "title": "Amazing Grace", "shown": 1, "count": 6,
+            "title": "Amazing Grace", "shown": 1, "at": 1, "at_cleared": false, "count": 6,
             "outputs": [{"id": "right", "running": true}, {"id": "far", "running": false}, {"id": "stream", "running": false}],
             "channels": [],
         });

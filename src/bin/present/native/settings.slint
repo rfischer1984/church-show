@@ -331,6 +331,9 @@ export global SettingsData {
     callback listen-refresh();
     callback listen-record();
     callback listen-reveal();
+    // Mac or Windows, for the names of keys, and what the menu item that shows a file is called.
+    in property <bool> mac;
+    in property <string> show-in-files: "Show in Finder";
     // The speech model Listen suggests with: the choices, the one picked, whether it's downloaded, download progress.
     in-out property <[string]> listen-models;
     in-out property <int> listen-model;
@@ -536,9 +539,10 @@ component Row inherits VerticalLayout {
     // Hidden rows stay in place but take no room (so the box keeps its right size).
     in property <bool> shown: true;
     visible: self.shown;
+    min-height: self.shown ? row.min-height + (self.first ? 0px : 1px) : 0px;
     max-height: self.shown ? 100000px : 0px;
     Rectangle { height: root.first ? 0 : 1px; background: Theme.line; }
-    HorizontalLayout {
+    row := HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
         padding-top: 12px;
@@ -749,7 +753,7 @@ export component SettingsPanel inherits CloseKeys {
                 }
                 setsv := ScrollView {
                     property <int> sec: SettingsData.section;
-                    changed sec => { SettingsData.section-opened(self.sec); }
+                    changed sec => { self.content-y = 0px; SettingsData.section-opened(self.sec); }
                     // Testing: scroll to SettingsData.test-scroll.
                     property <length> ts: SettingsData.test-scroll;
                     changed ts => { self.content-y = -self.ts; }
@@ -771,7 +775,7 @@ export component SettingsPanel inherits CloseKeys {
                                 Row {
                                     first: true;
                                     label: "Presentations folder";
-                                    help: SettingsData.presentations-folder != "" ? "Chosen by you. Any folder works — on this Mac, or OneDrive/iCloud to share between computers." : "Default: Documents/Church Show Library. Choose any folder — on this Mac or a cloud folder.";
+                                    help: SettingsData.presentations-folder != "" ? "Chosen by you. Any folder works, on this computer or in OneDrive or iCloud to share between computers." : "Default: Documents/Church Show Library. You can choose any folder on this computer, or a cloud folder.";
                                     Btn { label: "Choose…"; clicked => { SettingsData.pick-folder("presentations_folder"); } }
                                     if SettingsData.presentations-folder != "": Btn { ghost: true; label: "Default"; clicked => { SettingsData.change("presentations_folder", "null"); } }
                                 }
@@ -862,7 +866,7 @@ export component SettingsPanel inherits CloseKeys {
                                 }
                                 Row {
                                     label: "Display";
-                                    help: SettingsData.displays.length > 1 ? "Where the Present button puts the show. “A window” is handy for testing on one Mac." : "Only one display is connected, so the output opens as a window (bottom-right, on top) until you add one.";
+                                    help: SettingsData.displays.length > 1 ? "Where the Present button puts the show. “A window” is handy for testing on one computer." : "Only one display is connected, so the output opens as a window (bottom-right, on top) until you add one.";
                                     ComboBox { width: 220px; model: SettingsData.main-displays; current-index: SettingsData.main-display; selected => { SettingsData.main-display-picked(self.current-index); } }
                                 }
                                 Row { label: "Pictures & video"; Switch { on: SettingsData.main-media; toggled(v) => { SettingsData.change("main_look.media", v ? "true" : "false"); } } }
@@ -901,7 +905,7 @@ export component SettingsPanel inherits CloseKeys {
                                 }
                                 Row { shown: o.kind == "ndi"; 
                                     label: "NDI source name";
-                                    help: "Shows up in OBS, vMix, Wirecast… as “Church Show " + o.name + "”. " + (SettingsData.ndi-ok ? "NDI is installed." : SettingsData.ndi-error != "" ? SettingsData.ndi-error : "NDI Tools (free) isn't installed on this Mac yet.") + "\nNDI® is a registered trademark of Vizrt NDI AB.";
+                                    help: "Shows up in OBS, vMix, Wirecast… as “Church Show " + o.name + "”. " + (SettingsData.ndi-ok ? "NDI is installed." : SettingsData.ndi-error != "" ? SettingsData.ndi-error : "NDI Tools (free) isn't installed on this computer yet.") + "\nNDI® is a registered trademark of Vizrt NDI AB.";
                                     if !SettingsData.ndi-ok: Btn { primary: true; label: "Install NDI Tools…"; clicked => { SettingsData.get-ndi(); } }
                                 }
                                 Row {
@@ -1049,7 +1053,7 @@ export component SettingsPanel inherits CloseKeys {
                                     Slider { width: 180px; minimum: 0; maximum: 100; value: SettingsData.volume; changed(v) => { SettingsData.change("volume", round(v)); } }
                                     Text { width: 44px; text: SettingsData.volume + "%"; color: Theme.dim; horizontal-alignment: right; vertical-alignment: center; }
                                 }
-                                Row { label: "Output device"; help: "Uses the Mac's sound output (System Settings → Sound)."; }
+                                Row { label: "Output device"; help: "Uses this computer's sound output, from its sound settings."; }
                             }
                         }
 
@@ -1058,9 +1062,9 @@ export component SettingsPanel inherits CloseKeys {
                             spacing: 10px;
                             Group { text: "Phone app"; }
                             Box {
-                                Row { first: true; label: "Share on local network"; help: "Lets the phone app find this Mac on your network."; Switch { on: SettingsData.share; toggled(v) => { SettingsData.change("network_share", v ? "true" : "false"); } } }
-                                Row { shown: SettingsData.share; label: "      The mobile app"; help: "The Church Show phone app can find this Mac by itself. Turns on the phone remote; the PIN still protects it." + (SettingsData.mobile-now ? " Visible now." : ""); Switch { on: SettingsData.mobile-visible; toggled(v) => { SettingsData.change("mobile_visible", v ? "true" : "false"); } } }
-                                Row { label: "Computer name"; help: "How this Mac appears in the phone app."; Field { width: 180px; value: SettingsData.computer-name; placeholder: SettingsData.mac-name; done(t) => { SettingsData.change("computer_name", t == "" ? "null" : "=" + t); } } }
+                                Row { first: true; label: "Share on local network"; help: "Lets the phone app find this computer on your network."; Switch { on: SettingsData.share; toggled(v) => { SettingsData.change("network_share", v ? "true" : "false"); } } }
+                                Row { shown: SettingsData.share; label: "      The mobile app"; help: "The Church Show phone app can find this computer by itself. Turns on the phone remote; the PIN still protects it." + (SettingsData.mobile-now ? " Visible now." : ""); Switch { on: SettingsData.mobile-visible; toggled(v) => { SettingsData.change("mobile_visible", v ? "true" : "false"); } } }
+                                Row { label: "Computer name"; help: "How this computer appears in the phone app."; Field { width: 180px; value: SettingsData.computer-name; placeholder: SettingsData.mac-name; done(t) => { SettingsData.change("computer_name", t == "" ? "null" : "=" + t); } } }
                             }
                             Group { text: "Phone remote & stage display"; }
                             Box {
@@ -1088,7 +1092,7 @@ export component SettingsPanel inherits CloseKeys {
                             spacing: 10px;
                             Group { text: "Library"; }
                             Box {
-                                Row { first: true; label: "Where your library is kept"; help: "Songs and the pictures, videos and audio you import are kept by Church Show on this computer, so they keep working wherever the originals were."; Btn { label: "Show in Finder"; clicked => { SettingsData.show-library(); } } }
+                                Row { first: true; label: "Where your library is kept"; help: "Songs and the pictures, videos and audio you import are kept by Church Show on this computer, so they keep working wherever the originals were."; Btn { label: SettingsData.show-in-files; clicked => { SettingsData.show-library(); } } }
                                 Mono { text: SettingsData.store-dir; }
                                 Row { label: "Keep a copy in the library"; help: "When you import or drop a picture, video or audio file, a copy goes in the library (once, even if you import it again). Off: use files where they are."; Switch { on: SettingsData.copy-media; toggled(v) => { SettingsData.change("copy_media", v ? "true" : "false"); } } }
                             }
@@ -1117,9 +1121,10 @@ export component SettingsPanel inherits CloseKeys {
                                 if !SettingsData.templates-available && SettingsData.sync-feature: Row { label: "Templates are unavailable"; help: "Connect to SuiteSpot to load Team Library templates."; }
                                 if SettingsData.templates-available && !SettingsData.template-editing: Row {
                                     label: "Template";
-                                    ComboBox {
+                                    if SettingsData.template-names.length == 0: Text { text: SettingsData.template-busy ? "Loading…" : "No templates yet"; font-size: 13px; color: Theme.dim; vertical-alignment: center; }
+                                    if SettingsData.template-names.length > 0: ComboBox {
                                         width: 220px;
-                                        enabled: !SettingsData.template-busy && SettingsData.template-names.length > 0;
+                                        enabled: !SettingsData.template-busy;
                                         model: SettingsData.template-names;
                                         current-index: SettingsData.template-index;
                                         selected => { SettingsData.template-pick(self.current-index); }

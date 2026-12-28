@@ -561,6 +561,20 @@ pub fn can_read_file(path: &Path) -> bool {
     !is_cache_path(path) || current(|_, workspace| workspace.can_read_file(path)).unwrap_or(false)
 }
 
+/// A team file's own name. Its copy on this computer is named by a code (its contents' SHA-256).
+fn shared_name(path: &Path) -> Option<String> {
+    let code = path.file_stem()?.to_str()?;
+    if code.len() != 64 || !is_cache_path(path) {
+        return None;
+    }
+    current(|_, workspace| workspace.file_name(code)).flatten()
+}
+
+/// A media file's name as people know it: "02-Christmas-Evergreen.jpg".
+pub fn media_name(path: &Path) -> String {
+    shared_name(path).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
 pub fn can_edit_file(path: &Path) -> bool {
     !is_cache_path(path) || current(|_, workspace| workspace.can_edit_file(path)).unwrap_or(false)
 }

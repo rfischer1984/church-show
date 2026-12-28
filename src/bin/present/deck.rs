@@ -863,7 +863,7 @@ fn media_item(path: &Path) -> anyhow::Result<Loaded> {
     anyhow::ensure!(crate::teams::can_read_file(path), "This team media is no longer available.");
     let kind = churchshow::media::MediaKind::of_path(path).ok_or_else(|| anyhow::anyhow!("not a media file: {}", path.display()))?;
     anyhow::ensure!(path.exists(), "file not found: {}", path.display());
-    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = Path::new(&crate::teams::media_name(path)).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     Ok((name.clone(), vec![name.clone()], vec![media_slide(path, kind, name)]))
 }
 

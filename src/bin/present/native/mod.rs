@@ -22,6 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 slint::include_modules!();
 
+mod winplace;
 mod assistant;
 mod drops;
 mod grid;
@@ -68,6 +69,8 @@ struct LiveKey {
     /// Main's place in its deck (moves with Next and Previous, pictures and videos included).
     index: usize,
     cleared: bool,
+    /// Next and Previous pressed so far.
+    steps: u64,
     black: bool,
     presenting: bool,
     /// The audio playing (its name).
@@ -602,6 +605,13 @@ impl Bridge {
                 }
                 continue;
             }
+            if matches!(ev, Ev::ComeForward) {
+                if let Some(ws) = self.ws() {
+                    println!("started again: this window comes to the front");
+                    winplace::to_front(ws.window());
+                }
+                continue;
+            }
             if matches!(ev, Ev::ProjectOpened) {
                 self.mail.reload.store(true, Ordering::Relaxed);
             }
@@ -754,7 +764,7 @@ impl Bridge {
                 if ws.get_editing() && !self.state.borrow().cue.is_empty() {
                     ws.invoke_ed_action("savetheme".into(), SharedString::default());
                 } else {
-                    fail(&ws, "Open the slide in Edit mode (⌘E), then choose Save Slide as Template.");
+                    fail(&ws, &format!("Open the slide in Edit mode ({}), then choose Save Slide as Template.", keys::show("Ctrl+E")));
                 }
             }
             "export_bundle" => {
@@ -884,9 +894,8 @@ impl Bridge {
                 }
             }
             "alerts" => {
-                // Under the top bar, near the Alerts button.
-                let x = (ws.window().size().width as f32 / ws.window().scale_factor() - 380.0).max(10.0);
-                screens::alerts_menu(&ui, &ws, &proxy, x, 52.0);
+                // Right under the Alerts button.
+                screens::alerts_menu(&ui, &ws, &proxy, ws.get_alerts_x(), 52.0);
             }
             "lyrics_link" => {
                 // The QR code window is open for a lyrics code: the server is started by now; its address goes in.
@@ -1023,7 +1032,8 @@ impl Bridge {
         }
         let key = LiveKey {
             src: self.app.src.clone(),
-            shown: self.app.visible_slide(),
+            shown: self.app.place_up(),
+            steps: self.app.steps,
             index: self.app.index,
             cleared: self.app.slide_cleared,
             black: self.app.black,
@@ -1041,7 +1051,7 @@ impl Bridge {
             key.main_on = on.iter().any(|e| e["screen"] == "main");
             key.items_on = on.iter().filter_map(|e| Some((e["src"].as_str()?.to_string(), e["item"].as_u64()?))).collect();
             let running: HashSet<&str> = on.iter().filter_map(|e| e["screen"].as_str()).collect();
-            key.others = self.app.channels.iter().filter(|c| running.contains(c.id.as_str()) && !c.cleared && !c.black).filter_map(|c| Some((c.src.clone(), c.shown?))).collect();
+            key.others = self.app.channels.iter().filter(|c| running.contains(c.id.as_str())).filter_map(|c| Some((c.src.clone(), c.place_up()?))).collect();
         }
         if key == self.last {
             if std::mem::take(&mut self.state.borrow_mut().relive) {
@@ -1054,7 +1064,7 @@ impl Bridge {
         ws.set_presenting(key.presenting);
         mark_live(&ws, &self.state, &key);
         if let Some(ui) = &self.app.ui {
-            services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.cleared && !key.black), key.index, &key.main_item, key.presenting);
+            services::follow_live(ui, &ws, &self.state, &key.src, key.shown.filter(|_| !key.black), key.index, &key.main_item, key.presenting);
             menus::mark_live(ui, &ws);
             panels::fill_audio_with(ui, &ws, key.audio.as_deref().unwrap_or(""));
         }
@@ -1063,6 +1073,8 @@ impl Bridge {
 
 thread_local! {
     /// Main's source and place the last time the cards were marked (to see Next and Previous).
+    /// `LiveKey::steps` the last time the cards were marked.
+    static LAST_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAST_INDEX: RefCell<Option<(String, usize)>> = const { RefCell::new(None) };
 }
 
@@ -1083,7 +1095,7 @@ fn slide_to_edit(ui: &Arc<crate::ui::Ui>, state: &Rc<RefCell<State>>) -> usize {
 fn mark_live(ws: &Workspace, state: &Rc<RefCell<State>>, key: &LiveKey) {
     let current = state.borrow().current.clone().unwrap_or_default();
     let live_here = current == key.src;
-    // The slide clicked last is outlined too: a picture or video goes up as media, not as a slide.
+    // The slide clicked last is outlined too (quietly: after Clear all it isn't on a screen).
     // Next or Previous (keys, clicker, buttons) moving Main somewhere else ends that: only the slide
     // that's up is outlined then.
     if live_here {
@@ -1098,11 +1110,10 @@ fn mark_live(ws: &Workspace, state: &Rc<RefCell<State>>, key: &LiveKey) {
     for i in 0..slides.row_count() {
         if let Some(mut c) = slides.row_data(i) {
             let n = c.index as usize;
-            let cur = live_here && key.shown == Some(n) && !key.cleared && !key.black;
-            let cur = cur || clicked == Some(n);
+            let cur = live_here && key.shown == Some(n) && !key.black;
             let other = key.others.iter().any(|(s, k)| *s == current && *k == n);
             let live = (cur && key.main_on) || other;
-            let cur = cur && !live;
+            let cur = (cur || clicked == Some(n)) && !live;
             if c.live != live || c.cur != cur {
                 c.live = live;
                 c.cur = cur;
@@ -1133,6 +1144,11 @@ fn mark_live(ws: &Workspace, state: &Rc<RefCell<State>>, key: &LiveKey) {
                 blocks.set_row_data(b, x);
             }
         }
+    }
+    // Next or Previous (not a Loop section moving on by itself): the slide it went to scrolls into view.
+    let stepped = LAST_STEPS.with(|l| l.replace(key.steps)) != key.steps;
+    if stepped && live_here && !ws.get_editing() && let Some(at) = slides.iter().position(|c| c.index as usize == key.index) {
+        ws.invoke_reveal_slide(at as i32);
     }
 }
 
@@ -1227,6 +1243,9 @@ impl CustomApplicationHandler for Bridge {
             && let Some(ws) = self.ws()
         {
             ws.set_repaint_tick(!ws.get_repaint_tick());
+            if matches!(event, winit::event::WindowEvent::Resized(_)) {
+                winplace::resized(self.app.ui.as_ref(), &ws);
+            }
         }
         if slint_window.is_some() {
             // The workspace: closing it asks about unsaved changes first.
@@ -1343,6 +1362,38 @@ pub(super) fn load_slides(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<Re
     load_slides_now(ui, ws, state, src, name);
     ws.set_selected_row(presentations::row_of(src).into());
     crate::ui::took(&format!("opened {}", src.chars().take(60).collect::<String>()), opened);
+}
+
+/// Nothing is open (what was here was deleted): its slides, sections, times and tabs go too.
+pub(super) fn empty_slides(ws: &Workspace, state: &Rc<RefCell<State>>) {
+    screens::clear_lanes(ws);
+    {
+        let mut st = state.borrow_mut();
+        st.focus = None;
+        st.last_slide = None;
+        st.slide_picks.clear();
+        st.slide_anchor = None;
+        st.slide_lead = None;
+    }
+    ws.set_focus_on(false);
+    ws.set_focus_block(-1);
+    ws.set_focus_next(Default::default());
+    ws.set_selected_section(Default::default());
+    ws.set_loop_bar_on(false);
+    ws.set_renaming_head(-1);
+    ws.set_blocks(ModelRc::new(VecModel::<SlideBlock>::default()));
+    ws.set_block_rows(0);
+    ws.set_block_heads(0);
+    ws.set_slides(ModelRc::new(VecModel::<SlideCard>::default()));
+    ws.set_is_playlist(false);
+    ws.set_is_service(false);
+    ws.set_is_presentation(false);
+    ws.set_is_file(false);
+    ws.set_can_edit(false);
+    ws.set_title_live(false);
+    ws.global::<TeamsData>().set_read_only(false);
+    ws.set_grid_empty_title("Nothing is open".into());
+    ws.set_grid_empty_text("Choose a presentation or service on the left.".into());
 }
 
 fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<State>>, src: &str, name: &str) {
@@ -1481,7 +1532,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
             }
             let item_start = playlist && (i == 0 || slides[i - 1].item != s.item);
             // In a playlist every card shows its item; otherwise the group (or the media's name).
-            let media_name = s.media.as_ref().and_then(|m| m.path.as_ref()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let media_name = s.media.as_ref().and_then(|m| m.path.as_deref()).map(crate::teams::media_name).unwrap_or_default();
             let label = if playlist {
                 items.get(s.item).cloned().unwrap_or_default()
             } else if !s.group.is_empty() {
@@ -1809,6 +1860,8 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
     });
     // Windows: a Menu button in the top bar instead of the menu bar.
     ws.set_app_menu_button(cfg!(windows));
+    ws.global::<SettingsData>().set_mac(cfg!(target_os = "macos"));
+    ws.global::<SettingsData>().set_show_in_files(crate::menu::FILE_BROWSER.into());
     {
         let proxy = proxy.clone();
         ws.on_app_menu(move |x, y| {
@@ -2850,6 +2903,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         }
         return Err(e.into());
     }
+    winplace::settle(&ui, &ws);
     // Each finished frame: the graphics card has really drawn once the first one is up (the window and
     // its drawing surface are made inside the event loop), and a wheel glide moves on to its next slice.
     let _ = ws.window().set_rendering_notifier(move |state, _| {
@@ -2859,6 +2913,8 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         }
     });
     let ran = slint::run_event_loop();
+    // Before the app ends: Windows would take the graphics library away first, and closing the window after that crashes.
+    multiview::drop_window();
     if gpu && ran.is_err() {
         gpu::failed();
     }

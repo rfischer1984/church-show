@@ -123,7 +123,7 @@ pub(super) fn map(p: &Press, c: &Ctx) -> Option<Act> {
         let act = ctrl_act(p, letter)?;
         // These work on the slides and lists, or on what's on screen: with a text field in hand (the
         // library filter, the Scripture box) they are its own keys, or nothing.
-        let for_the_window = matches!(act, Act::SelectAll | Act::Copy | Act::Cut | Act::Paste | Act::Duplicate | Act::Move(_) | Act::Grow(_) | Act::MoveSlides(_) | Act::Trash | Act::Undo | Act::Redo | Act::Menu("present"));
+        let for_the_window = matches!(act, Act::SelectAll | Act::Copy | Act::Cut | Act::Paste | Act::Duplicate | Act::Move(_) | Act::Grow(_) | Act::MoveSlides(_) | Act::Trash | Act::Undo | Act::Redo);
         return (c.plain_focus || !for_the_window).then_some(act);
     }
     if p.alt {
@@ -355,6 +355,9 @@ mod tests {
         assert_eq!(p(&k(Key::Delete), false), None);
         assert_eq!(p(&k(Key::Tab), false), None);
         assert_eq!(p(&k(Key::LeftArrow), true), None);
+        let present = |overlay| map(&Press { text: &k(Key::Return), ctrl: true, shift: false, alt: false }, &Ctx { overlay, ..c });
+        assert_eq!(present(false), Some(Act::Menu("present")), "Ctrl+Enter works from anywhere in the window");
+        assert_eq!(present(true), None, "but not under a question");
     }
 
     #[test]
@@ -372,8 +375,8 @@ mod tests {
         }
         assert_eq!(p(&k(Key::Delete), false, false), None);
         assert_eq!(p(&k(Key::Backspace), false, false), None);
-        assert_eq!(p(&k(Key::Return), false, false), None);
         // These are about the window, so they work from a field.
+        assert_eq!(p(&k(Key::Return), false, false), Some(Act::Menu("present")));
         assert_eq!(p("n", false, false), Some(Act::NewPresentation));
         assert_eq!(p("f", false, false), Some(Act::FindLibrary));
         assert_eq!(p("k", false, false), Some(Act::Scripture));

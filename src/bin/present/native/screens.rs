@@ -652,7 +652,7 @@ pub(super) fn live_rows(ws: &Workspace, s: &serde_json::Value, main_name: &str, 
         "Black".to_string()
     } else if s["up"].as_bool() != Some(true) {
         "Nothing showing".to_string()
-    } else if s["cleared"].as_bool() == Some(true) || s["shown"].is_null() {
+    } else if s["at_cleared"].as_bool() == Some(true) || s["at"].is_null() {
         // A picture or video up on its own.
         s["media"]["name"].as_str().unwrap_or_default().to_string()
     } else {
@@ -679,7 +679,8 @@ pub(super) fn live_rows(ws: &Workspace, s: &serde_json::Value, main_name: &str, 
                     Some("blank") => ("Blank (lane)".to_string(), true),
                     Some(_) => (format!("{item} (lane)"), true),
                     None if c["black"].as_bool() == Some(true) => ("Black".into(), false),
-                    None if c["cleared"].as_bool() == Some(true) || c["shown"].is_null() => ("Nothing showing".into(), false),
+                    None if super::live::only_media(c).is_some() => (super::live::only_media(c).unwrap_or_default(), false),
+                    None if c["at_cleared"].as_bool() == Some(true) || c["at"].is_null() => ("Nothing showing".into(), false),
                     None if c["follow"].as_bool() == Some(true) => ("Shows Main".into(), false),
                     None => (format!("{item} (own slides)"), false),
                 }
