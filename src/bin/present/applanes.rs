@@ -338,6 +338,7 @@ impl App {
             // Video trivia counts as media: Clear on the main screen takes it down too.
             return self.cmd(if self.trivia_up() { Cmd::ClearMedia } else { Cmd::ClearSlide });
         }
+        crate::timing("change");
         self.lanes.end_screen(id, &self.lane_plans);
         let main = self.main_state_for(id);
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {

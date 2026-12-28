@@ -2392,7 +2392,7 @@ impl App {
                 _ => (960, 540),
             };
             self.channels[ci].frame(&mut self.renderer, w, h, transparent);
-            timing(&format!("rendered {id} {w}x{h}"));
+            timing(&format!("rendered {id} {w}x{h}{}", if self.channels[ci].frame_settled() { "" } else { " (fading)" }));
             let seq = self.channels[ci].frame_seq;
             let Some(img) = self.channels[ci].last_frame() else { continue };
             // Same picture (and presenting state) as last time: nothing to send or re-shrink.
@@ -2986,7 +2986,8 @@ impl ApplicationHandler<Ev> for App {
         }
         let chan_anim = self.channels.iter().any(|c| c.animating());
         if !self.extras.is_empty() || !self.channels.is_empty() {
-            if chan_anim || animating || self.video_playing() {
+            // A fade that ended since its last picture needs one more: the finished one.
+            if chan_anim || animating || self.video_playing() || self.channels.iter().any(channel::Channel::unsettled) {
                 self.extras_dirty.set(true);
             }
             if self.extras_dirty.get() {

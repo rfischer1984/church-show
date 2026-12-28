@@ -316,6 +316,17 @@ impl Channel {
         self.fade.is_some_and(|(t, d)| crate::fade_progress(t, d) < 1.0)
     }
 
+    /// The last picture drawn was partway through a fade that is over now: one more is due, or a trace of the old one
+    /// stays up.
+    pub fn unsettled(&self) -> bool {
+        !self.animating() && !self.frame_settled()
+    }
+
+    /// The last picture drawn wasn't partway through a fade.
+    pub fn frame_settled(&self) -> bool {
+        self.frame.as_ref().is_none_or(|(k, _)| k.generation != u64::MAX)
+    }
+
     /// When the running fade began (for pacing frames to the screen).
     pub fn fade_start(&self) -> Option<Instant> {
         self.fade.filter(|(t, d)| crate::fade_progress(*t, *d) < 1.0).map(|(t, _)| t)
@@ -765,6 +776,23 @@ mod hold_tests {
 
     fn at(i: usize) -> MainState {
         (1, Some(i), i, false, false)
+    }
+
+    #[test]
+    fn a_cleared_screen_gets_one_more_picture_when_its_fade_ends() {
+        let mut r = Renderer::new();
+        let mut c = Channel::new("right", "Right", 0.0, true, Default::default());
+        let pic = Arc::new(Image::filled(4, 4, 0xffff_0000));
+        c.sync("op:s", 1, &[slide(0)], "S", &[], Some(0), 0, false, false, Some(("p.jpg".into(), pic, Default::default())), (Default::default(), 0.0), Instant::now());
+        c.frame(&mut r, 16, 9, false);
+        c.transition = 0.3;
+        c.hold_clear(&mut r, at(0));
+        c.frame(&mut r, 16, 9, false);
+        assert!(c.animating() && !c.unsettled());
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        assert!(c.unsettled(), "the fade ended after the last picture was drawn");
+        assert!(c.frame(&mut r, 16, 9, false).pixels.iter().all(|p| p & 0xff_ffff == 0), "fully black");
+        assert!(!c.unsettled());
     }
 
     #[test]

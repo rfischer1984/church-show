@@ -4,6 +4,10 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.7 alpha — 2026-12-28
+
+- Fixed an issue where a very faint trace of the slide could stay on a screen after you cleared it in Multiview.
+
 ## 0.89.6 alpha — 2026-12-28
 
 - Fixed an issue where a screen you cleared in Multiview came back without its background picture when the next slide used the same one.
