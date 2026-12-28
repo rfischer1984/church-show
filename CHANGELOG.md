@@ -4,6 +4,26 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.89.3 alpha — 2026-12-28
+
+- New: Every lane that has items starts when its section goes live, with Loop on or off, including the first time after Church Show opens. A lane you stop, or stop with Clear all, stays stopped until you click one of its tiles or go to another section.
+- New: Settings has an Advanced page with the AI assistants settings.
+- New: Right-click a picture or video you added to the Library to remove it from the list. The file stays on your computer.
+- Improved: Lane tabs say "Ready" until their section goes live. "Click a tile" is gone.
+- Improved: Church Show deletes old update downloads and keeps the two newest versions.
+- Improved: Menu items you can't use right now are gray, such as Apply Template and Export Presentation with no presentation open. Save Project and Close Project show only while an older project is open.
+- Improved: Edit Questions in the Trivia folder opens your trivia questions directly. They are no longer in Settings, Services.
+- Improved: Settings shows Save only on pages that use it.
+- Improved: The menus and Settings say "template" for slide looks, "service plan" for a team's service sections, and "Next Item" instead of "Next Playlist Item".
+- Improved: A section that uses Main's template says "Same as Main" in its menu.
+- Improved: The settings file path is on the About page. Check for Updates is in the main menu and on the About page.
+- Improved: The Alerts menu has one settings item, Alert and Stage Settings.
+- Removed: The Output device line in Settings, Audio, which did nothing. Church Show uses your computer's sound output.
+- Fixed an issue where some Settings pages said changes save as you go. They are saved when you click Save.
+- Fixed an issue where a message could show an Undo button that belonged to an earlier message.
+- Fixed an issue where Esc didn't close the Sync panel.
+- Fixed an issue where the AI assistant steps told Windows users to use Terminal.
+
 ## 0.89.2 alpha — 2026-12-27
 
 - New: Undo and Redo work in Edit. Ctrl+Z (⌘Z on Mac) takes back the last change to the slides, such as a text box you just added.

@@ -67,7 +67,7 @@ impl Theme {
     }
 }
 
-/// A question the church wrote (Settings → Services → Trivia).
+/// A question the church wrote (Edit Questions in the Trivia folder).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Custom {
     pub id: String,

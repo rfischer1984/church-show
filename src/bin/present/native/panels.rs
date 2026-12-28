@@ -2741,12 +2741,12 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             super::menus::open_menu(&ws, x, y, items);
         });
     }
-    // Trivia: its questions are edited in Settings → Services.
+    // Trivia: Edit Questions opens the church's own questions.
     {
         let weak = ws.as_weak();
         ws.on_trivia_questions(move || {
             if let Some(ws) = weak.upgrade() {
-                super::settings::open_at(&ws, super::settings::page::SERVICES);
+                super::settings::open_at(&ws, super::settings::page::TRIVIA);
             }
         });
     }

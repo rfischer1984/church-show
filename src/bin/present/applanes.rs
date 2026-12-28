@@ -65,6 +65,15 @@ impl App {
         self.carry_out(actions, &list);
     }
 
+    /// The lane in force on screen `id` in the running section, for the lane tabs: where it comes from ("service#section")
+    /// and whether it plays or was stopped. Null when the screen has none.
+    pub(crate) fn lane_now(&self, id: &str) -> serde_json::Value {
+        match (self.lane_plans.get(id), &self.lanes.service) {
+            (Some(p), Some(service)) => serde_json::json!({ "from": format!("{service}#{}", p.section_key), "playing": self.lanes.has(id) }),
+            _ => serde_json::Value::Null,
+        }
+    }
+
     /// The service section Main's slide is in: (service id, section key).
     fn main_section(&self, id: String) -> Option<(String, String)> {
         let list = oplist::find_playback(&id).filter(oplist::List::is_service)?;
@@ -95,7 +104,7 @@ impl App {
     }
 
     /// The operator clicked a tile of a lane: the lane plays on its screens (in the preview when not presenting) from that
-    /// slide of the item (also with Loop off). A section that isn't running becomes the running one first.
+    /// slide of the item. A section that isn't running becomes the running one first.
     pub(crate) fn lane_play(&mut self, list: String, key: String, lane: String, item: usize, slide: usize) {
         if self.lane_section.as_ref().is_none_or(|(l, k)| *l != list || *k != key) {
             self.lane_section_pick(list.clone(), key.clone());

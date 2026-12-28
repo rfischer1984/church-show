@@ -1139,6 +1139,7 @@ impl App {
                     s["lane"] = if blank { "blank" } else { "items" }.into();
                 }
                 s["alert"] = c.alert().into();
+                s["lane_now"] = self.lane_now(&c.id);
                 s
             }).collect::<Vec<_>>(),
             // The main screen's own state while it plays a lane (the live preview's labels and lights say that, not Main's).
@@ -1152,6 +1153,7 @@ impl App {
                 let s = c.state();
                 Some(s["items"].as_array().and_then(|a| a.get(s["item"].as_u64().unwrap_or(0) as usize)).and_then(|v| v.as_str()).unwrap_or_default().to_string())
             }),
+            "main_lane_now": self.lane_now(MAIN_SCREEN),
             "alert": self.alert.as_ref().map(|a| serde_json::json!({ "text": a.text, "screens": a.screens })),
             "main_alert": self.main_alert,
             "stage_message": self.stage_msg.as_ref().map(|m| m.text.clone()),
@@ -1926,6 +1928,8 @@ impl App {
             "quit" => self.request_quit(el),
             // Scripted test runs only (test step press:video-state).
             "test_video_state" => eprintln!("video: output={} paused={} held={} pos={:?}", self.output_on, self.paused, self.held, self.video_timing().map(|t| (t.0 * 10.0).round() / 10.0)),
+            // Scripted test runs only (test step press:menu-state).
+            "test_menu_state" => eprintln!("menus: {}", self.menu.as_ref().map(menu::describe).unwrap_or_default()),
             "present" => {
                 if self.output.is_some() {
                     self.close_output()

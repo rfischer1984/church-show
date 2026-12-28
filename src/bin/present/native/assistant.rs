@@ -20,10 +20,10 @@ pub(super) fn start(ui: Arc<Ui>, proxy: crate::proxy::Proxy) {
         let need = tool(name).map(|t| t.need).ok_or_else(|| format!("There's no tool called “{name}”."))?;
         let st = ui.native_settings();
         if !st.assistant_access {
-            return Err("AI assistants are switched off in Church Show. Turn on Settings → General → AI assistants → “Let AI assistants see and change services”, then try again.".into());
+            return Err("AI assistants are switched off in Church Show. Turn on Settings → Advanced → AI assistants → “Let AI assistants see and change services”, then try again.".into());
         }
         if need == Need::Run && !st.assistant_run_show {
-            return Err("Running the show is switched off for AI assistants. Turn on Settings → General → AI assistants → “Let them run the show” to allow it.".into());
+            return Err("Running the show is switched off for AI assistants. Turn on Settings → Advanced → AI assistants → “Let them run the show” to allow it.".into());
         }
         let out = run(&ui, &proxy, name, args);
         if need == Need::Change && let Ok(done) = &out {

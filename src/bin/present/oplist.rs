@@ -322,8 +322,8 @@ pub struct Lane {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// What a lane does after its last slide: Loop on starts over (and the lane starts by itself when its section
-/// runs), Loop off stays on it (and the lane waits for a tile click). Stored as lane field "at_end": 0 or left out
+/// What a lane does after its last slide: Loop on starts over on a timer, Loop off
+/// stays on each slide until a tile is clicked. Stored as lane field "at_end": 0 or left out
 /// for Loop on (lanes saved before 0.48), 1 for Loop off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "u8", into = "u8")]
@@ -370,7 +370,7 @@ fn lane_every() -> u32 {
 }
 
 impl Lane {
-    /// A new lane starts with Loop off: it waits until the operator clicks one of its tiles (0.48).
+    /// A new lane starts with Loop off: it stays on its first slide until the operator clicks another tile.
     pub fn new(lane: &str) -> Lane {
         Lane { lane: lane.to_string(), screen: String::new(), screen_name: String::new(), mode: LaneMode::Items, keep: false, template: String::new(), every: LOOP_EVERY, shuffle: false, videos_timed: false, at_end: AtEnd::Stay, countdown: false, countdown_at: 0, items: Vec::new(), extra: Default::default() }
     }

@@ -21,9 +21,6 @@ pub struct Plan {
     pub lane_key: String,
     /// The lane as it is written now: when it changes, the lane starts over.
     pub fingerprint: String,
-    /// Whether it starts by itself when its section runs: Loop on, or Blank here. A lane with Loop
-    /// off waits until the operator clicks one of its tiles (see docs/screen-lanes.md, "When lanes play").
-    pub auto: bool,
 }
 
 /// What each of this computer's screens (`here`, with the lane each is in) does while section
@@ -36,8 +33,7 @@ pub fn plan(sections: &[Section], at: usize, here: &[Screen]) -> BTreeMap<String
             if lane.is_empty() {
                 return None;
             }
-            let auto = lane.mode == LaneMode::Blank || lane.at_end.loops();
-            let plan = Plan { origin, section_key: sections[origin].key(), mode: lane.mode, lane_key: lane.lane.clone(), fingerprint: serde_json::to_string(lane).unwrap_or_default(), auto };
+            let plan = Plan { origin, section_key: sections[origin].key(), mode: lane.mode, lane_key: lane.lane.clone(), fingerprint: serde_json::to_string(lane).unwrap_or_default() };
             Some((screen.id.clone(), plan))
         })
         .collect()
@@ -130,7 +126,7 @@ fn shuffle(order: &mut [usize], now: Instant) {
     }
 }
 
-/// A lane playing (or waiting to after a tile click) for one section: its screens, all on one clock.
+/// A lane playing for one section: its screens, all on one clock.
 #[derive(Default)]
 struct Run {
     /// The lane as written when it started: when it changes, the lane starts over.
@@ -140,13 +136,11 @@ struct Run {
     clock: Option<Clock>,
     /// The screens showing it now.
     screens: BTreeSet<String>,
-    /// The operator clicked one of its tiles: it plays even with Loop off.
-    clicked: bool,
 }
 
 impl Run {
     fn new(plan: &Plan) -> Run {
-        Run { fingerprint: plan.fingerprint.clone(), mode: plan.mode, clock: None, screens: BTreeSet::new(), clicked: false }
+        Run { fingerprint: plan.fingerprint.clone(), mode: plan.mode, clock: None, screens: BTreeSet::new() }
     }
 }
 
@@ -182,7 +176,7 @@ impl Lanes {
         let screens: BTreeSet<String> = plans.keys().chain(&before).cloned().collect();
         for screen in &screens {
             let want = plans.get(screen).filter(|p| {
-                self.ended.get(screen) != Some(&p.origin) && self.failed.get(screen) != Some(&p.fingerprint) && (p.auto || self.runs.get(&run_key(p)).is_some_and(|r| r.clicked))
+                self.ended.get(screen) != Some(&p.origin) && self.failed.get(screen) != Some(&p.fingerprint)
             });
             match want {
                 Some(p) if p.mode != LaneMode::Main => {
@@ -193,8 +187,8 @@ impl Lanes {
                     self.leave(screen);
                     let run = self.runs.entry(key).or_insert_with(|| Run::new(p));
                     if run.fingerprint != p.fingerprint {
-                        // Edited while it runs: it starts over on every screen (a click still counts).
-                        *run = Run { clicked: run.clicked, ..Run::new(p) };
+                        // Edited while it runs: it starts over on every screen.
+                        *run = Run::new(p);
                     }
                     run.screens.insert(screen.clone());
                     out.push(if p.mode == LaneMode::Blank { Action::Blank { screen: screen.clone() } } else { Action::Start { screen: screen.clone(), plan: p.clone() } });
@@ -211,7 +205,7 @@ impl Lanes {
     }
 
     /// Takes a screen off the lane it shows. Returns whether it was showing one. A lane left with
-    /// no screens starts from the beginning when one comes back (it is forgotten unless clicked).
+    /// no screens is forgotten, and starts from the beginning when one comes back.
     fn leave(&mut self, screen: &str) -> bool {
         let mut had = false;
         for r in self.runs.values_mut() {
@@ -222,17 +216,13 @@ impl Lanes {
                 }
             }
         }
-        self.runs.retain(|_, r| r.clicked || !r.screens.is_empty());
+        self.runs.retain(|_, r| !r.screens.is_empty());
         had
     }
 
-    /// The operator clicked a tile of a lane (lane id, its section): it plays even with Loop off, and
-    /// a stop by hand on its screens is forgotten.
+    /// The operator clicked a tile of a lane (lane id, its section): a stop by hand on its screens is
+    /// forgotten, so the next `reconcile` plays it.
     pub fn start(&mut self, lane_key: &str, origin: usize, plans: &BTreeMap<String, Plan>) {
-        let key = (lane_key.to_string(), origin);
-        let plan = plans.values().find(|p| run_key(p) == key);
-        let run = self.runs.entry(key).or_insert_with(|| plan.map_or_else(Run::default, Run::new));
-        run.clicked = true;
         self.ended.retain(|screen, o| !(plans.get(screen).is_some_and(|p| p.lane_key == lane_key) && *o == origin));
     }
 
@@ -403,7 +393,7 @@ mod tests {
         (l, keys)
     }
 
-    /// Turns Loop on for every lane of `l` (lanes made since 0.48 start with Loop off), so they start by themselves.
+    /// Turns Loop on for every lane of `l` (lanes made since 0.48 start with Loop off), so their timers run.
     fn loop_all(l: &mut List) {
         for e in l.items.iter_mut().filter(|e| e.is_section()) {
             if let Some(lanes) = e.extra.get_mut("lanes").and_then(|v| v.as_array_mut()) {
@@ -515,18 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_with_loop_off_waits_for_a_tile_click_and_stays_stopped_when_stopped() {
+    fn a_lane_with_loop_off_starts_with_its_section_and_stays_stopped_when_stopped() {
         let (mut l, keys) = service();
         // A new lane: Loop off.
         l.lane_add(&keys[1], &sc("lobby"), Entry::new("Kids", "file:k")).unwrap();
         l.lane_add(&keys[1], &sc("lobby"), Entry::new("Kids 2", "file:k2")).unwrap();
         assert_eq!(l.lane(&keys[1], "screen:lobby").unwrap().at_end, AtEnd::Stay);
         let p = plan(&l.sections(), 1, &screens());
-        assert!(!p["lobby"].auto);
         let mut lanes = Lanes::default();
-        assert!(lanes.reconcile(&p).is_empty(), "it waits; the lobby shows Main");
-        // The operator clicks its second tile: it plays, on the clicked tile, and the timer doesn't move it.
-        lanes.start("screen:lobby", p["lobby"].origin, &p);
+        // Worship goes live for the first time: the lane plays without a click, and the timer doesn't move it.
         assert!(matches!(&lanes.reconcile(&p)[..], [Action::Start { screen, .. }] if screen == "lobby"));
         let t0 = Instant::now();
         let lane = l.lane(&keys[1], "screen:lobby").unwrap();
@@ -536,9 +523,12 @@ mod tests {
         // Show Main on its tab: it stops and doesn't come back by itself in this section.
         assert_eq!(lanes.stop("screen:lobby", &p), ["lobby"]);
         assert!(lanes.reconcile(&p).is_empty());
-        // A looping lane still starts by itself (Pre-Service's lanes in the test service loop).
-        let p0 = plan(&l.sections(), 0, &screens());
-        assert!(p0["right"].auto && p0["lobby"].auto);
+        // A tile click plays it again.
+        lanes.start("screen:lobby", p["lobby"].origin, &p);
+        assert!(matches!(&lanes.reconcile(&p)[..], [Action::Start { screen, .. }] if screen == "lobby"));
+        // So does another section and back, unless it was stopped here.
+        lanes.reconcile(&plan(&l.sections(), 3, &screens()));
+        assert!(lanes.reconcile(&p).iter().any(|a| matches!(a, Action::Start { screen, plan } if screen == "lobby" && plan.origin == 1)));
     }
 
     #[test]

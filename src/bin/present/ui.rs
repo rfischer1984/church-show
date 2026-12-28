@@ -961,6 +961,11 @@ impl Ui {
     }
     /// Project state: {path, name, dirty}.
     #[cfg(feature = "native-workspace")]
+    /// Whether a project is open (None: it is being read or saved right now).
+    pub(crate) fn native_project_open(&self) -> Option<bool> {
+        self.project.try_lock().ok().map(|p| p.workspace.is_some())
+    }
+    #[cfg(feature = "native-workspace")]
     pub(crate) fn native_project_status(&self) -> serde_json::Value {
         self.project_status()
     }

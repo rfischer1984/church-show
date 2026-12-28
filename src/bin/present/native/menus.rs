@@ -246,7 +246,7 @@ pub(super) fn fill(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, reload: 
             None => {
                 state.borrow_mut().current = None;
                 ws.set_selected_src("".into());
-                ws.set_title_text("Choose a presentation or playlist".into());
+                ws.set_title_text("Choose a presentation or service".into());
                 super::empty_slides(ws, state);
             }
         },
@@ -422,8 +422,14 @@ pub(super) fn with_undo_result(ws: &Workspace, text: &str, undo: impl Fn(&Worksp
 
 fn remember_change(ws: &Workspace, file: Option<&str>, text: &str, undo: impl Fn(&Workspace) -> anyhow::Result<()> + 'static, redo: impl Fn(&Workspace) -> anyhow::Result<()> + 'static) {
     menus().borrow_mut().history.push(super::undo::Entry { label: text.to_string(), key: file.map(str::to_string), undo: Rc::new(undo), redo: Rc::new(redo) });
-    ws.set_undo_label("Undo".into());
     ws.set_status(text.into());
+    offer(ws, "Undo");
+}
+
+/// Puts Undo or Redo on the message that shows now (and on no other).
+fn offer(ws: &Workspace, label: &str) {
+    ws.set_undo_text(ws.get_status());
+    ws.set_undo_label(label.into());
 }
 
 /// The presentation at `file` was changed by something Undo doesn't know about: what could be undone
@@ -446,9 +452,9 @@ pub(super) fn undo_step(ws: &Workspace) {
             if let Err(error) = undo(ws) {
                 menus().borrow_mut().history.retry(true);
                 super::fail(ws, error.to_string());
-                ws.set_undo_label("Undo".into());
+                offer(ws, "Undo");
             } else if menus().borrow().history.can_redo() {
-                ws.set_undo_label("Redo".into());
+                offer(ws, "Redo");
             }
         }
         None => ws.set_status("Nothing to undo".into()),
@@ -468,9 +474,9 @@ pub(super) fn redo_step(ws: &Workspace) {
             if let Err(error) = redo(ws) {
                 menus().borrow_mut().history.retry(false);
                 super::fail(ws, error.to_string());
-                ws.set_undo_label("Redo".into());
+                offer(ws, "Redo");
             } else if menus().borrow().history.can_undo() {
-                ws.set_undo_label("Undo".into());
+                offer(ws, "Undo");
             }
         }
         None => ws.set_status("Nothing to redo".into()),
@@ -657,9 +663,6 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 items.push(item("Sign In…", account));
             }
             items.push(item("Settings…", |ws: &Workspace| ws.invoke_open_settings()));
-            if crate::updates::available() {
-                items.push(item("Check for Updates…", send("check_updates")));
-            }
             items.push(line());
             items.push(item("Back Up Everything…", send("export_bundle")));
             items.push(item("Restore from Backup…", send("import_bundle")));
@@ -769,6 +772,11 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                         item(crate::menu::FILE_BROWSER, move |_: &Workspace| churchshow::platform::reveal(std::path::Path::new(&path))),
                     ]
                     .into_iter()
+                    // Added here: it can come off the list, like its ✕ (the file stays).
+                    .chain((what.as_str() == "media" && ws.get_media().iter().any(|m| m.path == which && m.local)).then(|| {
+                        let p = which.clone();
+                        item("Remove from This List", move |ws: &Workspace| ws.invoke_media_remove(p.clone()))
+                    }))
                     .chain(crate::sharedsync::is_shared(std::path::Path::new(which.as_str())).then(|| {
                         let (ui, p) = (ui.clone(), vec![which.to_string()]);
                         item("Add to My Library", move |ws: &Workspace| add_to_library(&ui, ws, &p))
@@ -942,7 +950,7 @@ pub(super) fn versions_menu(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>,
     open_menu(ws, x, y, items);
 }
 
-/// Apply Theme… to one presentation (a picker, then every slide takes it).
+/// Apply Template… to one presentation (a picker, then every slide takes it).
 pub(super) fn apply_template_to(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, path: String, name: String, src: String) {
     let (ui1, state1) = (ui.clone(), state.clone());
     pick_template(ui, ws, &format!("Apply a template to “{name}”"), "Every slide takes the template's look — background, text position, font, size and color. The words stay the same. A backup of the current version is kept.", "Apply", &[], move |ws, theme| {

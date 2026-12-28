@@ -4,7 +4,7 @@
 //! writes the port and a random key to `assistant-access.json` in its settings folder (readable by
 //! this user only). The app does the work (`native/assistant.rs`), so team services sync as usual.
 //!
-//! Settings → General → AI assistants: nothing works until "Let AI assistants see and change services"
+//! Settings → Advanced → AI assistants: nothing works until "Let AI assistants see and change services"
 //! is on; the run-the-show tools also need "Let them run the show".
 
 use serde_json::{json, Value};

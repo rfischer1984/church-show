@@ -585,6 +585,8 @@ struct Bridge {
     /// Windows: the hidden menu bar, opened from the Menu button or an Alt tap.
     #[cfg(windows)]
     win_menu: crate::menu::WinMenu,
+    /// What the menus were last set for (`menu_usable`).
+    menu_now: Option<crate::menu::Usable>,
 }
 
 /// Where the menu opens from the keyboard (logical pixels in the window).
@@ -665,8 +667,27 @@ impl Bridge {
         self.ws.borrow().as_ref().and_then(|w| w.upgrade())
     }
 
+    /// Grays out the menu items that have nothing to act on, when that changes.
+    fn menu_usable(&mut self) {
+        let (Some(ws), Some(ui), Some(menu)) = (self.ws(), &self.app.ui, &self.app.menu) else { return };
+        let editing = ws.get_editing();
+        let native = |src: &str| src.strip_prefix("file:").is_some_and(|p| churchshow::doc::is_native_path(std::path::Path::new(p)));
+        let presentation = if editing {
+            self.state.borrow().edit.as_ref().and_then(|d| d["src"].as_str()).is_some_and(native)
+        } else {
+            presentations::shown(&self.state).as_deref().is_some_and(native)
+        };
+        let project = ui.native_project_open().unwrap_or(self.menu_now.is_some_and(|m| m.project));
+        let now = crate::menu::Usable { presentation, editing, text_box: ws.get_ed_selected() >= 0, project };
+        if self.menu_now != Some(now) {
+            crate::menu::set_usable(menu, now);
+            self.menu_now = Some(now);
+        }
+    }
+
     /// Menu picks and quitting, which the web page used to handle.
     fn actions(&mut self) {
+        self.menu_usable();
         if self.app.action.0 == self.action_seen {
             return;
         }
@@ -726,7 +747,7 @@ impl Bridge {
                 }
             }
             "versions" => {
-                let src = if ws.get_editing() { self.state.borrow().edit.as_ref().and_then(|d| d["src"].as_str().map(str::to_string)) } else { self.state.borrow().current.clone() };
+                let src = if ws.get_editing() { self.state.borrow().edit.as_ref().and_then(|d| d["src"].as_str().map(str::to_string)) } else { presentations::shown(&self.state) };
                 match src {
                     Some(src) => menus::versions_menu(&ui, &ws, &self.state, &src, 380.0, 60.0),
                     None => fail(&ws, "Select a presentation first."),
@@ -1836,6 +1857,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
         drop_at: None,
         #[cfg(windows)]
         win_menu: Default::default(),
+        menu_now: None,
     };
     // Slint's winit backend, but without its own (empty) macOS menu bar: Church Show's menus stay.
     let builder = i_slint_backend_winit::Backend::builder().with_custom_application_handler(Box::new(bridge));

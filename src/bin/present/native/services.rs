@@ -596,9 +596,12 @@ pub(super) fn section_menu(ui: &Arc<Ui>, _ws: &Workspace, state: &Rc<RefCell<Sta
         let label = if own == crate::deck::NO_TEMPLATE {
             "Template: None…".to_string()
         } else {
-            match template_name(&ui, &own).or_else(|| template_name(&ui, &crate::settings::main_template()).map(|n| format!("{n} (Main's)"))) {
-                Some(n) => format!("Template: {n}…"),
-                None => "Template…".into(),
+            // The words the picker uses. Main's own template is named only while it is in the Templates list.
+            let main = crate::settings::main_template();
+            match (template_name(&ui, &own), ui.native_templates().iter().find(|t| t["path"].as_str() == Some(main.as_str())).and_then(|t| t["name"].as_str())) {
+                (Some(n), _) => format!("Template: {n}…"),
+                (None, Some(n)) => format!("Template: Same as Main ({n})…"),
+                (None, None) => "Template: Same as Main…".into(),
             }
         };
         out.push((label, Some(Box::new(move |ws: &Workspace| {
@@ -713,7 +716,7 @@ pub(super) fn fill_settings(ws: &Workspace) {
     ws.global::<SettingsData>().set_svc_sections(slint::ModelRc::new(slint::VecModel::from(rows)));
 }
 
-/// Settings → Services: the church's own trivia questions.
+/// The Trivia folder's Edit Questions: the church's own trivia questions.
 pub(super) fn fill_trivia(ws: &Workspace) {
     let rows: Vec<super::TrivQ> = pending::trivia()
         .custom

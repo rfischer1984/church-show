@@ -194,8 +194,8 @@ struct TabWatch {
     /// Main's tab, a lane with its own items or blank here, or one that shows Main here.
     main: bool,
     has_lane: bool,
-    /// Starts by itself (Loop on, or Blank); otherwise waits for a tile.
-    auto: bool,
+    /// Where its lane comes from: "service#section".
+    from: String,
 }
 
 fn screen_color(st: &crate::settings::Settings, id: &str) -> slint::Color {
@@ -277,7 +277,7 @@ pub(super) fn refresh(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) 
         dots: ModelRc::new(VecModel::from(shows_main.iter().map(|s| screen_color(&st, &s.id)).collect::<Vec<_>>())),
         ..Default::default()
     }];
-    let mut watch = vec![TabWatch { ids: Vec::new(), main: true, has_lane: true, auto: true }];
+    let mut watch = vec![TabWatch { ids: Vec::new(), main: true, has_lane: true, from: String::new() }];
     for t in &screens {
         let (id, name) = (&t.lane.id, &t.lane.name);
         // The lane in force here: this section's, or one kept from an earlier section.
@@ -291,7 +291,7 @@ pub(super) fn refresh(ui: &Arc<Ui>, ws: &Workspace, state: &Rc<RefCell<State>>) 
             (Some((_, l)), false) => l.summary(),
             (None, false) => "Shows Main here".into(),
         };
-        watch.push(TabWatch { ids: t.ids.clone(), main: false, has_lane: plan.is_some(), auto: plan.is_some_and(|p| p.auto) });
+        watch.push(TabWatch { ids: t.ids.clone(), main: false, has_lane: plan.is_some(), from: plan.map(|p| format!("{}#{}", list.id, p.section_key)).unwrap_or_default() });
         tabs.push(LaneTab {
             id: id.as_str().into(),
             name: name.as_str().into(),
@@ -606,21 +606,18 @@ fn tab_status(w: &TabWatch, s: &serde_json::Value) -> (&'static str, LaneTone) {
         return ("Shows Main", LaneTone::Quiet);
     }
     let chans = s["channels"].as_array();
-    let running = w.ids.iter().any(|id| {
-        if id == crate::settings::MAIN_SCREEN {
-            !s["main_lane"].is_null()
-        } else {
-            chans.into_iter().flatten().any(|c| c["id"] == id.as_str() && !c["lane"].is_null())
-        }
-    });
-    match (presenting, running, w.auto) {
-        (true, true, _) => ("Playing", LaneTone::Live),
-        (true, false, true) => ("Stopped", LaneTone::Stopped),
-        (true, false, false) => ("Click a tile", LaneTone::Waiting),
+    // What this section's lane is doing on its screens. None: another section is up, and this lane starts with its own.
+    let playing = w.ids.iter().filter_map(|id| {
+        let now = if id == crate::settings::MAIN_SCREEN { &s["main_lane_now"] } else { &chans.into_iter().flatten().find(|c| c["id"] == id.as_str())?["lane_now"] };
+        (now["from"] == w.from.as_str()).then(|| now["playing"] == true)
+    }).reduce(|a, b| a || b);
+    match (presenting, playing) {
+        (true, Some(true)) => ("Playing", LaneTone::Live),
+        (true, Some(false)) => ("Stopped", LaneTone::Stopped),
         // Not presenting: the lane plays in the preview only.
-        (false, true, _) => ("In preview", LaneTone::Quiet),
-        (false, false, true) => ("Stopped", LaneTone::Quiet),
-        (false, false, false) => ("Click a tile", LaneTone::Quiet),
+        (false, Some(true)) => ("In preview", LaneTone::Quiet),
+        (false, Some(false)) => ("Stopped", LaneTone::Quiet),
+        (_, None) => ("Ready", LaneTone::Quiet),
     }
 }
 
@@ -743,9 +740,6 @@ pub(super) fn alerts_menu(ui: &Arc<Ui>, ws: &Workspace, proxy: &Proxy, x: f32, y
             }
         }));
     }
-    if store.kinds.is_empty() {
-        items.push(menus::item("Set Up Alerts…", |ws: &Workspace| super::settings::open_at(ws, super::settings::page::ALERTS)));
-    }
     if !st["alert"].is_null() {
         let proxy = proxy.clone();
         items.push(menus::item("Clear Alert", move |_| {
@@ -781,4 +775,22 @@ pub(super) fn alerts_menu(ui: &Arc<Ui>, ws: &Workspace, proxy: &Proxy, x: f32, y
     items.push(menus::line());
     items.push(menus::item("Alert and Stage Settings…", |ws: &Workspace| super::settings::open_at(ws, super::settings::page::ALERTS)));
     menus::open_menu(ws, x, y, items);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lane_tab_says_what_its_own_sections_lane_is_doing() {
+        let tab = |from: &str| TabWatch { ids: vec!["right".into()], main: false, has_lane: true, from: from.into() };
+        let state = |presenting: bool, now: serde_json::Value| serde_json::json!({ "output": presenting, "channels": [{ "id": "right", "lane_now": now }] });
+        let playing = serde_json::json!({ "from": "sun#pre", "playing": true });
+        assert_eq!(tab_status(&tab("sun#pre"), &state(true, playing.clone())).0, "Playing");
+        assert_eq!(tab_status(&tab("sun#pre"), &state(false, playing.clone())).0, "In preview");
+        assert_eq!(tab_status(&tab("sun#pre"), &state(true, serde_json::json!({ "from": "sun#pre", "playing": false }))).0, "Stopped");
+        // Another section is up, or none yet: this lane starts with its own section.
+        assert_eq!(tab_status(&tab("sun#worship"), &state(true, playing)).0, "Ready");
+        assert_eq!(tab_status(&tab("sun#pre"), &state(true, serde_json::Value::Null)).0, "Ready");
+    }
 }

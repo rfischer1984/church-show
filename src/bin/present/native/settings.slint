@@ -134,7 +134,7 @@ export struct VmixRow {
     sound: bool,
 }
 
-/// A trivia question of the church's own (Settings → Services); wrong answers joined by commas.
+/// A trivia question of the church's own (Edit Questions in the Trivia folder); wrong answers joined by commas.
 export struct TrivQ {
     question: string,
     answer: string,
@@ -237,7 +237,7 @@ export global SettingsData {
     callback vm-row-sound(int);
     callback vm-row-add(string);
     callback vm-row-remove(int);
-    // Services: the church's own trivia questions (saved as they're typed).
+    // Services: the church's own trivia questions (Edit Questions in the Trivia folder).
     in-out property <[TrivQ]> triv;
     in-out property <string> triv-q;
     in-out property <string> triv-a;
@@ -731,6 +731,7 @@ export component SettingsPanel inherits CloseKeys {
                         { icon: "speaker_notes", label: "Stage", sec: 9 },
                     ]: Nav { icon: s.icon; label: s.label; on: SettingsData.section == s.sec; clicked => { SettingsData.section = s.sec; } }
                     if SettingsData.stream-feature: Nav { icon: "videocam"; label: "Streaming"; on: SettingsData.section == 10; clicked => { SettingsData.section = 10; } }
+                    Nav { icon: "tune"; label: "Advanced"; on: SettingsData.section == 14; clicked => { SettingsData.section = 14; } }
                     Nav { icon: "account_circle"; label: "Account"; on: SettingsData.section == 5; clicked => { SettingsData.section = 5; } }
                     Nav { icon: "info"; label: "About"; on: SettingsData.section == 6; clicked => { SettingsData.section = 6; } }
                     }
@@ -746,7 +747,7 @@ export component SettingsPanel inherits CloseKeys {
                     padding-top: 14px;
                     height: 58px;
                     Text {
-                        text: SettingsData.section == 0 ? "General" : SettingsData.section == 1 ? "Screens" : SettingsData.section == 2 ? "Audio" : SettingsData.section == 3 ? "Remote" : SettingsData.section == 4 ? "Media" : SettingsData.section == 5 ? "Account" : SettingsData.section == 7 ? "Services" : SettingsData.section == 8 ? "Alerts" : SettingsData.section == 9 ? "Stage" : SettingsData.section == 10 ? "Streaming" : SettingsData.section == 11 ? "Lanes" : SettingsData.section == 12 ? "Templates" : SettingsData.section == 13 ? "Quick Actions" : "About";
+                        text: SettingsData.section == 0 ? "General" : SettingsData.section == 1 ? "Screens" : SettingsData.section == 2 ? "Audio" : SettingsData.section == 3 ? "Remote" : SettingsData.section == 4 ? "Media" : SettingsData.section == 5 ? "Account" : SettingsData.section == 7 ? "Services" : SettingsData.section == 8 ? "Alerts" : SettingsData.section == 9 ? "Stage" : SettingsData.section == 10 ? "Streaming" : SettingsData.section == 11 ? "Lanes" : SettingsData.section == 12 ? "Templates" : SettingsData.section == 13 ? "Quick Actions" : SettingsData.section == 14 ? "Advanced" : SettingsData.section == 15 ? "Trivia questions" : "About";
                         font-size: 22px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1;
                     }
                     Btn { ghost: true; icon: "close"; clicked => { SettingsData.cancel(); } }
@@ -791,23 +792,9 @@ export component SettingsPanel inherits CloseKeys {
                                 }
                                 if SettingsData.hw-note != "": Mono { text: SettingsData.hw-note; }
                             }
-                            Group { text: "About"; }
-                            Box {
-                                Row { first: true; label: "Church Show"; help: "Presentation software for churches and events."; }
-                                Mono { text: "Settings file: " + SettingsData.settings-path; }
-                            }
                             Group { text: "Ready to present?"; }
                             Box {
                                 Row { first: true; label: "Check the service automatically"; help: "Checks the open service in the background and before Present turns the screens on. Off: only when you click Check."; Switch { on: SettingsData.auto-check; toggled(v) => { SettingsData.change("check_automatically", v ? "true" : "false"); } } }
-                            }
-                            Group { text: "AI assistants"; }
-                            Box {
-                                Row { first: true; label: "Let AI assistants see and change services"; help: "Claude or ChatGPT on this computer can read your services, songs and Bible, and add, move and change items. They can't change the service that's on the screens, or a team service you can only view."; Switch { on: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_access", v ? "true" : "false"); } } }
-                                Row { label: "Let them run the show"; help: "They can also put an item on the screens, go to the next or previous slide, and clear."; Switch { on: SettingsData.assistant-run-show; enabled: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_run_show", v ? "true" : "false"); } } }
-                                Row { label: "Claude app"; help: "Copy, then in Claude: Settings → Developer → Edit Config. Paste into claude_desktop_config.json (keep anything already there), save, and restart Claude."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-app"); } } }
-                                Row { label: "Claude Code"; help: "Copy, paste into Terminal and press " + (SettingsData.mac ? "Return" : "Enter") + "."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-code"); } } }
-                                Row { label: "ChatGPT (Codex)"; help: "Copy, paste into Terminal and press " + (SettingsData.mac ? "Return" : "Enter") + ". Codex in the ChatGPT app and in Terminal both use it."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("codex"); } } }
-                                Mono { text: "Helper: " + SettingsData.assistant-helper + " --mcp"; }
                             }
                             if SettingsData.listen-feature: Group { text: "Listen"; }
                             if SettingsData.listen-feature: Box {
@@ -1053,7 +1040,6 @@ export component SettingsPanel inherits CloseKeys {
                                     Slider { width: 180px; minimum: 0; maximum: 100; value: SettingsData.volume; changed(v) => { SettingsData.change("volume", round(v)); } }
                                     Text { width: 44px; text: SettingsData.volume + "%"; color: Theme.dim; horizontal-alignment: right; vertical-alignment: center; }
                                 }
-                                Row { label: "Output device"; help: "Uses this computer's sound output, from its sound settings."; }
                             }
                         }
 
@@ -1105,7 +1091,7 @@ export component SettingsPanel inherits CloseKeys {
                         // ---------------------------------------------------------- Services
                         if SettingsData.section == 7: VerticalLayout {
                             spacing: 10px;
-                            if SettingsData.template-teams.length > 0: Group { text: "Team Library templates"; }
+                            if SettingsData.template-teams.length > 0: Group { text: "Team service plans"; }
                             if SettingsData.template-teams.length > 0: Box {
                                 Row {
                                     first: true;
@@ -1118,10 +1104,10 @@ export component SettingsPanel inherits CloseKeys {
                                         selected => { SettingsData.template-pick-team(self.current-index); }
                                     }
                                 }
-                                if !SettingsData.templates-available && SettingsData.sync-feature: Row { label: "Templates are unavailable"; help: "Connect to SuiteSpot to load Team Library templates."; }
+                                if !SettingsData.templates-available && SettingsData.sync-feature: Row { label: "Service plans are unavailable"; help: "Connect to the sync server to load your team's service plans."; }
                                 if SettingsData.templates-available && !SettingsData.template-editing: Row {
-                                    label: "Template";
-                                    if SettingsData.template-names.length == 0: Text { text: SettingsData.template-busy ? "Loading…" : "No templates yet"; font-size: 13px; color: Theme.dim; vertical-alignment: center; }
+                                    label: "Service plan";
+                                    if SettingsData.template-names.length == 0: Text { text: SettingsData.template-busy ? "Loading…" : "No service plans yet"; font-size: 13px; color: Theme.dim; vertical-alignment: center; }
                                     if SettingsData.template-names.length > 0: ComboBox {
                                         width: 220px;
                                         enabled: !SettingsData.template-busy;
@@ -1178,15 +1164,15 @@ export component SettingsPanel inherits CloseKeys {
                                 }
                                 if SettingsData.templates-available: Row {
                                     label: "";
-                                    if SettingsData.templates-manage && !SettingsData.template-editing: Btn { label: "New template"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-edit(true); } }
+                                    if SettingsData.templates-manage && !SettingsData.template-editing: Btn { label: "New Plan"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-edit(true); } }
                                     if SettingsData.templates-manage && !SettingsData.template-editing && SettingsData.template-index >= 0: Btn { ghost: true; label: "Edit"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-edit(false); } }
                                     if SettingsData.templates-manage && !SettingsData.template-editing && SettingsData.template-index >= 0: Btn { ghost: true; danger: true; label: "Delete"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-remove(); } }
                                     if SettingsData.template-editing: Btn { ghost: true; label: "Cancel"; enabled: !SettingsData.template-busy; clicked => { SettingsData.template-cancel(); } }
-                                    if SettingsData.template-editing: Btn { label: SettingsData.template-busy ? "Saving…" : "Save template"; enabled: SettingsData.templates-manage && !SettingsData.template-busy; clicked => { SettingsData.template-save(); } }
+                                    if SettingsData.template-editing: Btn { label: SettingsData.template-busy ? "Saving…" : "Save Plan"; enabled: SettingsData.templates-manage && !SettingsData.template-busy; clicked => { SettingsData.template-save(); } }
                                 }
                             }
                             Group { text: "My Library starting sections"; }
-                            Text { text: "Changes save automatically and sync to your other computers. Existing services keep their own sections. Click a type to change it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Text { text: "New services start with these sections. Saved changes sync to your other computers. Existing services keep their own sections. Click a type to change it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
                             Box {
                                 for r[i] in SettingsData.svc-sections: VerticalLayout {
                                     Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
@@ -1226,47 +1212,6 @@ export component SettingsPanel inherits CloseKeys {
                                 alignment: start;
                                 Btn { ghost: true; icon: "restart_alt"; label: "Restore Defaults"; clicked => { SettingsData.svc-reset(); } }
                             }
-                            Group { text: "Your trivia questions"; }
-                            Text { text: "Bible Trivia uses these when Questions from is set to Mine or Both. They save as you type and sync to your other computers. Add three wrong answers to use a question as multiple choice."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
-                            Box {
-                                for q[i] in SettingsData.triv: VerticalLayout {
-                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
-                                    VerticalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 10px;
-                                        padding-top: 8px;
-                                        padding-bottom: 8px;
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            Field { horizontal-stretch: 1; value: q.question; placeholder: "Question"; done(t) => { SettingsData.triv-edit(i, "question", t); } }
-                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.triv-remove(i); } }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            Field { width: 200px; value: q.answer; placeholder: "Answer"; done(t) => { SettingsData.triv-edit(i, "answer", t); } }
-                                            Field { horizontal-stretch: 1; value: q.wrong; placeholder: "Wrong answers, separated by commas (optional)"; done(t) => { SettingsData.triv-edit(i, "wrong", t); } }
-                                        }
-                                    }
-                                }
-                                VerticalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 10px;
-                                    padding-top: 10px;
-                                    padding-bottom: 10px;
-                                    spacing: 6px;
-                                    Rectangle { height: SettingsData.triv.length == 0 ? 0 : 1px; background: Theme.line; }
-                                    Text { text: "Add a question"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                    Field { value: SettingsData.triv-q; placeholder: "Who built the ark?"; done(t) => { SettingsData.triv-q = t; } accepted(t) => { SettingsData.triv-q = t; SettingsData.triv-add(); } }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Field { width: 200px; value: SettingsData.triv-a; placeholder: "Noah"; done(t) => { SettingsData.triv-a = t; } accepted(t) => { SettingsData.triv-a = t; SettingsData.triv-add(); } }
-                                        Field { horizontal-stretch: 1; value: SettingsData.triv-w; placeholder: "Moses, Abraham, David"; done(t) => { SettingsData.triv-w = t; } accepted(t) => { SettingsData.triv-w = t; SettingsData.triv-add(); } }
-                                        Btn { label: "Add"; clicked => { SettingsData.triv-add(); } }
-                                    }
-                                    if SettingsData.triv-note != "": Text { text: SettingsData.triv-note; color: #ff9aa8; font-size: 11.5px; wrap: word-wrap; }
-                                }
-                            }
                         }
 
                         // ---------------------------------------------------------- Account
@@ -1274,7 +1219,7 @@ export component SettingsPanel inherits CloseKeys {
                         if SettingsData.section == 8: VerticalLayout {
                             spacing: 10px;
                             Group { text: "Alert kinds"; }
-                            Text { text: "An alert is a bar along the bottom of the screens you tick, over whatever they show. Write ___ (three underscores) where the blank goes: you fill it in when you show the alert. Changes save as you go. The stream is not ticked unless you tick it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Text { text: "An alert is a bar along the bottom of the screens you tick, over whatever they show. Write ___ (three underscores) where the blank goes: you fill it in when you show the alert. The stream is not ticked unless you tick it."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
                             Box {
                                 for k[i] in SettingsData.alert-kinds: VerticalLayout {
                                     Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
@@ -1414,7 +1359,7 @@ export component SettingsPanel inherits CloseKeys {
                         if SettingsData.section == 9: VerticalLayout {
                             spacing: 10px;
                             Group { text: "Stage messages"; }
-                            Text { text: "A stage message shows large across the top of the Stage screen, and only there. Pick one from the Alerts button in the top bar, or type one there. Changes save as you go."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Text { text: "A stage message shows large across the top of the Stage screen, and only there. Pick one from the Alerts button in the top bar, or type one there."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
                             Box {
                                 for m[i] in SettingsData.stage-msgs: VerticalLayout {
                                     Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
@@ -1457,7 +1402,7 @@ export component SettingsPanel inherits CloseKeys {
                             if !SettingsData.vm-obs && !SettingsData.vm-off: VerticalLayout {
                                 spacing: 10px;
                             Group { text: "vMix"; }
-                            Text { text: "Church Show tells vMix to go live, to record and what to show. vMix runs on the computer that makes the stream; turn on its web controller in vMix's Settings → Web Controller. Changes save as you go."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Text { text: "Church Show tells vMix to go live, to record and what to show. vMix runs on the computer that makes the stream; turn on its web controller in vMix's Settings → Web Controller."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
                             Box {
                                 Row {
                                     first: true;
@@ -1712,6 +1657,66 @@ export component SettingsPanel inherits CloseKeys {
                             }
                         }
 
+                        // ---------------------------------------------------------- Advanced
+                        if SettingsData.section == 14: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "AI assistants"; }
+                            Box {
+                                Row { first: true; label: "Let AI assistants see and change services"; help: "Claude or ChatGPT on this computer can read your services, songs and Bible, and add, move and change items. They can't change the service that's on the screens, or a team service you can only view."; Switch { on: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_access", v ? "true" : "false"); } } }
+                                Row { label: "Let them run the show"; help: "They can also put an item on the screens, go to the next or previous slide, and clear."; Switch { on: SettingsData.assistant-run-show; enabled: SettingsData.assistant-access; toggled(v) => { SettingsData.change("assistant_run_show", v ? "true" : "false"); } } }
+                                Row { label: "Claude app"; help: "Copy, then in Claude: Settings → Developer → Edit Config. Paste into claude_desktop_config.json (keep anything already there), save, and restart Claude."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-app"); } } }
+                                Row { label: "Claude Code"; help: "Copy, paste into " + (SettingsData.mac ? "Terminal" : "Command Prompt") + " and press " + (SettingsData.mac ? "Return" : "Enter") + "."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("claude-code"); } } }
+                                Row { label: "ChatGPT (Codex)"; help: "Copy, paste into " + (SettingsData.mac ? "Terminal" : "Command Prompt") + " and press " + (SettingsData.mac ? "Return" : "Enter") + ". Codex in the ChatGPT app and on the command line both use it."; Btn { ghost: true; icon: "content_copy"; label: "Copy"; clicked => { SettingsData.assistant-copy("codex"); } } }
+                                Mono { text: "Helper: " + SettingsData.assistant-helper + " --mcp"; }
+                            }
+                        }
+
+                        // ---------------------------------------------------------- Trivia questions (the Trivia folder's Edit Questions)
+                        if SettingsData.section == 15: VerticalLayout {
+                            spacing: 10px;
+                            Group { text: "Your trivia questions"; }
+                            Text { text: "Bible Trivia uses these when Questions from is set to Mine or Both. Saved changes sync to your other computers. Add three wrong answers to use a question as multiple choice."; font-size: 11.25px; color: (Theme.brenton ? #a9b9d0 : #b6b6ba); wrap: word-wrap; }
+                            Box {
+                                for q[i] in SettingsData.triv: VerticalLayout {
+                                    Rectangle { height: i == 0 ? 0 : 1px; background: Theme.line; }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { horizontal-stretch: 1; value: q.question; placeholder: "Question"; done(t) => { SettingsData.triv-edit(i, "question", t); } }
+                                            Btn { ghost: true; danger: true; icon: "delete"; clicked => { SettingsData.triv-remove(i); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { width: 200px; value: q.answer; placeholder: "Answer"; done(t) => { SettingsData.triv-edit(i, "answer", t); } }
+                                            Field { horizontal-stretch: 1; value: q.wrong; placeholder: "Wrong answers, separated by commas (optional)"; done(t) => { SettingsData.triv-edit(i, "wrong", t); } }
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 10px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 6px;
+                                    Rectangle { height: SettingsData.triv.length == 0 ? 0 : 1px; background: Theme.line; }
+                                    Text { text: "Add a question"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                    Field { value: SettingsData.triv-q; placeholder: "Who built the ark?"; done(t) => { SettingsData.triv-q = t; } accepted(t) => { SettingsData.triv-q = t; SettingsData.triv-add(); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field { width: 200px; value: SettingsData.triv-a; placeholder: "Noah"; done(t) => { SettingsData.triv-a = t; } accepted(t) => { SettingsData.triv-a = t; SettingsData.triv-add(); } }
+                                        Field { horizontal-stretch: 1; value: SettingsData.triv-w; placeholder: "Moses, Abraham, David"; done(t) => { SettingsData.triv-w = t; } accepted(t) => { SettingsData.triv-w = t; SettingsData.triv-add(); } }
+                                        Btn { label: "Add"; clicked => { SettingsData.triv-add(); } }
+                                    }
+                                    if SettingsData.triv-note != "": Text { text: SettingsData.triv-note; color: #ff9aa8; font-size: 11.5px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+
                         // ---------------------------------------------------------- About
                         if SettingsData.section == 6: VerticalLayout {
                             spacing: 10px;
@@ -1732,6 +1737,7 @@ export component SettingsPanel inherits CloseKeys {
                                     if SettingsData.updates-feature: Btn { height: 32px; label: "Check for Updates…"; clicked => { SettingsData.check-updates(); } }
                                 }
                             }
+                            Mono { text: "Settings file: " + SettingsData.settings-path; }
                             Group { text: "Changelog"; }
                             Box {
                                 VerticalLayout {
@@ -1765,7 +1771,8 @@ export component SettingsPanel inherits CloseKeys {
                         }
                     }
                 }
-                // Close / Save, on every page: Save saves every change in Settings.
+                // Close, and Save where it has something to do: Account, About and Templates save by themselves. Save saves every
+                // change in Settings, so it shows on every page while something waits for it.
                 Rectangle {
                     height: 63px;
                     background: (Theme.brenton ? #050d182e : #0b0b0f2e);
@@ -1784,7 +1791,7 @@ export component SettingsPanel inherits CloseKeys {
                             overflow: elide;
                         }
                         Btn { height: 34px; label: "Close"; clicked => { SettingsData.cancel(); } }
-                        Btn { height: 34px; primary: true; enabled: SettingsData.dirty; label: "Save"; clicked => { SettingsData.save(); } }
+                        if SettingsData.dirty || (SettingsData.section != 5 && SettingsData.section != 6 && SettingsData.section != 12): Btn { height: 34px; primary: true; enabled: SettingsData.dirty; label: "Save"; clicked => { SettingsData.save(); } }
                     }
                 }
             }

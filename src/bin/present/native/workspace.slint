@@ -60,7 +60,7 @@ export struct Entry {
 /// A right-click menu line: an item (0), a line (1) or a heading (2).
 /// What an update-window button does (see updates.rs).
 // What a lane tab's lane is doing now: quiet, live (playing or on air: a live dot), waiting for a tile, or stopped.
-export enum LaneTone { quiet, live, waiting, stopped }
+export enum LaneTone { quiet, live, stopped }
 
 export enum UpdAct { none, later, hide, skip, install-now, install-on-quit, cancel, retry }
 
@@ -642,13 +642,13 @@ component LaneCard inherits Rectangle {
                 height: 18px;
                 width: min(chip.preferred-width + 12px, 140px);
                 border-radius: 9px;
-                background: t.tone == LaneTone.live ? #ff69762e : t.tone == LaneTone.waiting ? #ffc21f29 : t.tone == LaneTone.stopped ? #ffffff14 : #ffffff0d;
+                background: t.tone == LaneTone.live ? #ff69762e : t.tone == LaneTone.stopped ? #ffffff14 : #ffffff0d;
                 chip := Text {
                     width: parent.width - 12px;
                     text: t.status;
                     font-size: 10.5px;
                     font-weight: 700;
-                    color: t.tone == LaneTone.live ? #ffb0b8 : t.tone == LaneTone.waiting ? #ffd36b : Theme.dim;
+                    color: t.tone == LaneTone.live ? #ffb0b8 : Theme.dim;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     overflow: elide;
@@ -1224,7 +1224,7 @@ export component Workspace inherits Window {
     callback trivia-set(string, string);
     callback trivia-done(bool);
     callback trivia-bible-menu(length, length);
-    in property <string> title-text: "Choose a presentation or playlist";
+    in property <string> title-text: "Choose a presentation or service";
     in property <[SlideCard]> slides;
     in property <[SlideBlock]> blocks;
     // Service layout: false = items listed in the sidebar (A), true = each item a group you can close in the grid (B).
@@ -1488,6 +1488,9 @@ export component Workspace inherits Window {
     callback prompt-done();
     // Messages can offer Undo.
     in-out property <string> undo-label;
+    // The message it goes with: any other message shows no Undo.
+    in-out property <string> undo-text;
+    property <bool> undo-on: root.undo-label != "" && root.status == root.undo-text;
     callback undo();
     // Theme picker.
     in property <string> import-files;
@@ -1981,7 +1984,7 @@ export component Workspace inherits Window {
     // Messages: 2.2 s, problems 4.5 s, with Undo 7 s (like the regular workspace); a new one starts over.
     in-out property <string> err-text;
     property <bool> status-error: root.status != "" && root.status == root.err-text;
-    status-timer := Timer { interval: root.undo-label != "" ? 7s : root.status-error ? 4.5s : 2.2s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
+    status-timer := Timer { interval: root.undo-on ? 7s : root.status-error ? 4.5s : 2.2s; running: root.status != ""; triggered => { root.status = ""; root.undo-label = ""; root.err-text = ""; } }
     changed status => { if (root.status != "") { status-timer.restart(); } }
     // Opening the sheet starts with every shortcut listed.
     changed keys-open => { if (root.keys-open) { root.keys-query = ""; root.keys-search(""); } else { keys.focus(); } }
@@ -2006,6 +2009,7 @@ export component Workspace inherits Window {
         if (root.qr-open) { root.qr-done(false); return true; }
         if (root.naming != 0) { root.add-cancel(); return true; }
         if (root.ctx-items.length > 0) { root.ctx-close(); return true; }
+        if (root.sync-open) { root.sync-open = false; return true; }
         if (root.theme-title != "") { root.theme-done(false); return true; }
         if (root.import-files != "") { root.import-done(false); return true; }
         if (TeamsData.panel != "") { TeamsData.close-panel(); return true; }
@@ -4263,7 +4267,7 @@ export component Workspace inherits Window {
         animate lift { duration: 200ms; }
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - 16px + self.lift;
-        width: min(toast.preferred-width + 30px + (root.undo-label != "" ? 80px : 0px), parent.width * 0.7);
+        width: min(toast.preferred-width + 30px + (root.undo-on ? 80px : 0px), parent.width * 0.7);
         height: max(38px, toast.preferred-height + 20px);
         border-radius: 12px;
         background: root.status-error ? #402330f5 : (Theme.brenton ? #152133f0 : #1f1f23f0);
@@ -4273,10 +4277,10 @@ export component Workspace inherits Window {
         drop-shadow-blur: 30px;
         HorizontalLayout {
             padding-left: 14px;
-            padding-right: root.undo-label != "" ? 8px : 14px;
+            padding-right: root.undo-on ? 8px : 14px;
             spacing: 12px;
             toast := Text { text: root.status != "" ? root.status : toast-box.last; color: Theme.text; font-size: 13px; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
-            if root.undo-label != "": VerticalLayout { alignment: center; Btn { ghost: true; label: root.undo-label; clicked => { root.undo(); } } }
+            if root.undo-on: VerticalLayout { alignment: center; Btn { ghost: true; label: root.undo-label; clicked => { root.undo(); } } }
         }
     }
 
@@ -4409,7 +4413,7 @@ export component Workspace inherits Window {
         }
     }
 
-    // The theme picker (New presentation…, Apply Theme…).
+    // The theme picker (New Presentation…, Apply Template…).
     if root.theme-title != "": Rectangle {
         background: (Theme.brenton ? #050a12b3 : #09090db3);
         TouchArea { clicked => { root.theme-done(false); } }
@@ -5104,7 +5108,7 @@ export component Workspace inherits Window {
                         LoopRow { label: "Multiple choice"; help: root.trivia-kids ? "Kids questions always have choices." : "Four choices. The right one lights up with the answer.";
                             LoopToggle { on: root.trivia-choices; enabled: !root.trivia-kids; label: ""; toggled(v) => { root.trivia-set("choices", v ? "true" : "false"); } }
                         }
-                        LoopRow { label: "Questions from"; help: root.trivia-mine == 1 ? "You have 1 question of your own (Settings → Services)." : "You have " + root.trivia-mine + " questions of your own (Settings → Services).";
+                        LoopRow { label: "Questions from"; help: root.trivia-mine == 1 ? "You have 1 question of your own (Edit Questions in the Trivia folder)." : "You have " + root.trivia-mine + " questions of your own (Edit Questions in the Trivia folder).";
                             Tab { width: 72px; label: "Built-in"; on: root.trivia-from == 0; clicked => { root.trivia-set("from", "0"); } }
                             Tab { width: 50px; label: "Mine"; on: root.trivia-from == 1; clicked => { root.trivia-set("from", "1"); } }
                             Tab { width: 50px; label: "Both"; on: root.trivia-from == 2; clicked => { root.trivia-set("from", "2"); } }

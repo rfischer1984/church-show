@@ -541,6 +541,7 @@ impl Updater {
 
     /// Checks at launch (after a short wait) and then once a day while `enabled` says so.
     pub fn start_daily(self: &Arc<Self>, enabled: impl Fn() -> bool + Send + 'static) {
+        std::thread::spawn(|| tidy(&downloads_dir()));
         if !automatic() {
             return;
         }
@@ -561,6 +562,36 @@ impl Updater {
 
 // ------------------------------------------------------------------ the real network and files
 
+/// Where downloaded updates are kept.
+fn downloads_dir() -> PathBuf {
+    churchshow::platform::app_dir().join("Updates")
+}
+
+/// Deletes old downloaded updates: the two newest versions stay (one may be waiting to go in), with a started download
+/// of theirs. Only files named the way `download` names them ("0.89.2-Church-Show-…") are touched.
+fn tidy(dir: &Path) {
+    let version = |name: &str| {
+        let (v, rest) = name.split_once('-')?;
+        let ours = v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u32>().is_ok()) && rest.starts_with("Church-Show-");
+        ours.then(|| v.to_string())
+    };
+    let files: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|f| Some((version(f.file_name().to_str()?)?, f.path())))
+        .collect();
+    let mut versions: Vec<&String> = files.iter().map(|(v, _)| v).collect();
+    versions.sort_by(|a, b| newer(b, a));
+    versions.dedup();
+    for (_, path) in files.iter().filter(|(v, _)| !versions.iter().take(2).any(|k| *k == v)) {
+        if let Err(e) = std::fs::remove_file(path) {
+            eprintln!("warning: old update {} not deleted: {e}", path.display());
+        }
+    }
+}
+
 struct RealIo;
 
 impl Io for RealIo {
@@ -579,7 +610,7 @@ impl Io for RealIo {
     }
 
     fn download(&self, r: &Release, progress: &dyn Fn(u64), cancel: &AtomicBool) -> Result<PathBuf, Option<String>> {
-        let dir = churchshow::platform::app_dir().join("Updates");
+        let dir = downloads_dir();
         std::fs::create_dir_all(&dir).map_err(|e| Some(format!("Church Show couldn't make its Updates folder ({e}).")))?;
         let dest = dir.join(format!("{}-{}", r.version, r.file_name));
         if dest.exists() && hash_file(&dest).ok().as_deref() == Some(r.sha256.as_str()) {
@@ -614,6 +645,7 @@ impl Io for RealIo {
             return Err(Some("The downloaded update didn't match what was published, so it wasn't installed. Try again.".into()));
         }
         std::fs::rename(&part, &dest).map_err(|e| Some(format!("Church Show couldn't save the update ({e}).")))?;
+        tidy(&dir);
         Ok(dest)
     }
 
@@ -871,6 +903,25 @@ mod tests {
         };
         r.signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(&r.signed_message()).as_ref());
         r
+    }
+
+    #[test]
+    fn old_downloads_are_deleted_and_the_two_newest_stay() {
+        let dir = std::env::temp_dir().join(format!("church-show-tidy-{}", churchshow::doc::new_id()));
+        std::fs::create_dir_all(dir.join("0.1.0-Church-Show-folder")).unwrap();
+        let old = ["0.9.9-Church-Show-0.9.9-alpha-Setup.exe", "0.88.0-Church-Show-0.88.0-alpha-Setup.exe", "0.88.0-Church-Show-0.88.0-alpha-Setup.exe.partial"];
+        let kept = ["0.89.10-Church-Show-0.89.10-alpha-Setup.exe", "0.89.9-Church-Show-0.89.9-alpha-Setup.exe", "0.89.10-Church-Show-0.89.10-alpha.dmg.partial", "notes.txt", "0.1.0-something-else.exe", "Church-Show-0.1.0.dmg"];
+        for f in old.iter().chain(&kept) {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        tidy(&dir);
+        for f in old {
+            assert!(!dir.join(f).exists(), "{f} is deleted");
+        }
+        for f in kept.iter().chain(&["0.1.0-Church-Show-folder"]) {
+            assert!(dir.join(f).exists(), "{f} stays");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

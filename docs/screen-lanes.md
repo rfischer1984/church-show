@@ -216,21 +216,20 @@ Until 0.46 every screen in Settings → Screens had its own lane. Now lanes are 
 - **Stays per screen:** the live area's screen list (Show Main, Clear), alerts, and Screens ▸ on library presentations,
   playlists and the Scripture window.
 
-## When lanes play (0.48.0)
+## When lanes play (0.89.3)
 
-Until 0.47 every lane of a section started by itself when the section ran. Now:
-
-- **Loop on starts by itself.** A lane with Loop on starts when its section runs (a slide of the section goes up on Main,
-  Present with the service open for the first section, or Start This Section's Lanes). Blank here also applies by itself.
-- **Loop off waits.** A lane with Loop off does nothing until the operator, while presenting, opens its tab and clicks a
-  tile. That tile goes up on the lane's screens; the other screens keep showing Main. With Loop off the lane moves only
-  when another tile is clicked (Advance every doesn't move it), like Main with its clicker.
-- **Clicking a tile of a looping lane** jumps there and keeps looping on its timer.
+- **Every lane with items starts with its section.** It starts when its section runs: a slide of the section goes up on
+  Main, Present is turned on with the service open (the first section), or Start This Section's Lanes. This includes the
+  first time after Church Show opens. Blank here works the same way. (From 0.48 to 0.89.2 a lane with Loop off waited for
+  a tile click.)
+- **Loop on** moves through the lane's slides on its timer and starts over after the last one.
+- **Loop off** stays on the first slide until another tile is clicked. Advance every doesn't move it.
+- **Clicking a tile** goes to that slide. A looping lane keeps looping from there.
 - **Stopping.** While presenting, the lane's tab has Show Main (its screens go back to Main's current slide) and Clear
   (its screens go blank, other screens keep Main). Esc (Clear all) stops every lane. A stopped lane stays stopped for the
   rest of its section, looping or not, until a tile of it is clicked or a later section gives the lane other items.
-- **Kept lanes** carry on into later sections only if they are playing (started by themselves or by a click). One that
-  was never started stays waiting.
+- **Kept lanes** carry on into later sections unless they were stopped.
+- **The tab says what its lane does:** Playing, In preview (not presenting), Stopped, or Ready (it starts with its section).
 - **New lanes start with Loop off.** Lanes saved before 0.48 keep the Loop setting they have.
 - Clicking a tile in a section that isn't the running one makes that section the running one first, as Start This
   Section's Lanes does.

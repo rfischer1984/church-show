@@ -32,6 +32,8 @@ pub(super) mod page {
     pub const STAGE: i32 = 9;
     pub const VMIX: i32 = 10;
     pub const LANES: i32 = 11;
+    /// Not in the list of pages: Edit Questions in the Trivia folder opens it.
+    pub const TRIVIA: i32 = 15;
 }
 
 /// Opens Settings at a page.
@@ -349,7 +351,7 @@ fn assistant_helper() -> String {
     std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
-/// What Settings → AI assistants copies for each app.
+/// What Settings → Advanced copies for each app.
 fn assistant_setup(app: &str, exe: &str) -> String {
     match app {
         "claude-app" => serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "church-show": { "command": exe, "args": ["--mcp"] } } })).unwrap_or_default(),

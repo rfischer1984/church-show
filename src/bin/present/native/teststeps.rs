@@ -284,6 +284,8 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("vol", v)) => ws.invoke_video_level_set(v.parse().unwrap_or(1.0)),
         Some(("press", "video-mute")) => ws.invoke_video_mute(),
         Some(("press", "pause")) => ws.invoke_pause(),
+        Some(("press", "menu-state")) => { let _ = proxy.send_event(Ev::Menu("test_menu_state".into())); }
+        Some(("press", "esc")) => { ws.invoke_close_top(); eprintln!("sync open: {}, undo offered: {}", ws.get_sync_open(), ws.get_undo_label() != "" && ws.get_undo_text() == ws.get_status()); }
         Some(("press", "video-state")) => { let _ = proxy.send_event(Ev::Menu("test_video_state".into())); }
         Some(("press", "ready-check")) => ws.invoke_ready_check(),
         Some(("press", "ready-go")) => ws.invoke_ready_go_clicked(),

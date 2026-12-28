@@ -55,7 +55,8 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
     if !crate::updates::available() {
         let _ = app.remove(&check_updates);
     }
-    // Native presentations save as you go. The project commands handle older .finn workspaces.
+    // Native presentations save as you go. Save Project and Close Project are
+    // here only while an older .finn project is open (`set_usable`).
     let file = if native {
         Submenu::with_items(
             "File",
@@ -74,8 +75,6 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
                 &item("reload_library", "Reload Library", None),
                 &sep(),
                 // Closes the window or panel on top (Scripture, Settings, a question); never the main window.
-                &item("save_open_project", "Save Project…", None),
-                &item("close_project", "Close Project", None),
                 &item("close_panel", "Close Panel", Some((CMD, Code::KeyW))),
             ],
         )
@@ -153,8 +152,8 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
         &[
             &item("next", "Next Slide  (→ or Space)", None),
             &item("prev", "Previous Slide  (←)", None),
-            &item("next_item", "Next Playlist Item  (])", None),
-            &item("prev_item", "Previous Playlist Item  ([)", None),
+            &item("next_item", "Next Item  (])", None),
+            &item("prev_item", "Previous Item  ([)", None),
             &sep(),
             &item("clear_all", "Clear All  (Esc)", None),
             &item("clear_slide", "Clear Slide  (C)", None),
@@ -182,8 +181,8 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
             &item("ed_autosize", "Auto-size Text", None),
             &item("ed_apply_all", "Apply Look to All Slides…", None),
             &sep(),
-            &item("apply_theme", "Apply Theme…", Some((CMD | Modifiers::SHIFT, Code::KeyT))),
-            &item("save_theme", "Save Slide as Theme…", None),
+            &item("apply_theme", "Apply Template…", Some((CMD | Modifiers::SHIFT, Code::KeyT))),
+            &item("save_theme", "Save Slide as Template…", None),
         ],
     )
     .expect("menu");
@@ -259,6 +258,76 @@ pub fn build(proxy: crate::proxy::Proxy, native: bool) -> Menu {
     #[cfg(not(target_os = "macos"))]
     let _ = (&window, &help);
     menu
+}
+
+/// What the menus can act on now: items with nothing to act on are gray.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usable {
+    /// A Church Show presentation is shown or open in Edit.
+    pub presentation: bool,
+    /// Edit is open.
+    pub editing: bool,
+    /// A box is selected in Edit.
+    pub text_box: bool,
+    /// An older .finn project is open.
+    pub project: bool,
+}
+
+impl Usable {
+    /// Whether menu item `id` can be used (None: it always can).
+    fn allows(&self, id: &str) -> Option<bool> {
+        match id {
+            "apply_theme" | "versions" | "export_pres" | "reveal" => Some(self.presentation),
+            "save_theme" => Some(self.editing),
+            "ed_fill" | "ed_autosize" => Some(self.editing && self.text_box),
+            _ => None,
+        }
+    }
+}
+
+/// Grays out what can't be used, and shows the project commands only while a project is open.
+pub fn set_usable(menu: &Menu, now: Usable) {
+    for sub in menu.items().iter().filter_map(|m| m.as_submenu().cloned()) {
+        let items = sub.items();
+        for (id, i) in items.iter().filter_map(|i| i.as_menuitem()).filter_map(|i| Some((now.allows(&i.id().0)?, i))) {
+            i.set_enabled(id);
+        }
+        let Some(at) = items.iter().position(|i| i.id().0 == "close_panel") else { continue };
+        let project: Vec<_> = items.iter().filter_map(|i| i.as_menuitem()).filter(|i| ["save_open_project", "close_project"].contains(&i.id().0.as_str())).collect();
+        if now.project && project.is_empty() {
+            let _ = sub.insert_items(&[&item("save_open_project", "Save Project…", None), &item("close_project", "Close Project", None)], at);
+        } else if !now.project {
+            for i in project {
+                let _ = sub.remove(i);
+            }
+        }
+    }
+}
+
+/// The items that can't be used now, and whether the project commands are there (scripted test runs only).
+pub fn describe(menu: &Menu) -> String {
+    let all: Vec<_> = menu.items().iter().filter_map(|m| m.as_submenu().cloned()).flat_map(|s| s.items()).collect();
+    let gray: Vec<&str> = all.iter().filter_map(|i| i.as_menuitem()).filter(|i| !i.is_enabled()).map(|i| i.id().0.as_str()).collect();
+    format!("gray {gray:?}, project commands {}", all.iter().any(|i| i.id().0 == "close_project"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Usable;
+
+    #[test]
+    fn menu_items_with_nothing_to_act_on_are_gray() {
+        let nothing = Usable::default();
+        for id in ["apply_theme", "versions", "export_pres", "reveal", "save_theme", "ed_fill", "ed_autosize"] {
+            assert_eq!(nothing.allows(id), Some(false), "{id}");
+        }
+        assert_eq!(nothing.allows("new_pres"), None, "always usable");
+        let shown = Usable { presentation: true, ..nothing };
+        assert_eq!((shown.allows("apply_theme"), shown.allows("save_theme")), (Some(true), Some(false)));
+        let editing = Usable { editing: true, ..shown };
+        assert_eq!((editing.allows("save_theme"), editing.allows("ed_fill")), (Some(true), Some(false)), "no box is selected");
+        assert_eq!(Usable { text_box: true, ..editing }.allows("ed_fill"), Some(true));
+    }
 }
 
 /// Windows: puts the menu bar in the workspace window.
