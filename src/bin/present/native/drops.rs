@@ -427,6 +427,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
     let id = current.strip_prefix("op:").unwrap_or_default().to_string();
     let Some(list) = crate::oplist::find(&id) else { return };
     let Some(entry) = list.items.get(pos).cloned() else { return };
+    let step = std::time::Instant::now();
     let ready = (|| -> anyhow::Result<String> {
         let song = entry.src.starts_with("song:");
         anyhow::ensure!(super::service_clips::edits_clips(&id) && (song || takes_slides(&entry.src)),
@@ -441,6 +442,8 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
         Ok(c) => c,
         Err(e) => return super::fail(ws, e.to_string()),
     };
+    crate::slow("drop: own copy", step);
+    let step = std::time::Instant::now();
     let path = clip.strip_prefix("file:").unwrap_or_default().to_string();
     // The service's copy as it was (None: made just now for this), put back if a step fails part way.
     let before = std::fs::read(&path).ok().filter(|_| clip == entry.src);
@@ -497,6 +500,7 @@ pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State
             return super::fail(ws, e.to_string());
         }
     };
+    crate::slow("drop: slides added", step);
     // The list: the item now uses the service's copy, and items that moved in leave.
     let items_before = list.items.clone();
     let mut items_after = items_before.clone();

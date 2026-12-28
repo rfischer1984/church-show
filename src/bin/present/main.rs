@@ -3371,6 +3371,9 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "sandbox")]
         println!("workspace: {}", ui.url);
         ui.start_update_checks();
+        // The library and its folders are ready before the first change.
+        let ready = ui.clone();
+        std::thread::spawn(move || ready.get_ready());
         // Clips no service has used for 30 days go to Church Show's Trash (nothing is on the screens yet).
         let sweeper = ui.clone();
         std::thread::spawn(move || match sweeper.remove_long_unused_service_clips() {

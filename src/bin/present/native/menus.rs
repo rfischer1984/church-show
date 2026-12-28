@@ -2261,11 +2261,7 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
         let (ui, state, op, name) = (ui.clone(), state.clone(), op.clone(), g.name.clone());
         item(label, move |ws: &Workspace| {
             let said = format!("Removed the background of “{name}”");
-            if whole {
-                super::drops::set_group_background(&ui, ws, &state, &op, k, None, &said);
-            } else {
-                super::services::change(&ui, ws, &state, &op, &said, |l| l.set_item_background(k, None));
-            }
+            super::drops::set_group_background(&ui, ws, &state, &op, k, None, &said);
         })
     };
     // Slides with words and a picture or video of their own behind them.
@@ -2312,7 +2308,8 @@ fn service_item_menu(ui: &Ui, state: &Rc<RefCell<State>>, g: &GroupMenu, whole: 
                     rows.push(slide_background());
                 }
                 rows.push(group_background("Whole Group…"));
-                if entry.background().is_some() && by_slide {
+                // Once one slide was changed, the others can have the group's background as their own.
+                if by_slide && (entry.background().is_some() || cards.iter().any(|c| own_back(&g.slides[*c]))) {
                     rows.push(no_background("Remove Group Background"));
                 }
                 seen.guard(rows)

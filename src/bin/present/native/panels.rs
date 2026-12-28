@@ -2228,6 +2228,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
             // The label leaves the pointer first, and a message says it's working: saving the change can take a moment.
             let (weak, land) = (weak.clone(), land.clone());
             let busy = if matches!(held.0.as_str(), "slides" | "group" | "edit" | "lanetile") { "Moving…" } else { "Adding…" };
+            ws.set_busy_text(busy.into());
             ws.set_status(if target.is_empty() { "" } else { busy }.into());
             let let_go = std::time::Instant::now();
             slint::Timer::single_shot(Duration::from_millis(40), move || {

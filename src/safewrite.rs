@@ -11,9 +11,12 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = temp_beside(path);
+    let started = std::time::Instant::now();
+    let mut written = started.elapsed();
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
+        written = started.elapsed();
         // On a Mac this is F_FULLFSYNC: the bytes are on the disk, not only in its cache.
         f.sync_all()?;
         drop(f);
@@ -24,7 +27,27 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+    let took = started.elapsed();
+    if took > std::time::Duration::from_millis(250) {
+        let kind = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        eprintln!("slow: saving a {kind} file {:.1} ms ({:.1} ms before it was waiting for the disk)", took.as_secs_f64() * 1000.0, written.as_secs_f64() * 1000.0);
+    }
     result.map_err(explain)
+}
+
+/// Writes a small file in `dir`, forces it to disk and removes it. The first save after Church Show opens can wait
+/// seconds for the disk on some computers, so this is done in the background before anyone changes something.
+pub fn first_write(dir: &Path) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let tmp = temp_beside(&dir.join("ready"));
+    let result = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(b"ready")?;
+        f.sync_all()
+    });
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// A file that can't be read (damaged, or from a newer version) is copied to "<name>.bad-<date-time>" before anything

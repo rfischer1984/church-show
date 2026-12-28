@@ -798,6 +798,8 @@ component Toast inherits Rectangle {
     in property <bool> error;
     in property <string> action;
     in property <length> max-w;
+    // Up at once, without fading in: the window is about to be busy.
+    in property <bool> now;
     callback act();
     property <string> last;
     property <string> last-action;
@@ -807,9 +809,9 @@ component Toast inherits Rectangle {
     property <string> button: self.up ? self.action : self.last-action;
     visible: self.opacity > 0.01;
     opacity: self.up ? 1 : 0;
-    animate opacity { duration: 200ms; }
+    animate opacity { duration: root.now ? 0ms : 200ms; }
     out property <length> lift: self.up ? 0px : 20px;
-    animate lift { duration: 200ms; }
+    animate lift { duration: root.now ? 0ms : 200ms; }
     width: min(words.preferred-width + 30px + (self.button != "" ? 80px : 0px), self.max-w);
     height: max(38px, words.preferred-height + 20px);
     border-radius: 12px;
@@ -1536,7 +1538,10 @@ export component Workspace inherits Window {
     // The message it goes with: any other message shows no Undo.
     in-out property <string> undo-text;
     property <bool> undo-on: root.undo-label != "" && root.status == root.undo-text;
-    property <bool> undo-over-slides: root.undo-on && !root.editing && !root.overlay-open;
+    // "Adding…" while a drop is saved.
+    in property <string> busy-text;
+    property <bool> busy-on: root.status != "" && root.status == root.busy-text;
+    property <bool> status-over-slides: (root.undo-on || root.busy-on) && !root.editing && !root.overlay-open;
     callback undo();
     // Theme picker.
     in property <string> import-files;
@@ -3039,7 +3044,7 @@ export component Workspace inherits Window {
                                         function claim() {
                                             root.box-aim-after = self.zone != 1;
                                             root.box-aim-join = self.zone == 3 && self.joining ? h.card : -1;
-                                            root.box-aim-name = self.zone == 4 ? "the background of “" + h.name + "”" : self.zone == 3 && self.joining ? "into “" + h.name + "”" : (self.zone == 1 ? "before “" : "after “") + h.name + "”";
+                                            root.box-aim-name = self.zone == 4 ? "the background of “" + h.name + "”" : self.zone == 3 && self.joining ? "into “" + h.name + "”, at the end" : (self.zone == 1 ? "before “" : "after “") + h.name + "”";
                                             root.box-aim = self.aim;
                                         }
                                         changed zone => {
@@ -3305,9 +3310,10 @@ export component Workspace inherits Window {
                             x: (parent.width - self.width) / 2;
                             y: 9px - self.lift;
                             max-w: parent.width - 24px;
-                            message: root.undo-over-slides ? root.status : "";
+                            message: root.status-over-slides ? root.status : "";
                             error: root.status-error;
-                            action: root.undo-label;
+                            now: root.busy-on;
+                            action: root.undo-on ? root.undo-label : "";
                             act => { root.undo(); }
                         }
                     }
@@ -4333,8 +4339,9 @@ export component Workspace inherits Window {
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - 16px + self.lift;
         max-w: parent.width * 0.7;
-        message: root.undo-over-slides ? "" : root.status;
+        message: root.status-over-slides ? "" : root.status;
         error: root.status-error;
+        now: root.busy-on;
         action: root.undo-on ? root.undo-label : "";
         act => { root.undo(); }
     }

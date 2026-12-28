@@ -4,6 +4,14 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.90.4 alpha — 2026-12-28
+
+- Improved: A picture that is already in your Library isn't copied again when you drop it on a slide or between slides.
+- Improved: Church Show gets the Library and its folders ready in the background after it opens, so the first change waits less.
+- Improved: Adding… and Moving… show right away, over the slides.
+- Improved: The log names more of the steps in a slow change.
+- Fixed an issue where Remove Group Background was missing from the Change Background menu after one slide of the group had been changed.
+
 ## 0.90.3 alpha — 2026-12-28
 
 - New: Drop a picture or video on a slide with words, and a small menu asks where to use it: This Slide or Whole Group. Click away to cancel. A drop on the title bar still changes the whole group.

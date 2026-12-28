@@ -1833,7 +1833,9 @@ impl Ui {
         );
         let stamp = file_stamp(src);
         {
+            let waiting = std::time::Instant::now();
             let mut t = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
+            crate::slow("slides: waiting for the pictures", waiting);
             match t.decks.get(src) {
                 Some(d) if d.stamp == stamp => {
                     anyhow::ensure!(
@@ -1856,6 +1858,7 @@ impl Ui {
             .map(str::to_string);
         let built = std::time::Instant::now();
         let (title, items, mut slides) = deck::load(src)?;
+        crate::slow("slides: read", built);
         took(&format!("deck built {} ({} slides)", src.chars().take(60).collect::<String>(), slides.len()), built);
         if self.settings.lock().unwrap().ignore_backgrounds {
             deck::strip_backgrounds(&mut slides);
@@ -1978,10 +1981,12 @@ impl Ui {
     /// identical copy already there) and returns where to use it from.
     /// Runs `f` with the library (opening it the first time).
     pub fn with_library<T>(&self, f: impl FnOnce(&churchshow::library::Library) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let step = std::time::Instant::now();
         let mut g = self.library.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             *g = Some(churchshow::library::Library::open_default()?);
         }
+        crate::slow("library: opened", step);
         f(g.as_ref().unwrap())
     }
 
@@ -2006,11 +2011,18 @@ impl Ui {
         if !copy || !path.is_file() || path.starts_with(&dir) {
             return path.to_path_buf();
         }
+        if let Some(own) = self.with_library(|l| Ok(l.own_media(path))).ok().flatten() {
+            return own;
+        }
+        let step = std::time::Instant::now();
         // Into the library (kept once, whatever folder it came from). The copy is
         // made first, without holding the library, so a big video doesn't hold up songs.
         let root = churchshow::platform::app_dir().join("Library");
         match churchshow::library::stage_media(&root, path).and_then(|s| self.with_library(|l| l.commit_media(s))) {
-            Ok(p) => return p,
+            Ok(p) => {
+                crate::slow("library: copied a file in", step);
+                return p;
+            }
             Err(e) => eprintln!("warning: couldn't add {} to the library: {e}", path.display()),
         }
         let _ = std::fs::create_dir_all(&dir);
@@ -2220,9 +2232,27 @@ impl Ui {
         if crate::teams::is_cache_path(&file.path) {
             crate::teams::presentation_changed(&file.path, &file.doc)?;
         } else {
+            let step = std::time::Instant::now();
             file.save(&churchshow::edit::default_backup_dir())?;
+            crate::slow("presentation: saved with a backup", step);
         }
         Ok(())
+    }
+
+    /// The first use of the library and the first saves, done in the background soon after opening: they can take
+    /// seconds on some computers, and the first drop waited for them.
+    pub fn get_ready(&self) {
+        let step = std::time::Instant::now();
+        let _ = self.with_library(|_| Ok(()));
+        crate::slow("getting ready: library", step);
+        let library = churchshow::platform::app_dir().join("Library");
+        for dir in [churchshow::library::service_clips_dir(&self.lib_dir()), churchshow::edit::default_backup_dir(), library.join("Media")] {
+            let step = std::time::Instant::now();
+            if let Err(e) = churchshow::safewrite::first_write(&dir) {
+                eprintln!("warning: couldn't write in {}: {e}", dir.display());
+            }
+            crate::slow("getting ready: first save", step);
+        }
     }
 
     fn edit_open(&self, src: &str) -> Result<serde_json::Value, Resp> {

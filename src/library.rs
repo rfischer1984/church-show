@@ -421,6 +421,14 @@ impl Library {
         self.commit_media(staged)
     }
 
+    /// `path` as the library keeps it, when it's one of its own files (Media/ab/<hash>/name), so it isn't copied again.
+    pub fn own_media(&self, path: &Path) -> Option<PathBuf> {
+        let hash = path.parent()?.file_name()?.to_str().filter(|h| h.len() == 64)?;
+        let kept = self.db.query_row("SELECT path FROM media WHERE hash = ?1", params![hash], |r| r.get::<_, String>(0)).optional().ok()?.map(PathBuf::from)?;
+        let same = kept == path || std::fs::canonicalize(&kept).ok().is_some_and(|k| std::fs::canonicalize(path).ok() == Some(k));
+        (same && kept.is_file()).then_some(kept)
+    }
+
     /// Files a copy made by [`stage_media`] (quick: the copying and hashing are
     /// already done, so the library isn't held up by a big video).
     pub fn commit_media(&self, staged: Staged) -> Result<PathBuf> {
@@ -877,6 +885,24 @@ mod tests {
         let p = std::env::temp_dir().join(format!("cs-library-test-{}", crate::doc::new_id()));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn the_librarys_own_file_is_used_as_it_is() {
+        let dir = temp();
+        let lib = Library::open(&dir.join("Library")).unwrap();
+        let picture = dir.join("hills.png");
+        std::fs::write(&picture, b"a picture").unwrap();
+        assert_eq!(lib.own_media(&picture), None, "not in the library yet");
+        let kept = lib.commit_media(stage_media(lib.root(), &picture).unwrap()).unwrap();
+        assert_eq!(lib.own_media(&kept), Some(kept.clone()));
+        // A file from somewhere else in a folder with the same name is still copied in.
+        let other = dir.join(kept.parent().unwrap().file_name().unwrap());
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("hills.png"), b"another picture").unwrap();
+        assert_eq!(lib.own_media(&other.join("hills.png")), None);
+        std::fs::remove_file(&kept).unwrap();
+        assert_eq!(lib.own_media(&kept), None, "deleted");
     }
 
     const GRACE: &str = "Amazing Grace\nWords and Music by John Newton\n\nVerse 1\nAmazing grace how sweet the sound\nThat saved a wretch like me\n\nI once was lost but now am found\nWas blind but now I see\n\n[Chorus]\nMy chains are gone\nI've been set free\n\nCCLI Song # 4768151\n© 2006 sixsteps Music\nCCLI License # 123456";
