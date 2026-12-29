@@ -135,6 +135,45 @@ fn offline_edits_keep_the_original_revision_after_restart_and_refresh() {
     assert_eq!(workspace.state.services[&id].revision, 5);
 }
 
+/// The folders and files that 0.90.7 made for a server, an account and a sign-in. The names are
+/// SHA-256 sums worked out apart from this code.
+#[test]
+fn team_libraries_from_0_90_7_are_found_whatever_way_the_server_is_reached() {
+    let server = SyncServer::reached_at("https://sync.example.org", "https://192.0.2.10:47811".into());
+    let session = super::Session::for_client(&Client::to(server, Some("device-token"))).unwrap();
+    let root = Path::new("/teams");
+    assert_eq!(session.marker(root), root.join("sessions/a7abb93941ad12135f0c7bcafbfd4ce55ca75e8d28b56ed8e812c21f6b21a907.json"));
+    assert_eq!(session.planner_path(root), root.join("planner/a7abb93941ad12135f0c7bcafbfd4ce55ca75e8d28b56ed8e812c21f6b21a907.json"));
+
+    let scope: cache::Scope = serde_json::from_str(r#"{"server":"https://sync.example.org","user":"anna","epoch":"one"}"#).unwrap();
+    assert!(scope.server == session.server);
+    assert_eq!(scope.root(root), root.join("workspaces/715ac9dd002fc397314aadaa260d7bf772ad0df1f2c2e4803b7465f9e8b1457d"));
+}
+
+#[test]
+fn team_requests_go_to_where_the_server_is_reached() {
+    let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server = SyncServer::reached_at("https://sync.example.org", format!("http://{}", http.server_addr()));
+    let seen = std::thread::spawn(move || {
+        (0..3)
+            .map(|_| {
+                let request = http.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+                let line = format!("{} {}", request.method(), request.url());
+                request.respond(tiny_http::Response::empty(204)).unwrap();
+                line
+            })
+            .collect::<Vec<_>>()
+    });
+    let sandbox = Sandbox::new();
+    let file = sandbox.0.join("welcome.png");
+    std::fs::write(&file, "x").unwrap();
+    let client = Client::to(server, Some("t"));
+    assert!(wire::may_attach(&client, "abc").unwrap());
+    wire::claim_upload(&client, &file, "abc").unwrap();
+    wire::write_request::<Value>(&client, reqwest::Method::POST, "/v1/teams/worship/services", None).unwrap();
+    assert_eq!(seen.join().unwrap(), ["HEAD /v1/blobs/abc/team-attachment", "PUT /v1/blobs/abc", "POST /v1/teams/worship/services"]);
+}
+
 #[test]
 fn scope_and_permission_gate_cached_files_and_pending_edits() {
     let sandbox = Sandbox::new();

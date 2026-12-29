@@ -515,6 +515,38 @@ mod tests {
         assert_eq!(get(&all[1], "x-free-space"), None);
     }
 
+    /// A file goes up and comes back at the address the server is reached at, not at its name.
+    #[test]
+    fn files_go_to_where_the_server_is_reached() {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let server = SyncServer::reached_at("https://sync.example.org", format!("http://{}", http.server_addr()));
+        let seen = std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            (0..3)
+                .map(|_| {
+                    let mut request = http.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+                    let line = format!("{} {}", request.method(), request.url());
+                    request.as_reader().read_to_end(&mut kept).unwrap();
+                    let code = if *request.method() == tiny_http::Method::Head { 404 } else { 200 };
+                    request.respond(tiny_http::Response::from_data(kept.clone()).with_status_code(code)).unwrap();
+                    line
+                })
+                .collect::<Vec<_>>()
+        });
+        let dir = std::env::temp_dir().join(format!("church-show-files-{}", churchshow::doc::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(&from, "hello").unwrap();
+        // The SHA-256 of "hello".
+        let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let client = Client::to(server, Some("t"));
+        client.upload(&from, sha, 5, std::sync::Arc::new(|_| {})).unwrap();
+        client.download(sha, &to, 100, &|_, _| {}).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"hello");
+        assert_eq!(seen.join().unwrap(), ["HEAD", "PUT", "GET"].map(|m| format!("{m} /v1/blobs/{sha}")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Only an address where the sync server itself answers is taken.
     #[test]
     fn hello_knows_the_sync_server() {

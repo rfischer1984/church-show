@@ -1721,3 +1721,89 @@ impl Pass<'_> {
 fn uuid() -> String {
     churchshow::edit::new_uuid()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syncserver::SyncServer;
+    use tiny_http::{Method, Response, Server};
+
+    const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A stand-in server that has nothing new and takes every change. Gives its address and the requests it got.
+    fn stand_in() -> (String, Arc<Mutex<Vec<String>>>) {
+        let http = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", http.server_addr());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut request in http.incoming_requests() {
+                let (method, url) = (request.method().clone(), request.url().to_string());
+                log.lock().unwrap().push(format!("{method} {url}"));
+                let answer = match url.split('?').next().unwrap() {
+                    "/v1/spaces" => json!({ "epoch": "e1", "spaces": [
+                        { "id": "mine", "name": "Mine", "kind": "personal", "role": "owner" },
+                        { "id": "pat", "name": "Pat", "kind": "shared", "role": "viewer" },
+                    ] }),
+                    "/v1/changes" => json!({ "epoch": "e1", "changes": [], "upto": if url.contains("space=mine") { 42 } else { 7 }, "more": false }),
+                    "/v1/push" if method == Method::Post => {
+                        let sent: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                        let done: Vec<Value> = sent["ops"].as_array().unwrap().iter().map(|op| json!({ "op_id": op["op_id"], "status": "ok", "rev": 1, "seq": 1 })).collect();
+                        json!({ "results": done })
+                    }
+                    _ => json!({}),
+                };
+                let _ = request.respond(Response::from_string(answer.to_string()));
+            }
+        });
+        (address, seen)
+    }
+
+    /// A computer with 0.90.7's saved state carries on where it was, at whatever address the server is reached.
+    /// Syncing uses the settings folder, so the test runs itself again with a home folder of its own.
+    #[test]
+    fn a_library_synced_by_0_90_7_carries_on_at_another_address() {
+        const HOME: &str = "CHURCH_SHOW_TEST_SYNC_HOME";
+        let Some(home) = std::env::var_os(HOME).map(PathBuf::from) else {
+            let home = std::env::temp_dir().join(format!("church-show-sync-{}", uuid()));
+            std::fs::create_dir_all(&home).unwrap();
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "librarysync::tests::a_library_synced_by_0_90_7_carries_on_at_another_address", "--nocapture"])
+                .envs([(HOME, &home), ("HOME", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home)])
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        };
+        let app = churchshow::platform::app_dir();
+        assert!(app.starts_with(&home), "never the real library");
+
+        // As 0.90.7 left it.
+        std::fs::create_dir_all(churchshow::platform::default_library()).unwrap();
+        let kinds = ["song", "presentation", "playlist", "mediafolder", "bible", "servicesections", "servicelanes", "lanelist", "trivia", "triviagame"];
+        let lib = Library::open_default().unwrap();
+        lib.set_pref("sync:https://sync.example.org:mine", &json!({ "epoch": "e1", "since": 42, "kinds": kinds })).unwrap();
+        let file = app.join("Shared/Files").join(SHA).join("sunrise.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let shared = json!({ "account": "https://sync.example.org|mine", "people": [{ "space": "pat", "name": "Pat", "epoch": "e1", "since": 7,
+            "folders": { "f1": { "name": "Easter", "items": [SHA], "files": { SHA: "sunrise.png" } } } }] });
+        std::fs::write(app.join("Shared/shared.json"), shared.to_string()).unwrap();
+
+        let account = Account::new(None, None, "Laptop".into(), |_| {}, || {});
+        let sync = Syncer::new(account, || {}, || {}, || {});
+        for _ in 0..2 {
+            let (address, seen) = stand_in();
+            sync.pass(&Client::to(SyncServer::reached_at("https://sync.example.org", address), Some("t")));
+            assert_eq!(sync.status().error, None);
+            let seen = seen.lock().unwrap();
+            let asked: Vec<&String> = seen.iter().filter(|r| r.starts_with("GET ")).collect();
+            assert_eq!(asked, ["GET /v1/spaces", "GET /v1/changes?space=mine&since=42&limit=500", "GET /v1/changes?space=pat&since=7&limit=500"], "nothing starts over or is downloaded");
+        }
+        assert!(file.is_file());
+        assert_eq!(lib.pref("sync:https://sync.example.org:mine").unwrap().unwrap()["since"], 42);
+        assert_eq!(lib.pref("sync-fail:https://sync.example.org:mine").unwrap(), Some(json!({})));
+    }
+}
