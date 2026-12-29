@@ -2,7 +2,8 @@
 
 This is the contract a companion app (for example the Church Show mobile app)
 can rely on. Everything here is off until the operator turns it on in
-**Settings → Remote**.
+**Settings → Remote**, except that Church Show always listens for
+[sync servers](#sync-servers). Listening sends nothing.
 
 ## Settings that control it
 
@@ -47,6 +48,25 @@ Each copy with "Other Church Show computers" on broadcasts this JSON to
 `remote` (the remote-control port) is present when either sharing option is on. `bye: true` is sent
 once when sharing is turned off or the app quits. A computer is considered
 offline 12 seconds after its last announcement.
+
+### Sync servers
+
+A [Church Show Sync](https://github.com/rfischer1984/church-show-sync) server with Local Connections on announces
+itself with a UDP broadcast to port 47810 every 5 seconds:
+
+```json
+{ "app": "ChurchShowSync", "v": 1, "id": "<server ID>", "name": "First Church", "port": 47811 }
+```
+
+`bye: true` is sent once when it stops. Church Show lists the server under Settings → Account → Add Server…, at the
+address the announcement came from. Before anyone signs in, it asks the server only for `GET /v1/hello`, over TLS 1.3 on
+that port (47811). Then it shows the Server Code, which it works out from the server's key. After the operator
+confirms the code, Church Show accepts only that key on the local network.
+
+Signed-in computers ask `GET /v1/server` for the server's other addresses. Only private addresses are used for local
+connections.
+
+If another program uses port 47810, the list stays empty. Typing the server's address still works.
 
 ## Remote-control API (HTTP, JSON)
 
