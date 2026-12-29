@@ -25,10 +25,16 @@ struct Kept {
     blobs: HashMap<String, Vec<u8>>,
     /// What GET /v1/server answers (None: an older server, which has no such route).
     about: Option<Value>,
+    /// Passes questions for a proof on to the server at this Web Address.
+    passes_on: Option<String>,
 }
 
 struct Inner {
     id: ServerId,
+    /// The sign-in it gives out and takes. A copy made from a backup takes the same one.
+    token: String,
+    /// Its key: PKCS#8 and SubjectPublicKeyInfo.
+    signs: (Vec<u8>, Vec<u8>),
     kept: Mutex<Kept>,
     hook: Mutex<Option<Hook>>,
     /// Lets the held requests go.
@@ -43,7 +49,7 @@ struct Door {
 pub struct StandIn {
     pub id: ServerId,
     pub key: ServerKey,
-    identity: (Vec<u8>, Vec<u8>),
+    identity: Identity,
     inner: Arc<Inner>,
     web: Mutex<Door>,
     local: Mutex<Door>,
@@ -62,8 +68,16 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// A key pair and a self-signed certificate without names, like the server's: (certificate, PKCS#8, key).
-fn identity() -> (Vec<u8>, Vec<u8>, ServerKey) {
+/// A key pair, and a self-signed certificate without names, like the server's.
+#[derive(Clone)]
+struct Identity {
+    certificate: Vec<u8>,
+    pkcs8: Vec<u8>,
+    spki: Vec<u8>,
+    key: ServerKey,
+}
+
+fn identity() -> Identity {
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING as ALG};
     let random = ring::rand::SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ALG, &random).unwrap().as_ref().to_vec();
@@ -77,7 +91,7 @@ fn identity() -> (Vec<u8>, Vec<u8>, ServerKey) {
     let signature = pair.sign(&random, &body).unwrap();
     let certificate = der(0x30, &[&body, &signed_with, &der(0x03, &[&[0], signature.as_ref()])]);
     let key: String = Sha256::digest(&spki).iter().map(|b| format!("{b:02x}")).collect();
-    (certificate, pkcs8, ServerKey::try_from(key).unwrap())
+    Identity { certificate, pkcs8, spki, key: ServerKey::try_from(key).unwrap() }
 }
 
 /// Holds this certificate and signs with this key, whether they belong together or not.
@@ -93,23 +107,34 @@ impl rustls::server::ResolvesServerCert for Holds {
 impl StandIn {
     pub fn new() -> StandIn {
         let id = churchshow::edit::new_uuid().replace('-', "");
-        StandIn::with(ServerId::try_from(id).unwrap(), identity())
+        StandIn::with(ServerId::try_from(id).unwrap(), identity(), None)
     }
 
     /// The same server set up again from a backup on another computer: the same ID, another key.
     pub fn rebuilt(&self) -> StandIn {
-        StandIn::with(self.id.clone(), identity())
+        StandIn::with(self.id.clone(), identity(), Some(self.inner.token.clone()))
+    }
+
+    /// Another server altogether, that says it has this one's ID.
+    pub fn with_id_of(real: &StandIn) -> StandIn {
+        StandIn::with(real.id.clone(), identity(), None)
+    }
+
+    /// A server with this one's ID and key, and accounts of its own.
+    pub fn with_key_of(real: &StandIn) -> StandIn {
+        StandIn::with(real.id.clone(), real.identity.clone(), None)
     }
 
     /// An impostor that copied this server's ID and certificate, but doesn't have its private key.
     pub fn with_certificate_of(real: &StandIn) -> StandIn {
-        StandIn::with(real.id.clone(), (real.identity.0.clone(), identity().1, real.key))
+        StandIn::with(real.id.clone(), Identity { pkcs8: identity().pkcs8, ..real.identity.clone() }, None)
     }
 
-    fn with(id: ServerId, (certificate, pkcs8, key): (Vec<u8>, Vec<u8>, ServerKey)) -> StandIn {
-        let inner = Arc::new(Inner { id: id.clone(), kept: Mutex::default(), hook: Mutex::default(), release: AtomicBool::new(false) });
+    fn with(id: ServerId, identity: Identity, token: Option<String>) -> StandIn {
+        let token = token.unwrap_or_else(|| format!("token-{}", churchshow::edit::new_uuid()));
+        let inner = Arc::new(Inner { id: id.clone(), token, signs: (identity.pkcs8.clone(), identity.spki.clone()), kept: Mutex::default(), hook: Mutex::default(), release: AtomicBool::new(false) });
         let nowhere = || Mutex::new(Door { at: "127.0.0.1:0".parse().unwrap(), open: Default::default() });
-        let s = StandIn { id, key, identity: (certificate, pkcs8), inner, web: nowhere(), local: nowhere() };
+        let s = StandIn { id, key: identity.key, identity, inner, web: nowhere(), local: nowhere() };
         s.open_web();
         s.open_local();
         s.about(|_| {});
@@ -163,8 +188,8 @@ impl StandIn {
 
     pub fn open_local(&self) {
         let provider = Arc::new(crate::localserver::provider());
-        let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(self.identity.1.clone().into())).unwrap();
-        let certified = rustls::sign::CertifiedKey::new(vec![CertificateDer::from(self.identity.0.clone())], key);
+        let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(self.identity.pkcs8.clone().into())).unwrap();
+        let certified = rustls::sign::CertifiedKey::new(vec![CertificateDer::from(self.identity.certificate.clone())], key);
         let tls = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -184,6 +209,13 @@ impl StandIn {
         self.open_local();
     }
 
+    /// Takes the Web Address of another server over, which must be closed.
+    pub fn move_web_to(&self, other: &StandIn) {
+        self.close_web();
+        self.web.lock().unwrap().at = other.web.lock().unwrap().at;
+        self.open_web();
+    }
+
     pub fn web(&self) -> String {
         format!("http://{}", self.web.lock().unwrap().at)
     }
@@ -196,10 +228,15 @@ impl StandIn {
     pub fn about(&self, change: impl FnOnce(&mut Value)) {
         let mut about = json!({
             "server_id": self.id, "name": "Grace Church", "server_code": self.key.code(), "key": self.key,
-            "local_addresses": [self.local().to_string()], "web_address": null,
+            "local_addresses": [self.local().to_string()], "web_address": self.web(),
         });
         change(&mut about);
         self.inner.kept.lock().unwrap().about = Some(about);
+    }
+
+    /// Passes questions for a proof on to another server, to get one for its own address.
+    pub fn passes_on_to(&self, other: &StandIn) {
+        self.inner.kept.lock().unwrap().passes_on = Some(other.web());
     }
 
     /// A server from before Local Connections.
@@ -313,17 +350,38 @@ impl Inner {
         let _ = out.flush();
     }
 
+    /// Signs for the Web Address it says it has, and for no other.
+    fn prove(&self, query: &str) -> Option<Value> {
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        use base64::Engine as _;
+        let passes_on = self.kept.lock().unwrap().passes_on.clone();
+        if let Some(other) = passes_on {
+            return reqwest::blocking::get(format!("{other}/v1/proof?{query}")).ok()?.json().ok().filter(|v: &Value| v["spki"].is_string());
+        }
+        let asked = reqwest::Url::parse(&format!("http://x/?{query}")).unwrap();
+        let get = |name: &str| asked.query_pairs().find(|(n, _)| n == name).map(|(_, v)| v.into_owned());
+        let (nonce, address) = (URL_SAFE_NO_PAD.decode(get("nonce")?).ok()?, get("address")?);
+        if self.kept.lock().unwrap().about.as_ref()?["web_address"] != address.as_str() || nonce.len() != 32 {
+            return None;
+        }
+        let random = ring::rand::SystemRandom::new();
+        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &self.signs.0, &random).unwrap();
+        let text = [b"church-show-sync address proof v1\0".as_slice(), &nonce, b"\0", address.as_bytes()].concat();
+        Some(json!({ "spki": STANDARD.encode(&self.signs.1), "signature": STANDARD.encode(pair.sign(&random, &text).unwrap()) }))
+    }
+
     fn route(&self, door: &str, method: &str, path: &str, query: &str, headers: &BTreeMap<String, String>, sent: Vec<u8>) -> (u16, Vec<u8>) {
         let ok = |v: Value| (200, v.to_string().into_bytes());
         let no = |code| (code, br#"{"error":"no"}"#.to_vec());
         match (method, path) {
             ("GET", "/health") => return ok(json!({ "ok": true, "version": "0.26.0a" })),
             ("GET", "/v1/hello") if door == "local" => return ok(json!({ "server_id": self.id, "name": "Grace Church", "version": "0.26.0a" })),
-            ("POST", "/v1/login") => return ok(json!({ "token": format!("token-{}", self.id.as_str()) })),
+            ("POST", "/v1/login") => return ok(json!({ "token": self.token })),
+            ("GET", "/v1/proof") => return self.prove(query).map_or(no(404), ok),
             _ => {}
         }
         // The token of another server is no use here.
-        if headers.get("authorization").is_some_and(|t| t.starts_with("Bearer token-") && *t != format!("Bearer token-{}", self.id.as_str())) {
+        if headers.get("authorization").is_some_and(|t| t.starts_with("Bearer token-") && *t != format!("Bearer {}", self.token)) {
             return no(401);
         }
         if path == "/v1/wait" {

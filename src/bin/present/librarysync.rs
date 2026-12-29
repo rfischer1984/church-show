@@ -1800,7 +1800,7 @@ mod tests {
             "folders": { "f1": { "name": "Easter", "items": [SHA], "files": { SHA: "sunrise.png" } } } }] });
         std::fs::write(app.join("Shared/shared.json"), shared.to_string()).unwrap();
 
-        let account = Account::new(None, None, "Laptop".into(), crate::connection::Connection::new(app.join("servers.json"), Default::default()), |_| {}, || {});
+        let account = Account::new(None, None, "Laptop".into(), crate::connection::Connection::new(app.join("servers.json"), Default::default(), Default::default()), |_| {}, || {});
         let sync = Syncer::new(account, || {}, || {}, || {});
         for _ in 0..2 {
             let (address, seen) = stand_in();
@@ -1833,7 +1833,7 @@ mod tests {
             server.put("mediafolder", &uuid(), &format!("Folder {n}"), json!({ "name": format!("Folder {n}"), "items": [sha], "files": { &sha: format!("{n}.png") } }), &[(&sha, bytes.as_bytes())]);
             shas.push(sha);
         }
-        let connection = Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default());
+        let connection = Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default(), Default::default());
         let account = Account::new(None, None, "Laptop".into(), connection, |_| {}, || {});
         let idle = |a: &Account| while a.view().busy.is_some() { std::thread::sleep(Duration::from_millis(5)) };
         idle(&account);

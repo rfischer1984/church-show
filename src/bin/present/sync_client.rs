@@ -2,7 +2,7 @@
 //! (see suite-sync API.md). `syncserver` knows which server and where it is.
 //! No UI state lives here.
 
-use crate::syncserver::{Request, ServerName, SyncServer};
+use crate::syncserver::{Request, ServerName, SyncServer, Way};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -214,7 +214,7 @@ impl AccountChange {
     }
 }
 
-/// What a server says about itself (GET /v1/server).
+/// What a server says about itself (GET /v1/server). None of it is proof (see `connection`).
 #[derive(Deserialize, Clone, Debug)]
 pub struct About {
     pub server_id: String,
@@ -298,10 +298,10 @@ impl Client {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let res = req.send().map_err(|e| offline(&e))?;
+        let res = req.send().map_err(|e| self.server.offline(&e))?;
         let code = res.status().as_u16();
         if res.status().is_success() {
-            let text = res.text().map_err(|e| offline(&e))?;
+            let text = res.text().map_err(|e| self.server.offline(&e))?;
             // Some answers have no body (204); they read as JSON null.
             return serde_json::from_str(if text.is_empty() { "null" } else { &text }).map_err(|_| Refused::Other("The server's answer wasn't understood. Church Show may need an update.".into()));
         }
@@ -317,7 +317,7 @@ impl Client {
     /// Asks the server who it is and where else it can be reached. None: a server from before Local
     /// Connections.
     pub fn about(&self) -> Result<Option<About>, Refused> {
-        let res = self.start(Method::GET, "/v1/server", Duration::from_secs(20))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| offline(&e))?;
+        let res = self.start(Method::GET, "/v1/server", Duration::from_secs(20))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| self.server.offline(&e))?;
         match res.status().as_u16() {
             200 => res.json().map(Some).map_err(|_| Refused::Other("The server's answer wasn't understood.".into())),
             404 => Ok(None),
@@ -325,18 +325,34 @@ impl Client {
         }
     }
 
+    /// Whether the server takes this sign-in. None: it can't say now.
+    pub fn accepted(&self) -> Option<bool> {
+        let res = self.start(Method::GET, "/v1/server", Duration::from_secs(10)).ok()?.bearer_auth(self.token.as_deref()?).send().ok()?;
+        match res.status().as_u16() {
+            401 => Some(false),
+            // 404: a server from before Local Connections.
+            200 | 404 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The same sign-in at the same server, on one way that doesn't change.
+    pub fn only(&self, way: Way) -> Client {
+        Client { server: SyncServer::new(self.name().clone(), way), token: self.token.clone() }
+    }
+
     /// Checks that a Church Show sync server answers at this address.
     pub fn hello(&self) -> Result<(), Refused> {
         let res = self.start(Method::GET, "/health", Duration::from_secs(20))?.send().map_err(|e| match e.is_connect() {
             true => format!("Church Show couldn't reach {}. Check the address and the internet connection.", self.name().saved()),
-            false => offline(&e),
+            false => self.server.offline(&e),
         })?;
         let code = res.status().as_u16();
         // Only the sync server answers {"ok":true,"version":"…"}; another website may well answer 200.
         let ours = res.json::<Value>().is_ok_and(|v| v["ok"] == true && v["version"].is_string());
         match code {
             200 if ours => Ok(()),
-            500.. => Err(not_ours(code).into()),
+            408 | 429 | 500.. => Err(not_ours(code).into()),
             _ => Err(format!("There's no Church Show sync server at {}. Check the address with the person who runs the server.", self.name().saved()).into()),
         }
     }
@@ -389,7 +405,7 @@ impl Client {
     pub fn upload(&self, path: &std::path::Path, sha256: &str, size: u64, progress: std::sync::Arc<dyn Fn(u64) + Send + Sync>) -> Result<(), Refused> {
         let blob = format!("/v1/blobs/{sha256}");
         let token = self.token.clone().unwrap_or_default();
-        let have = self.start(Method::HEAD, &blob, Duration::from_secs(30))?.bearer_auth(&token).send().map_err(|e| offline(&e))?;
+        let have = self.start(Method::HEAD, &blob, Duration::from_secs(30))?.bearer_auth(&token).send().map_err(|e| self.server.offline(&e))?;
         if have.status().is_success() {
             return Ok(());
         }
@@ -413,7 +429,7 @@ impl Client {
             .bearer_auth(&token)
             .body(reqwest::blocking::Body::sized(reader, size))
             .send()
-            .map_err(|e| offline(&e))?;
+            .map_err(|e| self.server.offline(&e))?;
         if res.status().is_success() {
             return Ok(());
         }
@@ -432,7 +448,7 @@ impl Client {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
         let blob = format!("/v1/blobs/{sha256}");
-        let mut res = self.start(Method::GET, &blob, Duration::from_secs(30 * 60))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| offline(&e))?;
+        let mut res = self.start(Method::GET, &blob, Duration::from_secs(30 * 60))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| self.server.offline(&e))?;
         let code = res.status().as_u16();
         if !res.status().is_success() {
             let msg = res.json::<ErrorBody>().map(|e| e.error).unwrap_or_else(|_| not_ours(code));

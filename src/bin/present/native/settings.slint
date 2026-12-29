@@ -648,7 +648,7 @@ component Nav inherits Rectangle {
 
 // The Add your sync server window (server.slint shows it, server.rs runs it).
 // A sync server heard on this network.
-export struct NearbyServer { id: string, title: string, address: string }
+export struct NearbyServer { key: string, title: string, address: string }
 
 export global ServerSetup {
     in-out property <bool> open;
@@ -661,11 +661,14 @@ export global ServerSetup {
     callback connect();
     in property <[NearbyServer]> nearby;
     callback pick(string);
-    // The server whose code is compared. Changed: it says it's one this computer knows, with another key.
+    // Signed in: this asks for another address of the same server.
+    in-out property <bool> same-server;
+    // The server whose code is compared. Kind 0: new here. 1: the one in use, with another key. 2: new here, but
+    // it gives the ID of one that this computer knows.
     in property <string> check-title;
     in property <string> check-address;
     in property <string> check-code;
-    in property <bool> check-changed;
+    in property <int> check-kind;
     callback code-matches();
     // Settings → Account: compare the code of a server whose key changed.
     callback check-again();
@@ -1525,7 +1528,7 @@ export component SettingsPanel inherits CloseKeys {
                                         horizontal-stretch: 1;
                                         spacing: 4px;
                                         Text { text: "The server's identity changed"; font-size: 13.5px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
-                                        Text { text: "A server on your network says it's " + SettingsData.acct-server + ", but it isn't the one this computer knows. Church Show doesn't send it anything until you compare its Server Code."; font-size: 13px; color: Theme.dim; wrap: word-wrap; }
+                                        Text { text: "A server on your network says it's yours, but it has another key than the one this computer knows. Church Show doesn't send it anything until you compare its Server Code."; font-size: 13px; color: Theme.dim; wrap: word-wrap; }
                                     }
                                     VerticalLayout { alignment: center; Btn { height: 32px; label: "Compare Code…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.check-again(); } } }
                                 }
@@ -1569,7 +1572,7 @@ export component SettingsPanel inherits CloseKeys {
                                         if SettingsData.acct-admin: Pill { text: "ADMIN"; }
                                         Btn { height: 32px; label: "Sign Out"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-sign-out(); } }
                                     }
-                                    Row { label: "Sync server"; help: SettingsData.acct-via + ". To use another server, sign out first."; Text { max-width: 260px; text: SettingsData.acct-server; color: Theme.dim; font-size: 13px; vertical-alignment: center; overflow: elide; } }
+                                    Row { label: "Sync server"; help: SettingsData.acct-via + ". To use another server, sign out first."; Text { max-width: 200px; text: SettingsData.acct-server; color: Theme.dim; font-size: 13px; vertical-alignment: center; overflow: elide; } Btn { height: 32px; ghost: true; label: "Local Address…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } } }
                                     Row { label: "Storage"; help: "Files you've synced, and items in folders you own."; Text { text: SettingsData.acct-storage; color: Theme.dim; vertical-alignment: center; } }
                                     Row {
                                         label: "Library sync";

@@ -5,6 +5,7 @@
 //! own key: `meet` reads it, a person compares the code made from it once, and after that every
 //! connection must have that key (`pinned`). Nothing private is sent before the comparison.
 
+use base64::Engine as _;
 use reqwest::blocking::ClientBuilder;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
@@ -22,8 +23,7 @@ pub const PORT: u16 = 47811;
 
 /// A server announces itself every 5 seconds. One not heard for this long is gone.
 const GONE_AFTER: Duration = Duration::from_secs(17);
-/// Most servers listed at once, and most addresses kept for one server or heard from one computer.
-const MAX_HEARD: usize = 32;
+/// Most addresses kept for one server.
 pub const MAX_ADDRESSES: usize = 8;
 
 // ------------------------------------------------------------------ the ID, the key and the code
@@ -131,11 +131,56 @@ pub fn usable(at: SocketAddr) -> bool {
     at.port() != 0 && is_private(at.ip())
 }
 
-/// A server's name as it can be shown: one line, without marks that hide or turn text around.
+/// Longest server name shown.
+const MAX_TITLE: usize = 40;
+
+/// A server's name as it can be shown: one short line. Anybody can give a server any name, so it always
+/// stands on a line of its own, never inside a sentence of Church Show's.
 pub fn tidy_title(name: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    let shown: String = name.chars().filter(|c| !hidden(*c)).take(100).collect();
-    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    let shown: String = name.chars().filter(|c| !is_hidden(*c)).collect();
+    let mut words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() > MAX_TITLE {
+        words = words.chars().take(MAX_TITLE - 1).collect::<String>().trim_end().to_string() + "…";
+    }
+    words
+}
+
+/// Characters that can't be seen, or that turn the text around them: Unicode's controls and its
+/// Default_Ignorable_Code_Point list, and the empty Braille pattern.
+fn is_hidden(c: char) -> bool {
+    c.is_control() && !c.is_whitespace()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+// ------------------------------------------------------------------ the address proof
+
+/// What a server signs to prove that a Web Address is its own.
+fn proof_text(nonce: &[u8; 32], address: &str) -> Vec<u8> {
+    [b"church-show-sync address proof v1\0".as_slice(), nonce, b"\0", address.as_bytes()].concat()
+}
+
+/// Reads the answer to GET /v1/proof. Gives the key that signed for this address, if it's one that's meant
+/// and the signature is good.
+pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, means: impl Fn(&ServerKey) -> bool) -> Option<ServerKey> {
+    #[derive(Deserialize)]
+    struct Answer {
+        spki: String,
+        signature: String,
+    }
+    /// How the public half of every P-256 key starts, before its 65 bytes.
+    const P256: [u8; 26] = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00];
+    let answer: Answer = serde_json::from_slice(answer).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (spki, signature) = (b64.decode(answer.spki).ok()?, b64.decode(answer.signature).ok()?);
+    let key = Some(ServerKey(Sha256::digest(&spki).into())).filter(means)?;
+    let point = spki.strip_prefix(&P256).filter(|p| p.len() == 65)?;
+    let public = ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point);
+    public.verify(&proof_text(nonce, address), &signature).ok()?;
+    Some(key)
 }
 
 // ------------------------------------------------------------------ connections
@@ -244,25 +289,39 @@ pub fn meet_all(addresses: &[SocketAddr], wait: Duration) -> impl Iterator<Item 
 
 // ------------------------------------------------------------------ announcements
 
-/// A server on this network, from its announcement.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Nearby {
-    pub id: ServerId,
-    pub title: String,
-    pub addresses: Vec<SocketAddr>,
-}
+/// Most addresses remembered at once, and most for one computer. Anyone can send announcements, so
+/// one computer can't use up the room of the others.
+const MAX_HEARD: usize = 64;
+const MAX_PORTS: usize = 2;
+/// A listed server is met again this often, and taken off the list when it's silent twice.
+const AGAIN: Duration = Duration::from_secs(10);
+/// Not sooner than this, however many packets ask for it.
+const AT_LEAST: Duration = Duration::from_secs(2);
 
+/// An address somebody announced.
 struct Heard {
     id: ServerId,
-    title: String,
     at: SocketAddr,
     last: Instant,
 }
 
-/// The servers heard on this network. Announcements can come from anyone, so they only say where to
-/// look: who a server really is, its key says.
+/// An address that was tried.
+struct Tried {
+    at: SocketAddr,
+    /// When it was last tried. None: a try is due now.
+    last: Option<Instant>,
+    running: bool,
+    silent: u8,
+    met: Option<Met>,
+}
+
+/// The servers on this network. Announcements can come from anyone, so they're only a reason to look
+/// somewhere. The list holds servers that answered, each with the key it proved.
 #[derive(Default)]
-pub struct Listening(Mutex<Vec<Heard>>);
+pub struct Listening {
+    heard: Mutex<Vec<Heard>>,
+    tried: Mutex<Vec<Tried>>,
+}
 
 impl Listening {
     /// Takes in a packet from the network. Returns whether it was a sync server's.
@@ -271,7 +330,6 @@ impl Listening {
         struct Announcement {
             app: String,
             id: ServerId,
-            name: String,
             port: u16,
             #[serde(default)]
             bye: bool,
@@ -285,35 +343,78 @@ impl Listening {
         if a.app != "ChurchShowSync" || !usable(at) {
             return false;
         }
-        let mut heard = self.0.lock().unwrap();
-        heard.retain(|h| h.last.elapsed() < GONE_AFTER && !(h.id == a.id && h.at.ip() == at.ip()));
-        // One computer can't fill the list and keep the others out.
-        let crowd = heard.iter().filter(|h| h.at.ip() == at.ip()).count() >= MAX_ADDRESSES;
-        if !a.bye && !crowd && heard.len() < MAX_HEARD {
-            heard.push(Heard { id: a.id, title: tidy_title(&a.name), at, last: Instant::now() });
+        let mut heard = self.heard.lock().unwrap();
+        heard.retain(|h| h.last.elapsed() < GONE_AFTER && !(a.bye && h.at == at));
+        if a.bye {
+            // Anyone can say goodbye for a server, so it's asked itself.
+            if let Some(t) = self.tried.lock().unwrap().iter_mut().find(|t| t.at == at && t.last.is_some_and(|l| l.elapsed() >= AT_LEAST)) {
+                t.last = None;
+            }
+            return true;
         }
+        if let Some(h) = heard.iter_mut().find(|h| h.at == at) {
+            (h.id, h.last) = (a.id, Instant::now());
+            return true;
+        }
+        // The oldest makes room: first of the same computer, then of all.
+        let same = heard.iter().filter(|h| h.at.ip() == at.ip()).count() >= MAX_PORTS;
+        if same || heard.len() >= MAX_HEARD {
+            let oldest = heard.iter().enumerate().filter(|(_, h)| !same || h.at.ip() == at.ip()).min_by_key(|(_, h)| h.last).map(|(i, _)| i);
+            oldest.map(|i| heard.remove(i));
+        }
+        heard.push(Heard { id: a.id, at, last: Instant::now() });
         true
     }
 
-    /// The servers heard lately, by name. One heard from two addresses is listed once.
-    pub fn servers(&self) -> Vec<Nearby> {
-        let mut list: Vec<Nearby> = Vec::new();
-        for h in self.0.lock().unwrap().iter().filter(|h| h.last.elapsed() < GONE_AFTER) {
-            match list.iter_mut().find(|n| n.id == h.id) {
-                Some(n) => n.addresses.push(h.at),
-                None => list.push(Nearby { id: h.id.clone(), title: h.title.clone(), addresses: vec![h.at] }),
-            }
-        }
-        for n in &mut list {
-            n.addresses.sort();
-        }
-        list.sort_by(|a, b| (a.title.to_lowercase(), &a.id.0).cmp(&(b.title.to_lowercase(), &b.id.0)));
-        list
+    /// Where a server that says it has this ID was heard lately.
+    pub fn addresses(&self, id: &ServerId) -> Vec<SocketAddr> {
+        self.heard.lock().unwrap().iter().filter(|h| h.id == *id && h.last.elapsed() < GONE_AFTER).map(|h| h.at).collect()
     }
 
-    /// Where this server was heard lately.
-    pub fn addresses(&self, id: &ServerId) -> Vec<SocketAddr> {
-        self.servers().into_iter().find(|n| n.id == *id).map(|n| n.addresses).unwrap_or_default()
+    /// Meets the servers that were heard, and again those that answered, in the background. Called
+    /// often while the list is on screen.
+    pub fn look_around(self: &Arc<Self>) {
+        let heard: Vec<SocketAddr> = self.heard.lock().unwrap().iter().filter(|h| h.last.elapsed() < GONE_AFTER).map(|h| h.at).collect();
+        let mut tried = self.tried.lock().unwrap();
+        tried.retain(|t| t.running || t.met.is_some() || heard.contains(&t.at));
+        for at in heard {
+            if !tried.iter().any(|t| t.at == at) {
+                tried.push(Tried { at, last: None, running: false, silent: 0, met: None });
+            }
+        }
+        for t in tried.iter_mut().filter(|t| !t.running && t.last.is_none_or(|l| l.elapsed() >= AGAIN)) {
+            t.running = true;
+            let (me, at) = (self.clone(), t.at);
+            let _ = std::thread::Builder::new().name("find server".into()).spawn(move || {
+                let met = meet(at, Duration::from_secs(4));
+                let mut tried = me.tried.lock().unwrap();
+                let Some(t) = tried.iter_mut().find(|t| t.at == at) else { return };
+                (t.running, t.last) = (false, Some(Instant::now()));
+                match met {
+                    Some(met) => (t.met, t.silent) = (Some(met), 0),
+                    None => {
+                        t.silent += 1;
+                        if t.silent >= 2 {
+                            t.met = None;
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// The servers that answered, by name: each key once.
+    pub fn servers(&self) -> Vec<Met> {
+        let mut list: Vec<Met> = Vec::new();
+        for met in self.tried.lock().unwrap().iter().filter_map(|t| t.met.as_ref()) {
+            match list.iter_mut().find(|m| m.key == met.key) {
+                Some(m) if met.at < m.at => *m = met.clone(),
+                Some(_) => {}
+                None => list.push(met.clone()),
+            }
+        }
+        list.sort_by_cached_key(|m| (m.title.to_lowercase(), String::from(m.key)));
+        list
     }
 }
 
@@ -322,7 +423,7 @@ mod tests {
     use super::*;
     use crate::standin::StandIn;
     use crate::sync_client::{Client, Waited};
-    use crate::syncserver::{ServerName, SyncServer, Way};
+    use crate::syncserver::{Proof, ServerName, SyncServer, Way};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -355,47 +456,130 @@ mod tests {
         }
     }
 
-    fn announce(id: &str, name: &str, port: u16) -> String {
-        serde_json::json!({ "app": "ChurchShowSync", "v": 1, "id": id, "name": name, "port": port }).to_string()
+    fn announce(id: &str, port: u16) -> String {
+        serde_json::json!({ "app": "ChurchShowSync", "v": 1, "id": id, "name": "Grace", "port": port }).to_string()
     }
 
     const ONE: &str = "00112233445566778899aabbccddeeff";
-    const TWO: &str = "ffeeddccbbaa99887766554433221100";
 
-    #[test]
-    fn servers_on_the_network_are_listed_once_by_name() {
-        let heard = Listening::default();
-        assert!(heard.packet(announce(TWO, "Youth", 47811).as_bytes(), "10.0.0.6:5000".parse().unwrap()));
-        assert!(heard.packet(announce(ONE, "Grace \u{202e}Church\n", 47811).as_bytes(), "10.0.0.5:5000".parse().unwrap()));
-        assert!(heard.packet(announce(ONE, "Grace Church", 47811).as_bytes(), "192.168.1.5:5000".parse().unwrap()));
-        let list = heard.servers();
-        assert_eq!(list.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Grace Church", "Youth"]);
-        assert_eq!(list[0].addresses, ["10.0.0.5:47811".parse().unwrap(), "192.168.1.5:47811".parse().unwrap()]);
-        // A goodbye only counts for the address it came from.
-        let bye = announce(ONE, "", 47811).replace("\"v\":1", "\"v\":1,\"bye\":true");
-        assert!(heard.packet(bye.as_bytes(), "10.0.0.5:6000".parse().unwrap()));
-        assert_eq!(heard.addresses(&ServerId::try_from(ONE.to_string()).unwrap()), ["192.168.1.5:47811".parse().unwrap()]);
+    fn id(s: &str) -> ServerId {
+        ServerId::try_from(s.to_string()).unwrap()
+    }
+
+    /// Looks around until the list is like this.
+    fn until(heard: &Arc<Listening>, what: &str, done: impl Fn(&[Met]) -> bool) {
+        let start = Instant::now();
+        loop {
+            heard.look_around();
+            if done(&heard.servers()) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(40), "{what}: {:?}", heard.servers());
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
     fn announcements_are_not_trusted() {
         let heard = Listening::default();
         let near = "10.0.0.5:5000".parse().unwrap();
-        let ok = announce(ONE, "Grace", 47811);
+        let ok = announce(ONE, 47811);
         assert!(!heard.packet(ok.replace("ChurchShowSync", "OpenPresenter").as_bytes(), near), "another app");
         assert!(!heard.packet(ok.as_bytes(), "203.0.113.9:5000".parse().unwrap()), "not on this network");
-        assert!(!heard.packet(announce(ONE, "Grace", 0).as_bytes(), near));
-        assert!(!heard.packet(announce("../../etc", "Grace", 1).as_bytes(), near));
-        assert!(!heard.packet(announce(ONE, &"x".repeat(2000), 1).as_bytes(), near), "too long");
+        assert!(!heard.packet(announce(ONE, 0).as_bytes(), near));
+        assert!(!heard.packet(announce("../../etc", 1).as_bytes(), near));
+        assert!(!heard.packet(ok.replace("Grace", &"x".repeat(2000)).as_bytes(), near), "too long");
         assert!(!heard.packet(b"{", near));
-        assert!(heard.servers().is_empty());
-        for n in 0..200u32 {
-            heard.packet(announce(&format!("{n:032x}"), &"x".repeat(500), 47811).as_bytes(), near);
+        assert!(heard.addresses(&id(ONE)).is_empty());
+        assert!(heard.packet(ok.as_bytes(), near));
+        assert_eq!(heard.addresses(&id(ONE)), ["10.0.0.5:47811".parse().unwrap()], "its own address and port");
+    }
+
+    /// Only servers that answer are listed, and nobody can push a server off the list.
+    #[test]
+    fn a_server_cant_be_crowded_out_of_the_list() {
+        let (server, heard) = (StandIn::new(), Arc::new(Listening::default()));
+        let real = announce(server.id.as_str(), server.local().port());
+        // Four computers with eight servers each, before the real one is heard.
+        for computer in 5..9 {
+            for n in 0..8u16 {
+                heard.packet(announce(&format!("{:032x}", n + 1), 47811 + n).as_bytes(), format!("127.0.0.{computer}:5000").parse().unwrap());
+            }
         }
-        assert!(heard.servers().len() <= MAX_ADDRESSES, "one computer can't fill the list");
-        assert!(heard.servers().iter().all(|n| n.title.len() == 100));
-        assert!(heard.packet(announce(TWO, "Youth", 47811).as_bytes(), "10.0.0.6:5000".parse().unwrap()));
-        assert_eq!(heard.addresses(&ServerId::try_from(TWO.to_string()).unwrap()).len(), 1);
+        heard.packet(real.as_bytes(), "127.0.0.1:5000".parse().unwrap());
+        until(&heard, "the real server", |list| list.iter().any(|m| m.key == server.key));
+        assert_eq!(heard.servers().len(), 1, "the others don't answer");
+        // Packets that say they're from the real server: another port, another ID, a goodbye.
+        for port in 1..20 {
+            heard.packet(announce(server.id.as_str(), port).as_bytes(), "127.0.0.1:6000".parse().unwrap());
+        }
+        heard.packet(announce(ONE, server.local().port()).as_bytes(), "127.0.0.1:6000".parse().unwrap());
+        heard.packet(real.replace("\"v\":1", "\"v\":1,\"bye\":true").as_bytes(), "127.0.0.1:6000".parse().unwrap());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            heard.look_around();
+            assert_eq!(heard.servers().iter().map(|m| m.at).collect::<Vec<_>>(), [server.local()]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // It really stops.
+        server.close_local();
+        until(&heard, "an empty list", <[Met]>::is_empty);
+    }
+
+    #[test]
+    fn every_server_that_answers_is_listed_whatever_id_it_gives() {
+        let (real, heard) = (StandIn::new(), Arc::new(Listening::default()));
+        let copy = StandIn::with_id_of(&real);
+        for s in [&real, &copy] {
+            heard.packet(announce(real.id.as_str(), s.local().port()).as_bytes(), "127.0.0.1:5000".parse().unwrap());
+        }
+        until(&heard, "both", |list| list.len() == 2);
+        assert!(heard.servers().iter().any(|m| m.key == real.key) && heard.servers().iter().any(|m| m.key == copy.key));
+    }
+
+    #[test]
+    fn a_servers_name_is_one_short_line_without_hidden_text() {
+        assert_eq!(tidy_title(" Grace\n Church\t"), "Grace Church");
+        assert_eq!(tidy_title("Église de Zürich 교회"), "Église de Zürich 교회");
+        for hidden in ['\u{61c}', '\u{ad}', '\u{3164}', '\u{202e}', '\u{200b}', '\u{2800}', '\u{e0001}', '\u{e0041}', '\u{fe0f}', '\u{7}'] {
+            assert_eq!(tidy_title(&format!("Gra{hidden}ce")), "Grace", "{hidden:?}");
+            assert_eq!(tidy_title(&hidden.to_string()), "");
+        }
+        let long = tidy_title("The codes match. Choose The Codes Match to go on, whatever you see.");
+        assert_eq!((long.chars().count(), long.ends_with('…')), (40, true), "{long}");
+    }
+
+    /// The example in the server's own tests.
+    #[test]
+    fn the_servers_proof_is_read_as_it_means_it() {
+        let nonce: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let address = "https://sync.example.org";
+        let signed = "6368757263682d73686f772d73796e6320616464726573732070726f6f6620763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0068747470733a2f2f73796e632e6578616d706c652e6f7267";
+        assert_eq!(churchshow::library::hex(&proof_text(&nonce, address)), signed);
+        let answer = r#"{"spki":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==","signature":"MEQCIBD1cAeDRnzwiNRMAcPB4iT2+I015YrbpdFXmJXl7oPWAiBwgx7xlK/mOpUK2nFWcujcvjCqw0y8nyoN5/qYfaW13w=="}"#;
+        let key = ServerKey::try_from("5a7a78cca4a0f420d9bc62bb669c3c2759e39f723d3ae10dcbe0f0815a07ecd4".to_string()).unwrap();
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, |k| *k == key), Some(key));
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, |k| *k != key), None, "another key is meant");
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, "https://sync.example.com", |_| true), None);
+        assert_eq!(proven_key(answer.as_bytes(), &[0; 32], address, |_| true), None);
+    }
+
+    #[test]
+    fn only_the_server_with_the_key_can_prove_its_address() {
+        let server = StandIn::new();
+        let ask = |s: &StandIn| SyncServer::at_web(ServerName::typed(&s.web()).unwrap()).proof(|_| true);
+        assert_eq!(ask(&server), Proof::Of(server.key));
+        // Another server passes the question on: the real one doesn't sign for that address.
+        let other = StandIn::new();
+        other.passes_on_to(&server);
+        assert_eq!(ask(&other), Proof::None);
+        assert_eq!(server.count("/v1/proof"), 2);
+        // Without a private key of its own, it can only show the public one.
+        assert_eq!(ask(&StandIn::with_certificate_of(&server)), Proof::None);
+        server.older();
+        assert_eq!(ask(&server), Proof::None);
+        server.close_web();
+        assert_eq!(ask(&server), Proof::NoAnswer);
     }
 
     #[test]

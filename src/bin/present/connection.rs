@@ -7,73 +7,79 @@
 //! A server can have a Web Address and addresses on the local network. The local one is used while it
 //! answers with the right key, the Web Address otherwise. `keep_up` looks at the start, when the
 //! network changes, when a request can't connect, and every 5 minutes.
+//!
+//! What a server says about itself is only a hint of where to look. Its saved state belongs to a name and
+//! a key, and these rules keep it there:
+//! - The key is one that a person compared, or that signed for the Web Address a person typed.
+//! - A person's sign-in goes to the address they typed.
+//! - Any other address is used only while it proves that key, and takes this computer's sign-in.
+//! - Two servers are never made one because they give the same ID.
 
 use crate::localserver::{self, Listening, Met, ServerId, ServerKey};
 use crate::sync_client::{About, Client};
-use crate::syncserver::{web_address, Asked, Route, ServerName, SyncServer, Wake, Way};
+use crate::syncserver::{tidy, web_address, Asked, Found, Now, Proof, Route, ServerName, SyncServer, Wake, Way};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a server on the local network has to answer.
 const ANSWER: Duration = Duration::from_secs(2);
 /// How often it looks and learns when nothing happens.
-const EVERY: Duration = Duration::from_secs(5 * 60);
+const EVERY: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5 * 60 * 1000 });
 /// How often this computer's network is looked at.
 pub const TICK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 /// Between two looks that requests ask for: this, then twice as long each time, up to `SLOWEST`.
 const SOON: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 const SLOWEST: Duration = Duration::from_secs(60);
-/// A new network can take a moment to work, so there's a second look this long after the first.
+/// A new network can take a moment to work, and a busy server can hang up on a look, so there's a second look
+/// this long after the first.
 const SETTLED: Duration = Duration::from_secs(10);
 /// Before asking a server from before Local Connections again.
 const TOO_OLD: Duration = Duration::from_secs(60 * 60);
 
-/// A server this computer has used.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A server this computer has used. The last one used is first in the list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Known {
-    id: ServerId,
     /// What its saved state is stored under, whichever way it was signed in to.
-    name: ServerName,
-    /// What its admins call it.
-    #[serde(default)]
-    title: String,
-    /// The key a person compared, or that came over a trusted connection.
-    #[serde(default)]
+    name: Option<ServerName>,
     key: Option<ServerKey>,
-    /// Where it is on the local network, the last one that worked first.
-    #[serde(default)]
+    /// A person compared the key. Then only a person can replace it.
+    compared: bool,
+    /// What it says its ID is: only for finding where it may be.
+    id: Option<ServerId>,
+    /// What it says it's called: only to show.
+    title: String,
+    /// Where it may be on the local network, the last one that worked first.
     local: Vec<SocketAddr>,
+    /// This computer has used it on the local network.
+    reached: bool,
     /// The Web Address a person typed, for a server that isn't named after one.
-    #[serde(default)]
     typed_web: Option<String>,
-    /// The Web Address the server gives.
-    #[serde(default)]
-    web: Option<String>,
+    /// A person chose it on the local network the last time, not by its Web Address.
+    chosen_locally: bool,
+    /// The Web Address it says it has. It's used only while it proves the key.
+    given_web: Option<String>,
 }
 
 impl Known {
-    fn new(id: ServerId, name: ServerName) -> Known {
-        Known { id, name, title: String::new(), key: None, local: Vec::new(), typed_web: None, web: None }
+    fn is(&self, name: &ServerName) -> bool {
+        self.name.as_ref() == Some(name)
     }
 
-    /// Its Web Addresses. The one a person typed has worked, so it comes before the one the server gives.
-    fn webs(&self) -> Vec<String> {
-        let mut webs: Vec<String> = Vec::new();
-        for web in [self.name.tidy_web(), self.typed_web.clone(), self.web.clone()].into_iter().flatten() {
-            if !webs.contains(&web) {
-                webs.push(web);
-            }
-        }
-        webs
+    /// The Web Address a person typed, as they typed it.
+    fn typed(&self) -> Option<String> {
+        self.name.as_ref().and_then(ServerName::web).map(String::from).or(self.typed_web.clone())
     }
 
     fn put_first(&mut self, at: SocketAddr) {
         self.local.retain(|a| *a != at);
         self.local.insert(0, at);
         self.local.truncate(localserver::MAX_ADDRESSES);
+        self.reached = true;
     }
 }
 
@@ -94,13 +100,16 @@ pub struct Shown {
     pub title: String,
     pub address: String,
     pub via: Via,
-    /// On the local network it has another key than the one this computer knows.
+    /// A server on the local network gives this one's ID, but has another key.
     pub changed: bool,
 }
 
 pub struct Connection {
     file: PathBuf,
     pub nearby: Arc<Listening>,
+    /// Church Show is presenting. The first connection on the local network can make a Mac ask for
+    /// permission, so that waits.
+    presenting: Arc<AtomicBool>,
     known: Mutex<Vec<Known>>,
     current: Mutex<Option<SyncServer>>,
     pub wake: Arc<Wake>,
@@ -115,8 +124,19 @@ pub struct Round {
     gap: Duration,
     again: Option<Instant>,
     networks: Vec<IpAddr>,
-    /// When the server was last asked about itself, by which sign-in, and when to ask again.
-    learned: Option<(Client, Instant, Duration)>,
+    /// The local network wasn't looked at, because Church Show was presenting.
+    held: bool,
+    learned: Option<Learned>,
+}
+
+/// When the server was last asked about itself, by which sign-in and on which way, and how long that lasts.
+struct Learned {
+    by: Client,
+    turn: u64,
+    /// It didn't answer then.
+    silent: bool,
+    at: Instant,
+    wait: Duration,
 }
 
 /// This computer's addresses: when they change, it's on another network.
@@ -126,8 +146,15 @@ fn networks() -> Vec<IpAddr> {
     all
 }
 
+impl Shown {
+    /// The server can't be used until a person compares its new Server Code.
+    pub fn stopped(&self) -> bool {
+        self.changed && self.via == Via::Nothing
+    }
+}
+
 impl Connection {
-    pub fn new(file: PathBuf, nearby: Arc<Listening>) -> Connection {
+    pub fn new(file: PathBuf, nearby: Arc<Listening>, presenting: Arc<AtomicBool>) -> Connection {
         let known = std::fs::read(&file).ok().and_then(|b| match serde_json::from_slice(&b) {
             Ok(known) => Some(known),
             Err(e) => {
@@ -136,7 +163,7 @@ impl Connection {
                 None
             }
         });
-        Connection { file, nearby, known: Mutex::new(known.unwrap_or_default()), current: Mutex::default(), wake: Arc::default() }
+        Connection { file, nearby, presenting, known: Mutex::new(known.unwrap_or_default()), current: Mutex::default(), wake: Arc::default() }
     }
 
     fn change(&self, change: impl FnOnce(&mut Vec<Known>)) {
@@ -156,16 +183,30 @@ impl Connection {
         self.known.lock().unwrap().iter().find(|k| which(k)).cloned()
     }
 
+    fn known(&self, name: &ServerName) -> Option<Known> {
+        self.find(|k| k.is(name))
+    }
+
+    /// Changes what's known about this server, and puts it first.
+    fn update(&self, name: &ServerName, change: impl FnOnce(&mut Known)) {
+        self.change(|known| {
+            let at = known.iter().position(|k| k.is(name));
+            let mut k = at.map(|at| known.remove(at)).unwrap_or_else(|| Known { name: Some(name.clone()), ..Default::default() });
+            change(&mut k);
+            known.insert(0, k);
+        });
+    }
+
     /// Uses this server from now on (None: no server).
     pub fn use_server(&self, name: Option<&ServerName>) {
         let mut current = self.current.lock().unwrap();
         // Clients that are out keep its route, so the same server keeps the same one.
         if current.as_ref().map(SyncServer::name) != name {
             *current = name.map(|name| {
-                let known = self.find(|k| k.name == *name);
-                let web = known.as_ref().map_or_else(|| name.web().map(String::from), |k| name.web().map(String::from).or(k.webs().into_iter().next()));
-                let looking = known.is_some_and(|k| k.key.is_some());
-                SyncServer::in_use(name.clone(), web.map(Way::Web), looking, self.wake.clone())
+                let known = self.known(name).unwrap_or_else(|| Known { name: Some(name.clone()), ..Default::default() });
+                let local = known.key.zip(known.local.first()).map(|(key, at)| Way::Local(*at, key));
+                let way = known.typed().map(Way::Web).filter(|_| !known.chosen_locally).or(local);
+                SyncServer::in_use(name.clone(), way, known.key.is_some(), self.wake.clone())
             });
         }
         self.wake.ask(Asked::Now);
@@ -176,84 +217,101 @@ impl Connection {
         self.current.lock().unwrap().clone()
     }
 
-    /// The server in use, if this is one of its Web Addresses.
+    /// Where an email and a password go: to the Web Address a person typed, if that's how they chose the
+    /// server, wherever else it can be reached.
+    pub fn sign_in_at(&self) -> Option<SyncServer> {
+        let server = self.server()?;
+        let known = self.known(server.name());
+        match server.name().web().map(String::from).or(known.as_ref().and_then(Known::typed)) {
+            Some(web) if !known.is_some_and(|k| k.chosen_locally) => Some(SyncServer::new(server.name().clone(), Way::Web(web))),
+            _ => Some(server),
+        }
+    }
+
+    /// The server in use, if a person typed this Web Address for it.
     pub fn at(&self, web: &str) -> Option<SyncServer> {
         let server = self.server()?;
-        let web = ServerName::typed(web).ok()?.tidy_web()?;
-        let ours = server.name().tidy_web() == Some(web.clone()) || self.find(|k| k.name == *server.name()).is_some_and(|k| k.webs().contains(&web));
-        ours.then_some(server)
+        let typed = self.known(server.name()).and_then(|k| k.typed()).or(server.name().web().map(String::from))?;
+        (tidy(&typed) == tidy(web)).then_some(server)
     }
 
     pub fn shown(&self, name: &ServerName) -> Shown {
-        let known = self.find(|k| k.name == *name);
+        let known = self.known(name).unwrap_or_default();
         let now = self.server().filter(|s| s.name() == name).map(|s| s.route().now()).unwrap_or_default();
-        let last = || known.as_ref().and_then(|k| k.local.first()).map(|at| localserver::shown(*at)).unwrap_or_default();
         let (address, via) = match &now.way {
-            Some(Way::Local(at, _)) => (localserver::shown(*at), Via::Network),
+            Some(Way::Local(at, _)) => (localserver::shown(*at), if now.silent { Via::Nothing } else { Via::Network }),
             Some(Way::Web(web)) => (web.clone(), Via::Internet),
-            None => (name.web().map_or_else(last, String::from), Via::Nothing),
+            None => (known.typed().or(name.web().map(String::from)).or(known.local.first().map(|at| localserver::shown(*at))).unwrap_or_default(), Via::Nothing),
         };
-        let title = known.as_ref().map(|k| k.title.clone()).filter(|t| !t.is_empty());
-        let title = title.unwrap_or_else(|| if address.is_empty() { "Your sync server".into() } else { address.clone() });
+        let title = match (known.title.is_empty(), address.is_empty()) {
+            (false, _) => localserver::tidy_title(&known.title),
+            (true, false) => address.clone(),
+            (true, true) => "Your sync server".into(),
+        };
         Shown { title, address, via, changed: now.changed }
     }
 
     // ------------------------------------------------------------------ knowing servers
 
-    /// The name of the server at this typed Web Address: the one it already has here, or the address.
-    pub fn name_at(&self, typed: ServerName) -> ServerName {
+    /// A person typed this Web Address. If the server there proves a key this computer knows, it's that
+    /// server, with its saved state. If not, it's the server with this address, whatever it says it is.
+    pub fn typed_web(&self, typed: ServerName) -> ServerName {
         let web = typed.tidy_web();
-        self.find(|k| k.webs().iter().any(|w| Some(w) == web.as_ref())).map_or(typed, |k| k.name)
-    }
-
-    /// Somebody signed in to a server under this name. If this computer knows it by another name, that
-    /// one is used again.
-    pub fn signed_in_to(&self, name: &ServerName, about: &About) -> ServerName {
-        let Ok(id) = ServerId::try_from(about.server_id.clone()) else { return name.clone() };
-        let mut used = name.clone();
-        self.change(|known| {
-            if let Some(k) = known.iter_mut().find(|k| k.id == id && k.name != *name) {
-                k.typed_web = name.tidy_web().or(k.typed_web.take());
-                used = k.name.clone();
+        let named = self.find(|k| k.name.as_ref().is_some_and(|n| n.tidy_web() == web)).and_then(|k| k.name);
+        let proven = match SyncServer::at_web(typed.clone()).proof(|key| self.with_key(key).is_some()) {
+            Proof::Of(key) => self.find(|k| k.key == Some(key)).and_then(|k| k.name),
+            _ => None,
+        };
+        let name = proven.or(named).unwrap_or(typed);
+        self.update(&name, |k| {
+            k.chosen_locally = false;
+            if name.web().is_none() {
+                k.typed_web = web;
             }
         });
-        self.learn(&used, about);
-        used
+        name
     }
 
-    /// Takes in what a signed-in server says about itself. Its key counts if this computer has none:
-    /// the connection was trusted. It never replaces one a person compared.
-    fn learn(&self, name: &ServerName, about: &About) {
-        let Ok(id) = ServerId::try_from(about.server_id.clone()) else { return };
-        if name.web().is_none() && *name != ServerName::local(&id) {
-            return; // Another server, at an address this one had.
-        }
-        let before = self.find(|k| k.name == *name);
-        self.change(|known| {
-            // The Web Address now belongs to another server: what was known about the earlier one goes.
-            known.retain(|k| k.name != *name || k.id == id);
-            let at = known.iter().position(|k| k.id == id).unwrap_or_else(|| {
-                known.push(Known::new(id, name.clone()));
-                known.len() - 1
-            });
-            let k = &mut known[at];
-            k.name = name.clone();
+    /// Takes in what the server in use said about itself, on this way.
+    fn learn(&self, name: &ServerName, about: &About, way: &Way) {
+        let given = about.key.clone().and_then(|key| ServerKey::try_from(key).ok());
+        let before = self.known(name).unwrap_or_default();
+        // The key it's reached with, or the one this computer has, or one that it proves now.
+        let sure = match (way, given) {
+            (Way::Local(_, key), _) => before.key.filter(|k| k == key),
+            (Way::Web(_), Some(given)) if before.key == Some(given) => Some(given),
+            (Way::Web(_), Some(given)) if !before.compared => {
+                (SyncServer::new(name.clone(), way.clone()).proof(|key| *key == given) == Proof::Of(given)).then_some(given)
+            }
+            _ => None,
+        };
+        self.update(name, |k| {
+            if before.key != k.key {
+                return; // A person compared another one meanwhile.
+            }
             k.title = localserver::tidy_title(&about.name);
-            k.key = k.key.or(about.key.clone().and_then(|key| ServerKey::try_from(key).ok()));
-            let given: Vec<SocketAddr> = about.local_addresses.iter().filter_map(|a| a.parse().ok()).filter(|a| localserver::usable(*a)).take(localserver::MAX_ADDRESSES).collect();
+            // None: the server has none any more.
+            k.given_web = about.web_address.as_deref().and_then(given_web);
+            if sure.is_some() || k.key.is_none() {
+                k.id = ServerId::try_from(about.server_id.clone()).ok();
+            }
+            if sure.is_none() {
+                return;
+            }
+            if k.key != sure {
+                (k.key, k.reached) = (sure, false);
+                k.local.clear();
+            }
             // The one that worked last stays, also when the server doesn't list it: in Docker it can't know.
-            k.local.truncate(1);
-            for at in given {
+            k.local.truncate(k.reached as usize);
+            for at in about.local_addresses.iter().filter_map(|a| a.parse().ok()).filter(|a| localserver::usable(*a)).take(localserver::MAX_ADDRESSES) {
                 if !k.local.contains(&at) {
                     k.local.push(at);
                 }
             }
-            if let Some(web) = about.web_address.as_deref().and_then(web_address) {
-                k.web = Some(web);
-            }
         });
-        let after = self.find(|k| k.name == *name);
-        let places = |k: &Option<Known>| k.as_ref().map(|k| (k.key, k.webs(), k.local.iter().copied().collect::<std::collections::BTreeSet<_>>()));
+        let after = self.known(name).unwrap_or_default();
+        let places = |k: &Known| (k.key, k.given_web.clone(), k.local.iter().copied().collect::<std::collections::BTreeSet<_>>());
         if places(&before) != places(&after) {
             self.wake.ask(Asked::Now);
         }
@@ -261,11 +319,22 @@ impl Connection {
 
     // ------------------------------------------------------------------ choosing the way
 
-    /// Where the server in use may be on this network: where it was, and where it's heard.
+    /// Whether there may be a connection on the local network now to a server that this computer has
+    /// (`reached`) or hasn't used there before.
+    fn may_go_local(&self, reached: bool) -> bool {
+        reached || !self.presenting.load(Ordering::Relaxed)
+    }
+
+    /// The same for an address a person picked or typed.
+    pub fn may_meet(&self, at: SocketAddr) -> bool {
+        self.may_go_local(self.find(|k| k.reached && k.local.contains(&at)).is_some())
+    }
+
+    /// Where the server in use may be on this network: where it was, and where its ID is heard.
     pub fn places(&self) -> Vec<SocketAddr> {
-        let Some(known) = self.server().and_then(|s| self.find(|k| k.name == *s.name())) else { return Vec::new() };
+        let Some(known) = self.server().and_then(|s| self.known(s.name())) else { return Vec::new() };
         let mut places = known.local;
-        for at in self.nearby.addresses(&known.id) {
+        for at in known.id.map(|id| self.nearby.addresses(&id)).unwrap_or_default() {
             if !places.contains(&at) {
                 places.push(at);
             }
@@ -276,61 +345,87 @@ impl Connection {
     }
 
     /// Finds the best way to the server now. Returns whether anything changed.
-    fn look(&self, server: &SyncServer) -> bool {
-        let Some(known) = self.find(|k| k.name == *server.name()) else {
-            return server.route().found(server.route().now().way, false);
+    fn look(&self, server: &SyncServer, now: &Now, client: Option<&Client>) -> bool {
+        let name = server.name();
+        let known = self.known(name).unwrap_or_else(|| Known { name: Some(name.clone()), ..Default::default() });
+        let typed = known.typed();
+        // Whether this computer's sign-in may be used there. The way a person chose is always right: a refusal
+        // there means signed out. Anywhere else a refusal means it isn't the right place.
+        let welcome = |way: &Way, chosen: bool| {
+            chosen || client.is_none_or(|c| c.only(way.clone()).accepted().unwrap_or(now.way.as_ref() == Some(way) && !now.silent))
         };
-        let now = server.route().now().way;
-        let (mut found, mut changed) = (None, false);
-        if let Some(key) = known.key {
+
+        let chosen_on_web = typed.is_some() && !known.chosen_locally;
+        let (mut found, mut changed, mut wrong) = (None, false, Vec::new());
+        // Signed out, a server chosen by its Web Address is only used there.
+        if let Some(key) = known.key.filter(|_| client.is_some() || !chosen_on_web)
+            && self.may_go_local(known.reached)
+        {
             // The one in use goes first, so a server with two addresses doesn't make it switch.
-            let (used, others): (Vec<_>, Vec<_>) = self.places().into_iter().partition(|at| now == Some(Way::Local(*at, key)));
+            let (used, others): (Vec<_>, Vec<_>) = self.places().into_iter().partition(|at| now.way == Some(Way::Local(*at, key)));
             'looking: for places in [used, others] {
                 for met in localserver::meet_all(&places, ANSWER) {
-                    if met.id == known.id && met.key == key {
-                        found = Some(met.at);
+                    let way = Way::Local(met.at, key);
+                    if met.key == key && welcome(&way, !chosen_on_web) {
+                        found = Some(way);
                         break 'looking;
                     }
-                    changed |= met.id == known.id;
+                    if met.key != key {
+                        wrong.push(met.at);
+                        changed |= known.id.as_ref() == Some(&met.id);
+                    }
                 }
             }
         }
-        let way = match found {
-            Some(at) => known.key.map(|key| Way::Local(at, key)),
-            None => self.best_web(server.name(), &known, now),
-        };
+        let mut silent = false;
+        let way = found.clone().or_else(|| self.best_web(&known, typed, now.way.clone(), welcome)).or_else(|| {
+            // One slow answer doesn't mean the server is gone: the last way stays, unless another server is there.
+            let last = match (&now.way, known.key.zip(known.local.first())) {
+                (Some(Way::Local(at, key)), _) if known.key == Some(*key) => Some((*key, *at)),
+                (_, last) => last.map(|(key, at)| (key, *at)),
+            };
+            silent = true;
+            last.filter(|(_, at)| !wrong.contains(at)).map(|(key, at)| Way::Local(at, key))
+        });
         // A person may have compared a new key meanwhile: then this look doesn't count.
-        if self.find(|k| k.name == *server.name()).map(|k| k.key) != Some(known.key) {
+        if self.known(name).unwrap_or_default().key != known.key {
             self.wake.ask(Asked::Now);
             return false;
         }
-        if let Some(at) = found {
-            self.change(|known| {
-                if let Some(k) = known.iter_mut().find(|k| k.name == *server.name()) {
-                    k.put_first(at);
-                }
-            });
+        if let Some(Way::Local(at, _)) = found {
+            self.update(name, |k| k.put_first(at));
         }
-        server.route().found(way, changed && found.is_none())
+        server.route().found(now, Found { way, silent, changed: changed && found.is_none() })
     }
 
-    /// The Web Address to use. With only one there's nothing to ask.
-    fn best_web(&self, name: &ServerName, known: &Known, now: Option<Way>) -> Option<Way> {
-        // As typed, like always, for a server that's named after it.
-        let mut webs = known.webs();
-        if let (Some(first), Some(typed)) = (webs.first_mut(), name.web()) {
-            *first = typed.to_string();
+    /// The Web Address to use. The one a person typed needs no proof, and it's used without asking when it's
+    /// the only one. The one the server gave has to prove the server's key each time.
+    fn best_web(&self, known: &Known, typed: Option<String>, now: Option<Way>, welcome: impl Fn(&Way, bool) -> bool) -> Option<Way> {
+        let given = known.given_web.clone().filter(|given| known.key.is_some() && typed.as_deref().map(tidy).as_ref() != Some(given));
+        let typed = typed.map(Way::Web);
+        if let Some(typed) = &typed {
+            let answers = || self.at_way(known, typed).is_some_and(|s| Client::new(s, None).hello().is_ok());
+            let chosen = !known.chosen_locally;
+            if (chosen && (given.is_none() || answers())) || (!chosen && welcome(typed, false)) {
+                return Some(typed.clone());
+            }
         }
-        let ways: Vec<Way> = webs.into_iter().map(Way::Web).collect();
-        if ways.len() < 2 {
-            return ways.into_iter().next();
-        }
-        let answers = |way: &&Way| Client::new(SyncServer::new(name.clone(), (*way).clone()), None).hello().is_ok();
-        ways.iter().find(answers).cloned().or(now.filter(|now| ways.contains(now))).or(ways.first().cloned())
+        let given = given.map(Way::Web).filter(|given| match self.at_way(known, given).map(|s| s.proof(|key| known.key == Some(*key))) {
+            Some(Proof::Of(_)) => welcome(given, false),
+            // It proved itself before, and can't be asked now.
+            Some(Proof::NoAnswer) => now.as_ref() == Some(given),
+            _ => false,
+        });
+        given.or(typed.filter(|_| !known.chosen_locally))
+    }
+
+    fn at_way(&self, known: &Known, way: &Way) -> Option<SyncServer> {
+        Some(SyncServer::new(known.name.clone()?, way.clone()))
     }
 
     /// One round of the thread that keeps the way up to date. Returns whether anything changed.
-    pub fn keep_up(&self, round: &mut Round, asked: Asked, client: Option<Client>) -> bool {
+    /// `client` gives the sign-in.
+    pub fn keep_up(&self, round: &mut Round, asked: Asked, client: impl Fn() -> Option<Client>) -> bool {
         let Some(server) = self.server() else {
             *round = Round::default();
             return false;
@@ -339,75 +434,125 @@ impl Connection {
             *round = Round { route: Some(server.route().clone()), gap: SOON, networks: networks(), ..Default::default() };
         }
         round.asked |= asked == Asked::Soon;
+        // The route first: a sign-in that comes after this makes the look not count (`Route::look_again`).
+        let now = server.route().now();
+        let client = client().filter(|c| c.name() == server.name());
         let mut news = false;
 
-        let known = self.find(|k| k.name == *server.name());
-        // Without a key or a second Web Address there's nothing to choose.
-        let choice = known.as_ref().is_some_and(|k| k.key.is_some() || k.webs().len() > 1);
-        let here = if choice { networks() } else { round.networks.clone() };
+        // Without a key there's nothing to choose.
+        let known = self.known(server.name()).filter(|k| k.key.is_some());
+        let here = if known.is_some() { networks() } else { round.networks.clone() };
         let moved = here != round.networks;
         let since = round.looked.map(|t| t.elapsed());
-        let local = matches!(server.route().now().way, Some(Way::Local(..)));
-        let heard = !local && known.is_some_and(|k| k.key.is_some() && !self.nearby.addresses(&k.id).is_empty());
+        let local = matches!(now.way, Some(Way::Local(..))) && !now.silent;
+        let heard = !local && known.as_ref().and_then(|k| k.id.as_ref()).is_some_and(|id| !self.nearby.addresses(id).is_empty());
+        let allowed = known.as_ref().is_none_or(|k| self.may_go_local(k.reached));
         let due = match since {
             None => true,
-            Some(since) => asked == Asked::Now || moved || since >= EVERY || round.again.is_some_and(|t| Instant::now() >= t) || ((round.asked || heard) && since >= round.gap),
+            Some(since) => {
+                asked == Asked::Now
+                    || now.looking
+                    || moved
+                    || since >= EVERY
+                    || (round.held && allowed)
+                    || round.again.is_some_and(|t| Instant::now() >= t)
+                    || ((round.asked || heard) && since >= round.gap)
+            }
         };
         if due {
-            news |= self.look(&server);
-            let local = matches!(server.route().now().way, Some(Way::Local(..)));
+            news |= self.look(&server, &now, client.as_ref());
+            let after = server.route().now();
+            let lost = local && (after.silent || after.way != now.way);
+            let local = matches!(after.way, Some(Way::Local(..))) && !after.silent;
             round.gap = if local || moved || since.is_none() { SOON } else { (round.gap * 2).min(SLOWEST) };
-            round.again = moved.then(|| Instant::now() + SETTLED);
+            round.again = (moved || lost).then(|| Instant::now() + SETTLED);
             round.networks = here;
             round.asked = false;
+            round.held = !allowed;
             round.looked = Some(Instant::now());
         }
 
-        if let Some(client) = client.filter(|c| c.name() == server.name())
-            && round.learned.as_ref().is_none_or(|(by, at, wait)| *by != client || at.elapsed() >= *wait)
+        if let Some(client) = client.filter(|_| !server.route().now().looking)
+            && let Now { way: Some(way), turn, silent, .. } = server.route().now()
+            && round.learned.as_ref().is_none_or(|l| l.by != client || l.turn != turn || l.silent != silent || l.at.elapsed() >= l.wait)
         {
-            let wait = match client.about() {
+            // On the way that was looked at, so what it says is known to come from there.
+            let wait = match client.only(way.clone()).about() {
                 Ok(Some(about)) => {
-                    self.learn(server.name(), &about);
+                    self.learn(server.name(), &about, &way);
                     news = true;
                     EVERY
                 }
                 Ok(None) => TOO_OLD,
                 Err(_) => SLOWEST,
             };
-            round.learned = Some((client, Instant::now(), wait));
+            round.learned = Some(Learned { by: client, turn, silent, at: Instant::now(), wait });
         }
         news
     }
 
     // ------------------------------------------------------------------ meeting servers
 
-    /// Whether this is a server this computer knows, with the key it knows.
-    pub fn recognizes(&self, met: &Met) -> bool {
-        self.find(|k| k.id == met.id && k.key == Some(met.key)).is_some()
+    /// The server with this key, if this computer knows it. The key is proven, so its code needs no
+    /// comparing again.
+    pub fn with_key(&self, key: &ServerKey) -> Option<ServerName> {
+        self.find(|k| k.key == Some(*key)).and_then(|k| k.name)
     }
 
-    /// Whether this server says it's one this computer knows, but has another key.
-    pub fn changed(&self, met: &Met) -> bool {
-        self.find(|k| k.id == met.id && k.key.is_some_and(|key| key != met.key)).is_some()
+    pub fn has_key(&self, name: &ServerName, key: &ServerKey) -> bool {
+        self.known(name).is_some_and(|k| k.key == Some(*key))
     }
 
-    /// Keeps a server's key, after a person said that its code matches. Gives the name to use for it:
-    /// the one it already had here, or a new one.
-    pub fn trust(&self, met: &Met) -> ServerName {
-        let mut name = ServerName::local(&met.id);
-        self.change(|known| {
-            let at = known.iter().position(|k| k.id == met.id).unwrap_or_else(|| {
-                known.push(Known::new(met.id.clone(), name.clone()));
-                known.len() - 1
+    pub fn has_a_key(&self, name: &ServerName) -> bool {
+        self.known(name).is_some_and(|k| k.key.is_some())
+    }
+
+    /// Whether a server here gives the same ID but has another key.
+    pub fn is_twin(&self, met: &Met) -> bool {
+        self.find(|k| k.id.as_ref() == Some(&met.id) && k.key.is_some_and(|key| key != met.key)).is_some()
+    }
+
+    /// The server in use says it has this ID.
+    pub fn uses_id(&self, id: &ServerId) -> bool {
+        self.server().and_then(|s| self.known(s.name())).is_some_and(|k| k.id.as_ref() == Some(id))
+    }
+
+    /// Uses a server on the local network whose key is known here, or whose code a person just compared.
+    /// Gives its name: the one it has, or a new one that no other server here has.
+    pub fn choose(&self, met: &Met) -> ServerName {
+        if let Some(name) = self.with_key(&met.key) {
+            self.update(&name, |k| {
+                k.chosen_locally = true;
+                k.put_first(met.at);
             });
-            let k = &mut known[at];
-            k.key = Some(met.key);
+            return name;
+        }
+        let names = [ServerName::local(&met.id), ServerName::local_with_key(&met.id, &met.key, 16), ServerName::local_with_key(&met.id, &met.key, 64)];
+        let name = names.into_iter().find(|n| self.known(n).is_none()).expect("a server's whole key is known once");
+        self.compared(&name, met);
+        self.update(&name, |k| k.chosen_locally = true);
+        name
+    }
+
+    /// A person compared the code: this key now belongs to the server with this name.
+    pub fn compared(&self, name: &ServerName, met: &Met) {
+        self.update(name, |k| {
+            (k.key, k.compared) = (Some(met.key), true);
+            k.id = Some(met.id.clone());
             k.title = met.title.clone();
             k.put_first(met.at);
-            name = k.name.clone();
         });
-        name
+        self.wake.ask(Asked::Now);
+    }
+
+    /// The server in use, which has this key, is at this address too.
+    pub fn also_at(&self, name: &ServerName, at: SocketAddr) {
+        self.update(name, |k| k.put_first(at));
+        self.wake.ask(Asked::Now);
     }
 }
 
+/// The Web Address a server gives. Tests have theirs on this computer.
+fn given_web(given: &str) -> Option<String> {
+    web_address(given).or_else(|| (cfg!(test) && given.starts_with("http://127.0.0.1:")).then(|| given.into()))
+}

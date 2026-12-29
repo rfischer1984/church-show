@@ -528,11 +528,11 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("acctserver", t)) => { ws.global::<ServerSetup>().set_address(t.into()); ws.global::<ServerSetup>().invoke_connect(); }
         // The Add your sync server window: open it as Settings does, tick Don't remind me, skip, and what it shows (stderr).
         // The Server Code window: what it shows (stderr), and its two answers. server-pick:<n> picks from the list.
-        Some(("press", "server-check")) => { let g = ws.global::<ServerSetup>(); eprintln!("server check: step={} title={:?} address={:?} code={} changed={}", g.get_step(), g.get_check_title().to_string(), g.get_check_address().to_string(), g.get_check_code(), g.get_check_changed()); }
+        Some(("press", "server-check")) => { let g = ws.global::<ServerSetup>(); eprintln!("server check: step={} title={:?} address={:?} code={} kind={}", g.get_step(), g.get_check_title().to_string(), g.get_check_address().to_string(), g.get_check_code(), g.get_check_kind()); }
         Some(("press", "server-again")) => ws.global::<ServerSetup>().invoke_check_again(),
         Some(("press", "server-match")) => ws.global::<ServerSetup>().invoke_code_matches(),
         Some(("press", "server-back")) => ws.global::<ServerSetup>().invoke_back(),
-        Some(("server-pick", n)) => { if let Some(s) = n.parse().ok().and_then(|n: usize| ws.global::<ServerSetup>().get_nearby().row_data(n)) { ws.global::<ServerSetup>().invoke_pick(s.id); } }
+        Some(("server-pick", n)) => { if let Some(s) = n.parse().ok().and_then(|n: usize| ws.global::<ServerSetup>().get_nearby().row_data(n)) { ws.global::<ServerSetup>().invoke_pick(s.key); } }
         Some(("press", "server-add")) => ws.global::<ServerSetup>().invoke_add(),
         Some(("press", "server-remove")) => ws.global::<ServerSetup>().invoke_remove(),
         Some(("press", "server-tick")) => { let g = ws.global::<ServerSetup>(); g.set_dont_remind(!g.get_dont_remind()); }

@@ -128,13 +128,15 @@ export component ServerSetupPanel inherits CloseKeys {
                 spacing: 14px;
                 HorizontalLayout {
                     spacing: 12px;
-                    Icon { name: ServerSetup.step == 0 ? "cloud_sync" : ServerSetup.step == 1 ? "person" : ServerSetup.check-changed ? "warning" : "verified_user"; font-size: 26px; color: ServerSetup.step == 2 && ServerSetup.check-changed ? Theme.live : Theme.accent2; }
-                    Text { text: ServerSetup.step == 0 ? "Add your sync server" : ServerSetup.step == 1 ? "Sign in" : ServerSetup.check-changed ? "This server's identity changed" : "Compare the Server Code"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    Icon { name: ServerSetup.step == 0 ? "cloud_sync" : ServerSetup.step == 1 ? "person" : ServerSetup.check-kind != 0 ? "warning" : "verified_user"; font-size: 26px; color: ServerSetup.step == 2 && ServerSetup.check-kind != 0 ? Theme.live : Theme.accent2; }
+                    Text { text: ServerSetup.step == 0 ? (ServerSetup.same-server ? "Add the server's local address" : "Add your sync server") : ServerSetup.step == 1 ? "Sign in" : ServerSetup.check-kind == 1 ? "This server's identity changed" : ServerSetup.check-kind == 2 ? "This isn't the server you know" : "Compare the Server Code"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
                 }
                 Text {
-                    text: ServerSetup.step == 2 ? (ServerSetup.check-changed
-                        ? "The server at " + ServerSetup.check-address + " says it's " + ServerSetup.check-title + ", but it can't prove that it's the one this computer knows. This happens when the server was set up again from a backup. It can also be another computer pretending to be your server, to get your password.\n\nAsk the person who runs the server. Only connect if they set it up again, and this code is the same as the Server Code on its admin page."
-                        : ServerSetup.check-title + " answered at " + ServerSetup.check-address + ". To be sure it's your server, compare this code with the Server Code on the server's admin page, in Settings under Local Connections. Church Show asks once.") : ServerSetup.step == 0 ? "A sync server keeps your services, songs and media the same on every computer you use. Church Show also works without one." : "Use your account on " + SettingsData.acct-server + ". If you don't have one, ask the person who runs the server.";
+                    text: ServerSetup.step == 2 ? (ServerSetup.check-kind == 1
+                        ? "The server at " + ServerSetup.check-address + " says it's yours, but it has another key than the one this computer knows. This happens when the server was set up again from a backup. It can also be another computer pretending to be your server, to get your password.\n\nAsk the person who runs the server. Only connect if they set it up again, and this code is the same as the Server Code on its admin page."
+                        : ServerSetup.check-kind == 2
+                        ? "The server at " + ServerSetup.check-address + " says it's one that this computer knows, but it has another key. It can be a copy, or another computer pretending to be your server, to get your password.\n\nOnly connect if this code is the same as the Server Code on your server's admin page. Church Show then adds it as another server."
+                        : "A server answered at " + ServerSetup.check-address + ". To be sure it's yours, compare this code with the Server Code on the server's admin page, in Settings under Local Connections. Church Show asks once.") : ServerSetup.step == 0 && ServerSetup.same-server ? "Church Show uses this address when the server is in reach there, and keeps your sign-in." : ServerSetup.step == 0 ? "A sync server keeps your services, songs and media the same on every computer you use. Church Show also works without one." : "Use your account on " + SettingsData.acct-address + ". If you don't have one, ask the person who runs the server.";
                     color: Theme.dim;
                     font-size: 13px;
                     wrap: word-wrap;
@@ -153,9 +155,15 @@ export component ServerSetupPanel inherits CloseKeys {
                             padding-right: ServerSetup.nearby.length > 3 ? 14px : 0px;
                             spacing: 6px;
                             alignment: start;
-                            for s[i] in ServerSetup.nearby: ServerRow { server: s; chosen: root.place == i + 1; focused => { root.place = i + 1; list.reveal(i); } enabled: !SettingsData.acct-working; clicked => { ServerSetup.pick(s.id); } }
+                            for s[i] in ServerSetup.nearby: ServerRow { server: s; chosen: root.place == i + 1; focused => { root.place = i + 1; list.reveal(i); } enabled: !SettingsData.acct-working; clicked => { ServerSetup.pick(s.key); } }
                         }
                     }
+                }
+                // Anybody can give a server any name, so it's never part of a sentence.
+                if ServerSetup.step == 2: HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Its name:"; font-size: 13px; color: Theme.dim; }
+                    Text { text: ServerSetup.check-title; font-size: 13px; font-weight: 700; color: Theme.text; horizontal-stretch: 1; overflow: elide; }
                 }
                 if ServerSetup.step == 2: Rectangle {
                     height: 64px;
@@ -172,7 +180,7 @@ export component ServerSetupPanel inherits CloseKeys {
                     af := Field {
                         height: 38px;
                         value: ServerSetup.address;
-                        placeholder: "sync.example.org or 192.168.1.20";
+                        placeholder: ServerSetup.same-server ? "192.168.1.20" : "sync.example.org or 192.168.1.20";
                         done(t) => { ServerSetup.address = t; }
                         accepted(t) => { ServerSetup.address = t; ServerSetup.connect(); }
                         property <bool> chosen: root.place == 0;
@@ -250,8 +258,8 @@ export component ServerSetupPanel inherits CloseKeys {
                 Rectangle { horizontal-stretch: 1; }
                 // Return gives the safe answer until Tab goes to the other one. After a changed identity, the
                 // safe answer is also the one that stands out.
-                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: ServerSetup.check-changed; label: "Don't Connect"; chosen: root.place == 0; focused => { root.place = 0; } clicked => { ServerSetup.back(); } }
-                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: !ServerSetup.check-changed; label: "The Codes Match"; enabled: !SettingsData.acct-working; chosen: root.place == 1; focused => { root.place = 1; } clicked => { ServerSetup.code-matches(); } }
+                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: ServerSetup.check-kind != 0; label: "Don't Connect"; chosen: root.place == 0; focused => { root.place = 0; } clicked => { ServerSetup.back(); } }
+                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: ServerSetup.check-kind == 0; label: "The Codes Match"; enabled: !SettingsData.acct-working; chosen: root.place == 1; focused => { root.place = 1; } clicked => { ServerSetup.code-matches(); } }
                 if ServerSetup.step != 2: Btn { height: 34px; ghost: true; label: ServerSetup.from-settings ? "Cancel" : ServerSetup.step == 0 ? "Skip" : "Sign In Later"; clicked => { ServerSetup.close(); } }
                 if ServerSetup.step != 2: Btn {
                     height: 34px;

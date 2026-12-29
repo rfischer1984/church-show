@@ -4,8 +4,8 @@
 //! from Settings → Account.
 
 use super::{NearbyServer, ServerSetup, SettingsData, Workspace};
-use crate::account::{Job, View};
-use crate::localserver::{self, Nearby, ServerId};
+use crate::account::{CheckFor, Job, View};
+use crate::localserver::{self, Met, ServerKey};
 use crate::ui::Ui;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -15,15 +15,17 @@ thread_local! {
     /// Ask for a server once the saved sign-in has been read (once each time Church Show opens).
     static ASK: Cell<bool> = const { Cell::new(false) };
     /// The servers in the list.
-    static NEARBY: RefCell<Vec<Nearby>> = const { RefCell::new(Vec::new()) };
+    static NEARBY: RefCell<Vec<Met>> = const { RefCell::new(Vec::new()) };
 }
 
 fn show(ws: &Workspace, step: i32, from_settings: bool) {
     let g = ws.global::<ServerSetup>();
+    g.set_same_server(ws.global::<SettingsData>().get_acct_signed_in());
     g.set_step(step);
     g.set_from_settings(from_settings);
     g.set_dont_remind(false);
-    g.set_address(ws.global::<SettingsData>().get_acct_address());
+    // Signed in, it's another address that's asked for.
+    g.set_address(if g.get_same_server() { Default::default() } else { ws.global::<SettingsData>().get_acct_address() });
     g.set_open(true);
 }
 
@@ -63,9 +65,9 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
     }
     {
         let acct = ui.account.clone();
-        g.on_pick(move |id| {
-            if let Ok(id) = ServerId::try_from(id.to_string()) {
-                acct.connect_nearby(&id);
+        g.on_pick(move |key| {
+            if let Ok(key) = ServerKey::try_from(key.to_string()) {
+                acct.connect_nearby(key);
             }
         });
     }
@@ -85,7 +87,6 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
             if let Some(ws) = weak.upgrade() {
                 let g = ws.global::<ServerSetup>();
                 g.set_step(0);
-                // Signed in, there's no address to go back to.
                 g.set_open(!acct.view().signed_in);
             }
         });
@@ -102,16 +103,19 @@ pub(super) fn list_nearby(ui: &Ui, ws: &Workspace) {
     if !g.get_open() {
         return;
     }
+    // The first connection on the network can make a Mac ask for permission, so not while presenting.
+    if !ws.get_presenting() {
+        ui.account.connection.nearby.look_around();
+    }
     let now = ui.account.connection.nearby.servers();
     if NEARBY.with_borrow(|shown| *shown == now) && g.get_nearby().row_count() == now.len() {
         return;
     }
     let rows: Vec<NearbyServer> = now
         .iter()
-        .map(|n| {
-            let address = localserver::shown(n.addresses[0]);
-            let title = if n.title.is_empty() { "Church Show Sync" } else { &n.title };
-            NearbyServer { id: n.id.as_str().into(), title: title.into(), address: address.into() }
+        .map(|m| {
+            let title = if m.title.is_empty() { "Church Show Sync" } else { &m.title };
+            NearbyServer { key: String::from(m.key).into(), title: title.into(), address: localserver::shown(m.at).into() }
         })
         .collect();
     g.set_nearby(ModelRc::new(VecModel::from(rows)));
@@ -126,7 +130,7 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
         show(ws, 0, false);
     }
     // Settings → Account asked for the new Server Code.
-    if !g.get_open() && finished == Some(Job::Connecting) && v.shown.changed && v.check.is_some() {
+    if !g.get_open() && finished == Some(Job::Connecting) && v.signed_in && v.check.is_some() {
         show(ws, 2, true);
     }
     if !g.get_open() {
@@ -138,7 +142,11 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
                 g.set_check_title(if check.met.title.is_empty() { "A sync server".into() } else { check.met.title.as_str().into() });
                 g.set_check_address(localserver::shown(check.met.at).into());
                 g.set_check_code(check.code.as_str().into());
-                g.set_check_changed(check.changed);
+                g.set_check_kind(match check.why {
+                    CheckFor::New => 0,
+                    CheckFor::Changed => 1,
+                    CheckFor::Twin => 2,
+                });
                 g.set_step(2);
             }
             None if v.signed_in => g.set_open(false),
@@ -146,7 +154,7 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
         },
         Some(Job::SigningIn) => g.set_open(false),
         // Signed in, but the account couldn't be loaded: Settings → Account says so.
-        _ if v.signed_in => g.set_open(false),
+        _ if v.signed_in && !g.get_same_server() => g.set_open(false),
         _ => {}
     }
 }

@@ -290,7 +290,8 @@ pub(super) fn update_sync(ws: &Workspace, v: &View, sync: &Syncer) {
     if signed_in && was_in == Some(false) {
         sync.poke();
     }
-    let now = (signed_in, v.shown.changed, v.me.user.name.clone(), st.clone());
+    let stopped = v.shown.stopped();
+    let now = (signed_in, stopped, v.me.user.name.clone(), st.clone());
     if SYNC_LAST.with_borrow(|l| l.as_ref() == Some(&now)) {
         return;
     }
@@ -300,8 +301,8 @@ pub(super) fn update_sync(ws: &Workspace, v: &View, sync: &Syncer) {
     g.set_acct_sync(sync_text(&st).into());
     g.set_acct_sync_problem(st.error.is_some() || !st.skipped.is_empty());
     // The top bar: the Sync button and its quick menu, and the profile bubble.
-    let (state, title, detail) = match v.shown.changed {
-        true => (SyncState::Problem, "The server's identity changed".into(), "The server on your network isn't the one this computer knows, so Church Show doesn't use it. Compare its Server Code in Settings → Account.".into()),
+    let (state, title, detail) = match stopped {
+        true => (SyncState::Problem, "The server's identity changed".into(), "The server on your network has another key than the one this computer knows, so Church Show doesn't use it. Compare its Server Code in Settings → Account.".into()),
         false => top_bar_sync(signed_in, &st),
     };
     ws.set_sync_state(state);

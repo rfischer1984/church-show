@@ -467,7 +467,7 @@ mod tests {
     /// The server is reached another way: the held request is left behind, with no news missed or told twice.
     #[test]
     fn a_new_way_to_the_server_cuts_a_held_request_short() {
-        use crate::syncserver::{ServerName, Way};
+        use crate::syncserver::{Found, ServerName, Way};
         let server = crate::standin::StandIn::new();
         let local = Way::Local(server.local(), server.key);
         let used = SyncServer::in_use(ServerName::local(&server.id), Some(local.clone()), false, Arc::default());
@@ -478,7 +478,7 @@ mod tests {
         run(Hooks { client: Box::new(move || Some(client.clone())), library: Box::new(move || *count.lock().unwrap() += 1), teams: Box::new(|| {}), release: Box::new(|_| {}) }, pace());
         for (n, (way, asked)) in [(local.clone(), "local"), (Way::Web(server.web()), "web"), (local, "local")].into_iter().enumerate() {
             let moved = Instant::now();
-            route.found(Some(way), false);
+            route.found(&route.now(), Found { way: Some(way), ..Default::default() });
             let held = format!("{asked} GET /v1/wait?seconds=1&since=1");
             until("a held request", || server.seen().last() == Some(&held) && server.count("since=1") == n + 1);
             assert!(moved.elapsed() < Duration::from_secs(1), "{:?}", moved.elapsed());

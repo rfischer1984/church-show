@@ -58,13 +58,23 @@ itself with a UDP broadcast to port 47810 every 5 seconds:
 { "app": "ChurchShowSync", "v": 1, "id": "<server ID>", "name": "First Church", "port": 47811 }
 ```
 
-`bye: true` is sent once when it stops. Church Show lists the server under Settings → Account → Add Server…, at the
-address the announcement came from. Before anyone signs in, it asks the server only for `GET /v1/hello`, over TLS 1.3 on
-that port (47811). Then it shows the Server Code, which it works out from the server's key. After the operator
-confirms the code, Church Show accepts only that key on the local network.
+`bye: true` is sent once when it stops. Anyone on the network can send announcements, so Church Show uses them only to
+know where to look. While Settings → Account → Add Server… is open, it asks each address an announcement came from for
+`GET /v1/hello`, over TLS 1.3 on that port (47811), and lists the servers that answer. When the operator picks one, it
+shows the Server Code, which it works out from the server's key. After the operator confirms the code, Church Show
+accepts only that key on the local network. Two servers with different keys are two servers, even if they give the same
+ID.
 
-Signed-in computers ask `GET /v1/server` for the server's other addresses. Only private addresses are used for local
-connections.
+Signed-in computers ask `GET /v1/server` for the server's key and its other addresses. Church Show uses what it says
+only like this:
+
+- Local addresses must be private, and the server there must have the same key.
+- Before Church Show uses a Web Address from the server, or a key it got over a Web Address, the server has to prove that
+  they belong together: `GET /v1/proof?nonce=…&address=…` returns a signature, made with that key.
+- An email and a password go only to the address or the server the operator chose.
+
+Church Show makes no first connection to a server on the local network while it's presenting, because a Mac can ask for
+permission then.
 
 If another program uses port 47810, the list stays empty. Typing the server's address still works.
 

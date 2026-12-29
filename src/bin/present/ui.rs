@@ -271,6 +271,8 @@ pub struct Ui {
     pub sync: Arc<crate::librarysync::Syncer>,
     /// Something is on a screen now (the update window doesn't pop up, and updates wait).
     live: Arc<std::sync::atomic::AtomicBool>,
+    /// Present is on, whether or not something is on a screen.
+    presenting: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Current screen content or audio protects a service from an update. Retained previews
@@ -699,6 +701,8 @@ impl Ui {
             eprintln!("warning: playlists not tidied: {e}");
         }
         let live = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Until the first state comes, as Settings has it.
+        let presenting = Arc::new(std::sync::atomic::AtomicBool::new(settings.lock().unwrap().output_at_launch));
         let account = {
             let (p, st) = (proxy.clone(), settings.clone());
             let save_server = move |server: Option<&crate::syncserver::ServerName>| {
@@ -708,7 +712,7 @@ impl Ui {
                     eprintln!("warning: settings not saved: {e}");
                 }
             };
-            let connection = crate::connection::Connection::new(churchshow::platform::app_dir().join("servers.json"), lan.servers.clone());
+            let connection = crate::connection::Connection::new(churchshow::platform::app_dir().join("servers.json"), lan.servers.clone(), presenting.clone());
             // Before 0.86.0 the official builds had their sync server filled in: the one updates come from.
             crate::account::Account::new(sync_server, crate::updates::server().map(|s| s.name().clone()), device_name, connection, save_server, move || {
                 let _ = p.send_event(Ev::TeamChanged);
@@ -828,6 +832,7 @@ impl Ui {
             sync,
             proxy,
             live,
+            presenting,
         });
         let u = ui.clone();
         std::thread::Builder::new().name("workspace".into()).spawn(move || {
@@ -843,6 +848,7 @@ impl Ui {
     pub fn publish(&self, mut v: serde_json::Value) {
         let live = is_live(&v);
         self.live.store(live, std::sync::atomic::Ordering::Relaxed);
+        self.presenting.store(v["output"].as_bool() == Some(true), std::sync::atomic::Ordering::Relaxed);
         v["update"] = self.updater.json(live);
         let mut st = self.state.lock().unwrap();
         if st.1 == v {
