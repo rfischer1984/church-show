@@ -226,8 +226,8 @@ Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0
 ## 0.87.2 alpha — 2026-12-25
 
 - Improved: Updated the libraries Church Show is built with, including security fixes.
-- Fixed: Fixed an issue where a specially made PowerPoint file could make Church Show slow or use too much memory.
-- Fixed: Fixed an issue where a specially made file could crash Church Show.
+- Fixed an issue where a specially made PowerPoint file could make Church Show slow or use too much memory.
+- Fixed an issue where a specially made file could crash Church Show.
 
 ## 0.87.1 alpha — 2026-12-23
 

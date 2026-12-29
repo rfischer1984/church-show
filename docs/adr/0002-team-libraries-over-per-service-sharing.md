@@ -13,5 +13,5 @@ for private work.
   service's presentations and media would have to be shared alongside it piece by piece, and the
   team wouldn't see what's being planned.
 - One shared library for the whole server: rejected, a church has several teams (worship, youth)
-  that shouldn't wade through each other's services.
+  that don't need to see each other's services.
 - Team membership alone granting edit rights: rejected, the owner of a service decides who changes it.

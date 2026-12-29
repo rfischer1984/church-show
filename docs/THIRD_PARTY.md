@@ -1,10 +1,10 @@
 # Third-party files built into Church Show
 
-- **Noto Sans** (latin and latin-ext subsets, regular and bold) — © Google, SIL Open Font License 1.1. `src/bin/present/web/fonts/noto-sans-*.woff2`
-- **Material Icons** — © Google, Apache License 2.0. `src/bin/present/web/fonts/material-icons.woff2`
-- **King James Version** Bible text — public domain. `assets/bibles/kjv.json.gz`
-- **WebView2Loader.dll** (Windows build only) — © Microsoft, redistributable under the Microsoft WebView2 SDK license; shipped next to Church Show.exe.
-- **Microsoft Edge WebView2 Evergreen Bootstrapper** (Windows Setup.exe only) — © Microsoft. Downloaded from Microsoft's official distribution link and included without alteration. It installs the shared runtime only when missing. [Microsoft distribution documentation](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).
+- **Noto Sans** (latin and latin-ext subsets, regular and bold), © Google, SIL Open Font License 1.1. `src/bin/present/web/fonts/noto-sans-*.woff2`
+- **Material Icons**, © Google, Apache License 2.0. `src/bin/present/web/fonts/material-icons.woff2`
+- **King James Version** Bible text, public domain. `assets/bibles/kjv.json.gz`
+- **WebView2Loader.dll** (Windows build only), © Microsoft, redistributable under the Microsoft WebView2 SDK license; shipped next to Church Show.exe.
+- **Microsoft Edge WebView2 Evergreen Bootstrapper** (Windows Setup.exe only), © Microsoft. Downloaded from Microsoft's official distribution link and included without alteration. It installs the shared runtime only when missing. [Microsoft distribution documentation](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).
 
 ## whisper.cpp (Listen)
 

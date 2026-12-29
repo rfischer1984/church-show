@@ -1,10 +1,9 @@
 # Church Show
 
-Church Show runs the screens at church, from the tech booth, on a Mac or a Windows PC. Lyrics, Bible verses,
-sermon slides, pictures and videos all sit in one service, in the order you'll use them. On Sunday morning, one
-person clicks through it.
+Church Show is presentation software for churches, for Mac and Windows. You plan a service as one list of lyrics,
+Bible verses, sermon slides, pictures and videos, then one person clicks through it live.
 
-Church Show is in alpha. Things will change between versions, so run through your service before people arrive.
+Church Show is in alpha, and features still change between versions. Run through your service before people arrive.
 
 ![Church Show with a Sunday service open: the lyrics to Amazing Grace, with the current and next slides on the right](docs/screenshots/show.png)
 
@@ -12,50 +11,51 @@ Church Show is in alpha. Things will change between versions, so run through you
 
 Get the newest installer from the [Releases page](https://github.com/rfischer1984/church-show/releases).
 
-- **Mac with Apple silicon.** Open the `.dmg` file and drag Church Show to Applications. Apple hasn't checked this
-  app yet, so the Mac blocks it the first time. Go to System Settings → Privacy & Security and click Open Anyway.
-- **Windows 10 or 11.** Run the `Setup.exe` file. If Windows shows a blue warning, click More info, then Run anyway.
+- **Mac with Apple silicon.** Open the `.dmg` file and drag Church Show to Applications. The app isn't
+  notarized by Apple yet, so macOS blocks it the first time. Go to System Settings → Privacy & Security and click Open Anyway.
+- **Windows 10 or 11.** Run the `Setup.exe` file. It isn't signed yet, so Windows may show a blue warning. Click More
+  info, then Run anyway.
 
 These installers don't check for updates. Come back to the Releases page for new versions. The
 [changelog](CHANGELOG.md) lists what changed in each one.
 
-## What it does
+## Features
 
-- **Plan the service.** Lay out Pre-Service, Worship, Message and the rest, then drop in what each part needs. If the
-  pastor changes the order, drag things around. Right-click a slide, a group or a section for more, and Undo takes
-  back a change.
-- **Song lyrics.** Paste in the words and Church Show splits them into slides. Drag a picture onto
-  a verse to put it behind that verse or the whole song.
-- **Bible verses.** Type John 3:16 and it's ready to show. The King James Version is built in, and you can import others.
-- **Sermon slides.** Build them in Church Show, or import the PowerPoint or Keynote file you were handed.
-- **Stage display.** The band and the pastor see the words, what's next, notes and a clock on their own screen.
-- **Phone remote.** Change slides from a phone or tablet on the same network. It needs a PIN, so nobody in the
-  pews can take over.
-- **Live stream.** Slides go to your streaming software over NDI, and the stream can have its own look, such as lower thirds.
+- **Service planning.** A service is split into sections such as Pre-Service, Worship and Message. Drag items to reorder
+  them. Right-click a slide, a group or a section for more actions. Changes to a service can be undone.
+- **Song lyrics.** Paste the words and Church Show splits them into slides. Drop a picture on a verse to use it behind
+  that verse or the whole song.
+- **Bible verses.** Type a reference such as John 3:16 to get its slides. The King James Version is built in, and you can
+  import others.
+- **Sermon slides.** Build them in the slide editor, or import PowerPoint and Keynote files.
+- **Stage display.** A separate screen for the band and the pastor, with the current and next words, notes and a clock.
+- **Phone remote.** Change slides from a phone or tablet on the same network, protected by a PIN.
+- **Live stream.** Send slides to streaming software over NDI, with a separate template such as a lower third.
 
 ## Different screens, different content
 
-The room needs lyrics. The TV in the lobby doesn't. Give the lobby its own lane and it can run your welcome slide
-and this week's announcements while the front screens stay on the song. You still click through the service as usual.
+A lane is a group of screens with its own list of items. Give the lobby TV a lane, and it can loop a welcome slide and
+this week's announcements while the front screens show the song. A lane runs on its own, so the operator only clicks
+through the main screens.
 
 ![The Lobby lane during Worship, with a Welcome picture and a This Week picture lined up](docs/screenshots/lanes.png)
 
-## When the pastor adds a verse
+## Look up a passage during the service
 
-Type the reference, and the passage comes up verse by verse. Show it right away, or add it to the service for later.
+Type a reference to see the passage as slides, one verse at a time. Show it right away, or add it to the service.
 
 ![Psalm 23 looked up at the bottom, and as slides in the Message part of the service](docs/screenshots/scripture.png)
 
-## Put words on a picture
+## Add text to a picture
 
-Click a picture in the service, then Edit. Add a text box, type, and choose the font, size and color. Go back to Show
-and the slide in your service has the words. The picture in your library stays as it was.
+Select a picture in the service and click Edit to add a text box and set its font, size and color. Church Show edits a
+copy that belongs to the service, so the picture in your library doesn't change.
 
 ![Edit open on a sunrise picture, with a text box that says Welcome to church](docs/screenshots/edit.png)
 
-## Building
+## Build from source
 
-Church Show is written in Rust, with [Slint](https://slint.dev) for its windows.
+Church Show is written in Rust, and its interface uses [Slint](https://slint.dev).
 
 1. Install Rust from [rustup.rs](https://rustup.rs).
 2. Build and run the app:
@@ -72,7 +72,7 @@ Church Show is written in Rust, with [Slint](https://slint.dev) for its windows.
 
 Videos in formats the system player can't open (MKV, WebM, AVI and others) play through libmpv, which
 Church Show loads at run time. The packaging scripts in `tools/` bundle it from a `vendor/` folder.
-See `docs/THIRD_PARTY.md` for where each library comes from.
+[docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) says where each library comes from.
 
 ### Packaging
 
@@ -83,12 +83,10 @@ See `docs/THIRD_PARTY.md` for where each library comes from.
 
 ## Sync and updates
 
-Church Show works fully on one computer with no account. Sync is optional: library sync between computers
-and Team libraries need a sync server. Church Show asks for the server's address when it first opens, and you
-can skip it. To add, change or remove the server later, go to Settings → Account. The sync server is
-[Church Show Sync](https://github.com/rfischer1984/church-show-sync), which you run yourself.
-
-No build has a sync server's address in it. Each person adds their own.
+Church Show works on one computer with no account and no server. To sync libraries between computers or use Team
+Libraries, run [Church Show Sync](https://github.com/rfischer1984/church-show-sync) on a server of your own. Church Show
+asks for the server's address when it first opens, and you can skip that step. To add, change or remove the server later,
+go to Settings → Account. No build includes a server address.
 
 Automatic updates come only in official builds. A build from this repository doesn't check for updates. Get
 new versions from this repository's Releases page.
@@ -97,11 +95,10 @@ Official builds get the update server's address from `tools/release-servers.sh` 
 ignores that file. To make builds that update from your own server, copy `tools/release-servers.example.sh`
 to `tools/release-servers.sh` and fill it in.
 
-## Help out
+## Contributing
 
-You don't need to write code. A clear bug report helps too. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and please
-follow the [code of conduct](CODE_OF_CONDUCT.md). Report security problems privately, as [SECURITY.md](SECURITY.md)
-explains.
+Bug reports and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and follow the
+[code of conduct](CODE_OF_CONDUCT.md). Report security problems privately, as [SECURITY.md](SECURITY.md) explains.
 
 ## License
 

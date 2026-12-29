@@ -5,8 +5,8 @@ records the design it was built from in 0.53.0 and what changed since.
 
 ## Decisions
 
-- **A web page for now.** It stays a page Church Show serves (any iPhone or Android, from the QR code, nothing to
-  install, can be saved to the home screen). An App Store app comes later and should use the same API.
+- **A web page for now.** Church Show serves the page, so it works on any iPhone or Android phone from the QR code with
+  nothing to install. People can save it to the home screen. An App Store app comes later and should use the same API.
 - **Home screen:** an On air card at the top (what is live, with Follow and Control), then services (Current,
   Upcoming), then playlists. Each row has a slide picture, the name and the date. Library presentations sit in a
   separate tab, not on home.

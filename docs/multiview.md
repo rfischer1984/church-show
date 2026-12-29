@@ -24,7 +24,7 @@ already has a small picture of each screen.
   (`readiness::screen_problems`).
 
 ## What you can do
-- Show Main and Clear, the same buttons as the screen menu. Nothing else, so the window can't change anything by accident.
+- Show Main and Clear, the same buttons as the screen menu. There are no other controls, so the window can't change anything by accident.
 - Click a tile to make it big, with details: display, resolution, template, Live stream on or off. Escape goes back
   to the grid; Escape again closes Multiview.
 

@@ -1,9 +1,9 @@
 # Quick actions (0.58.0)
 
-A row of buttons you set up yourself, for things you do every service with one press.
+Quick actions are buttons you set up for things you do in every service. Each one takes a single press.
 
 ## Where
-- A row in the live pane, under the On Screen buttons (Black, Clear all). Nothing that exists moves.
+- The buttons are in a row in the live pane, under the On Screen buttons (Black, Clear all).
 - Since 0.69.2 the live pane shows only the buttons: no heading, and nothing at all until one is added in
   Settings → Quick Actions. Its "Show in the live pane" switch (`show_quick_actions`, on by default) hides the
   buttons; their shortcuts still work.
@@ -26,7 +26,7 @@ A row of buttons you set up yourself, for things you do every service with one p
 - A shortcut that's taken is refused with a message naming what uses it.
 
 ## Looks
-- Actions that clear or black out screens get a red edge. No confirm: it has to be one press during a service.
+- Actions that clear or black out screens get a red edge. They don't ask for confirmation, because they have to work with one press during a service.
 
 ## Saved
 - In this computer's settings (`quick_actions`), like screens. Included in a project export.

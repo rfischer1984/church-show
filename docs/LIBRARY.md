@@ -1,16 +1,16 @@
 # The library
 
-Church Show keeps its own library on this computer, in the app data folder
-(`~/Library/Application Support/Church Show/Library` on a Mac,
-`%APPDATA%\Church Show\Library` on Windows), never a cloud-synced folder:
+Church Show keeps its library in the app data folder on each computer, never in a cloud-synced folder.
+That's `~/Library/Application Support/Church Show/Library` on a Mac and
+`%APPDATA%\Church Show\Library` on Windows. It has:
 
-- `library.sqlite` — a SQLite database with your songs (lyrics), searchable by
-  title, author or any words, and an index of the media kept.
-- `Media/` — pictures, videos and audio you import, each kept once (by content),
-  under its original name, so they keep working wherever the originals were.
+- `library.sqlite`, a SQLite database with your songs and an index of the media.
+  You can search songs by title, author or any words.
+- `Media/`, copies of the pictures, videos and audio you import. Each file is stored
+  once, by content, under its original name. It still works if the original moves.
 
-Settings → Media → *Keep a copy in the library* turns copying off (files are then
-used where they are).
+Settings → Media → *Keep a copy in the library* turns copying off. Church Show
+then uses the files where they are.
 
 ## Songs (Lyrics)
 

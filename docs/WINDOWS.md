@@ -2,8 +2,8 @@
 
 For 64-bit Intel/AMD Windows 10 and 11, use **Setup.exe**. It installs Church Show
 for your Windows account, adds desktop and Start menu shortcuts, and installs
-Microsoft Edge WebView2 Runtime if it is missing. Internet is needed for that
-runtime download; when WebView2 is already installed, setup works offline.
+Microsoft Edge WebView2 Runtime if it is missing. That download needs internet.
+If WebView2 is already installed, setup works offline.
 
 The **MSI** is an alternative installer for the same app. Install WebView2 first
 or use Setup.exe. You only need one installer. Both formats share the same
@@ -15,19 +15,19 @@ Microsoft runtime stays installed because other apps may use it.
 
 The **portable ZIP** is also available. Extract the entire folder and run
 **Church Show.exe**. Keep **WebView2Loader.dll** beside it. Portable copies do not
-create an uninstaller; they are independent of the installed copy.
+create an uninstaller, and they are separate from an installed copy.
 
-Projects saved by the latest version link to media files. To bring a project
-from another computer, use **File → Export Bundle…**, then **Import Bundle…** on
-Windows so pictures and videos travel with it.
+To move everything from another computer, choose **Back Up Everything…** there and
+**Restore from Backup…** on this one. The backup includes pictures and videos.
+Restoring replaces the services, playlists and settings on this computer and, if
+you're signed in to a sync server, on your other computers.
 
 NDI output needs the NDI runtime separately. Normal slide output does not.
 
-These alpha builds are unsigned. Their structure and file contents are checked
-on macOS; installation, playback, output and uninstallation have not yet been
-verified on a Windows PC.
+These alpha builds are unsigned. The packaging script checks their structure and
+file contents on a Mac. It doesn't install or run them.
 
-## Building the installers on this Mac
+## Build the installers on a Mac
 
 Run `zsh tools/package-windows-installers.sh`. It builds the Windows app, portable
 ZIP, MSI and self-contained Setup.exe. `--skip-app-build` reuses the portable

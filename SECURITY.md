@@ -1,6 +1,6 @@
 # Security
 
-Churches run this app during services, and it opens a page on the church's network for phones. Please report security problems privately so there's time to fix them before others learn about them.
+Churches run this app during services, and its Remote serves pages on the church's network. Report security problems privately, so they can be fixed before they're public.
 
 ## Report a problem
 
@@ -9,8 +9,8 @@ Open this repository's Security tab and choose **Report a vulnerability**. Only 
 Include:
 
 - The version, from Settings → About, and whether it's a Mac or a Windows PC.
-- What someone could do with the problem.
-- The steps to make it happen.
+- What an attacker could do.
+- Steps to reproduce it.
 
 Test only on your own computers and network. Don't include passwords or anyone's real data.
 
