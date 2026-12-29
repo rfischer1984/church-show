@@ -31,6 +31,8 @@ libloading = "0.8"
 ring = "0.17"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
+# Local Connections: checking a sync server's own key (the version reqwest uses).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The native workspace's copy and paste, on every system (already used by Slint itself; keeps Unicode, no console window on Windows).
 arboard = { version = "3.7", optional = true, default-features = false, features = ["image-data"] }
 if-addrs = "0.15.0"

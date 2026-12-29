@@ -1,17 +1,21 @@
-//! Adding a sync server: the window that asks for its address, then for an email and password.
+//! Adding a sync server: the window that lists the servers on this network and asks for an address,
+//! then for an email and password. A server on the local network has its Server Code compared first.
 //! It opens by itself when this computer has no server, unless Don't remind me was ticked, and
 //! from Settings → Account.
 
-use super::{ServerSetup, SettingsData, Workspace};
+use super::{NearbyServer, ServerSetup, SettingsData, Workspace};
 use crate::account::{Job, View};
+use crate::localserver::{Nearby, ServerId};
 use crate::ui::Ui;
-use slint::ComponentHandle;
-use std::cell::Cell;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 thread_local! {
     /// Ask for a server once the saved sign-in has been read (once each time Church Show opens).
     static ASK: Cell<bool> = const { Cell::new(false) };
+    /// The servers in the list.
+    static NEARBY: RefCell<Vec<Nearby>> = const { RefCell::new(Vec::new()) };
 }
 
 fn show(ws: &Workspace, step: i32, from_settings: bool) {
@@ -19,7 +23,7 @@ fn show(ws: &Workspace, step: i32, from_settings: bool) {
     g.set_step(step);
     g.set_from_settings(from_settings);
     g.set_dont_remind(false);
-    g.set_address(ws.global::<SettingsData>().get_acct_server());
+    g.set_address(ws.global::<SettingsData>().get_acct_address());
     g.set_open(true);
 }
 
@@ -43,6 +47,7 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
                 ui.native_skip_server_setup();
             }
             g.set_open(false);
+            ui.account.forget_check();
             ws.global::<SettingsData>().set_acct_in_pw(Default::default());
             ui.account.clear_error();
         });
@@ -58,8 +63,52 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
     }
     {
         let acct = ui.account.clone();
+        g.on_pick(move |id| {
+            if let Ok(id) = ServerId::try_from(id.to_string()) {
+                acct.connect_nearby(&id);
+            }
+        });
+    }
+    {
+        let acct = ui.account.clone();
+        g.on_code_matches(move || acct.code_matches());
+    }
+    {
+        let (acct, weak) = (ui.account.clone(), ws.as_weak());
+        g.on_back(move || {
+            acct.forget_check();
+            acct.clear_error();
+            if let Some(ws) = weak.upgrade() {
+                ws.global::<ServerSetup>().set_step(0);
+            }
+        });
+    }
+    {
+        let acct = ui.account.clone();
         g.on_remove(move || acct.remove_server());
     }
+}
+
+/// Keeps the list of servers on this network up to date while the window is open.
+pub(super) fn list_nearby(ui: &Ui, ws: &Workspace) {
+    let g = ws.global::<ServerSetup>();
+    if !g.get_open() {
+        return;
+    }
+    let now = ui.account.connection.nearby.servers();
+    if NEARBY.with_borrow(|shown| *shown == now) && g.get_nearby().row_count() == now.len() {
+        return;
+    }
+    let rows: Vec<NearbyServer> = now
+        .iter()
+        .map(|n| {
+            let address = n.addresses[0].ip().to_string();
+            let title = if n.title.is_empty() { "Church Show Sync" } else { &n.title };
+            NearbyServer { id: n.id.as_str().into(), title: title.into(), address: address.into() }
+        })
+        .collect();
+    g.set_nearby(ModelRc::new(VecModel::from(rows)));
+    NEARBY.replace(now);
 }
 
 /// Follows the account: asks for a server at the start, goes on to signing in once the server
@@ -73,7 +122,16 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
         return;
     }
     match finished {
-        Some(Job::Connecting) => g.set_step(1),
+        Some(Job::Connecting) => match &v.check {
+            Some(check) => {
+                g.set_check_title(if check.met.title.is_empty() { "A sync server".into() } else { check.met.title.as_str().into() });
+                g.set_check_address(check.met.at.to_string().into());
+                g.set_check_code(check.code.as_str().into());
+                g.set_check_changed(check.changed);
+                g.set_step(2);
+            }
+            None => g.set_step(1),
+        },
         Some(Job::SigningIn) => g.set_open(false),
         // Signed in, but the account couldn't be loaded: Settings → Account says so.
         _ if v.signed_in => g.set_open(false),

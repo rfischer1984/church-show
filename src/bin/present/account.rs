@@ -2,9 +2,13 @@
 //! through `sync_client` on a background thread, one job at a time; library sync will use
 //! `sync_client` directly, not this.
 
+use crate::connection::{Connection, Shown};
+use crate::localserver::{self, Met, ServerId};
 use crate::sync_client::{AccountChange, AdminAccount, Client, Me, Refused};
-use crate::syncserver::ServerName;
+use crate::syncserver::{ServerName, SyncServer};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What the section is busy with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,11 +40,25 @@ impl Job {
     }
 }
 
+/// A server on the local network whose Server Code a person has to compare. Until they say it
+/// matches, it's sent nothing about this computer or the account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub met: Met,
+    pub code: String,
+    /// It says it's a server this computer knows, but has another key.
+    pub changed: bool,
+}
+
 /// Everything the Account section shows.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct View {
     /// None: no server.
     pub server: Option<ServerName>,
+    /// How to show that server.
+    pub shown: Shown,
+    /// The Server Code to compare before going on.
+    pub check: Option<Check>,
     pub signed_in: bool,
     pub me: Me,
     /// Everyone's accounts (admins).
@@ -58,6 +76,7 @@ pub struct Account {
     view: Mutex<View>,
     token: Mutex<Option<String>>,
     device_name: String,
+    pub connection: Connection,
     /// Keeps the server's name in this computer's settings (None: no server).
     save_server: Box<dyn Fn(Option<&ServerName>) + Send + Sync>,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -72,14 +91,17 @@ impl Account {
         server: Option<String>,
         earlier: Option<ServerName>,
         device_name: String,
+        connection: Connection,
         save_server: impl Fn(Option<&ServerName>) + Send + Sync + 'static,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Account> {
-        let server = server.and_then(|s| ServerName::typed(&s).ok());
+        let server = server.and_then(|s| ServerName::from_saved(&s));
+        connection.use_server(server.as_ref());
         let a = Arc::new(Account {
             view: Mutex::new(View { server, ..Default::default() }),
             token: Mutex::new(None),
             device_name,
+            connection,
             save_server: Box::new(save_server),
             changed: Box::new(changed),
         });
@@ -103,13 +125,15 @@ impl Account {
     }
 
     pub fn view(&self) -> View {
-        self.view.lock().unwrap().clone()
+        let mut v = self.view.lock().unwrap().clone();
+        v.shown = v.server.as_ref().map(|s| self.connection.shown(s)).unwrap_or_default();
+        v
     }
 
     /// Requests with this computer's sign-in (None when signed out), for library sync.
     pub fn signed_in_client(&self) -> Option<Client> {
         let token = self.token.lock().unwrap().clone()?;
-        Some(Client::new(self.view.lock().unwrap().server.clone()?, Some(token)))
+        Some(Client::new(self.connection.server()?, Some(token)))
     }
 
     /// The same, but also None while this computer is signing out.
@@ -197,20 +221,66 @@ impl Account {
 
     fn use_server(&self, server: Option<&ServerName>) {
         self.view.lock().unwrap().server = server.cloned();
+        self.connection.use_server(server);
         (self.save_server)(server);
     }
 
     /// Takes a server's address as typed once a sync server answers there.
     pub fn connect(self: &Arc<Self>, typed: String) {
+        if let Some(at) = localserver::typed(&typed) {
+            return self.connect_locally(vec![at]);
+        }
         self.job(Job::Connecting, move |a| {
             let server = ServerName::typed(&typed)?;
             if a.view.lock().unwrap().signed_in {
                 return Err("Sign out before changing the server.".to_string().into());
             }
-            Client::new(server.clone(), None).hello()?;
+            Client::new(SyncServer::at_web(server.clone()), None).hello()?;
             a.use_server(Some(&server));
             Ok(None)
         });
+    }
+
+    /// Connects to a server from the list of those on this network.
+    pub fn connect_nearby(self: &Arc<Self>, id: &ServerId) {
+        self.connect_locally(self.connection.nearby.addresses(id));
+    }
+
+    /// Meets the server at one of these addresses on the local network. One this computer knows, with
+    /// the key it knows, is used at once. For any other, a person compares the Server Code first.
+    fn connect_locally(self: &Arc<Self>, addresses: Vec<SocketAddr>) {
+        self.job(Job::Connecting, move |a| {
+            if a.view.lock().unwrap().signed_in {
+                return Err("Sign out before changing the server.".to_string().into());
+            }
+            let mut other = None;
+            for met in localserver::meet_all(&addresses, Duration::from_secs(5)) {
+                if a.connection.recognizes(&met) {
+                    a.use_server(Some(&a.connection.trust(&met)));
+                    return Ok(None);
+                }
+                other.get_or_insert(met);
+            }
+            let Some(met) = other else { return Err(nobody_there(&addresses).into()) };
+            let check = Check { code: met.key.code(), changed: a.connection.changed(&met), met };
+            a.view.lock().unwrap().check = Some(check);
+            Ok(None)
+        });
+    }
+
+    /// A person says the Server Code matches: this server is used from now on.
+    pub fn code_matches(self: &Arc<Self>) {
+        self.job(Job::Connecting, |a| {
+            let Some(check) = a.view.lock().unwrap().check.take() else { return Ok(None) };
+            a.use_server(Some(&a.connection.trust(&check.met)));
+            Ok(None)
+        });
+    }
+
+    /// The Server Code doesn't match, or wasn't compared: nothing is kept.
+    pub fn forget_check(&self) {
+        self.view.lock().unwrap().check = None;
+        (self.changed)();
     }
 
     /// Goes back to working without a server (signed out only).
@@ -236,11 +306,11 @@ impl Account {
             if email.trim().is_empty() || password.is_empty() {
                 return Err("Enter your email and password.".to_string().into());
             }
-            let Some(server) = a.view.lock().unwrap().server.clone() else {
+            let Some(server) = a.connection.server() else {
                 return Err("Add your sync server first.".to_string().into());
             };
             let token = Client::new(server.clone(), None).login(&email, &password, &device)?;
-            crate::keychain::set(&server, &token)?;
+            crate::keychain::set(server.name(), &token)?;
             *a.token.lock().unwrap() = Some(token);
             a.view.lock().unwrap().signed_in = true;
             // Signed in even if this first load fails; reopening Settings tries again.
@@ -331,5 +401,169 @@ impl Account {
     pub fn clear_made_up(&self) {
         self.view.lock().unwrap().made_up = None;
         (self.changed)();
+    }
+}
+
+fn nobody_there(addresses: &[SocketAddr]) -> String {
+    let place = addresses.first().map(|a| format!(" at {a}")).unwrap_or_default();
+    let mac = if cfg!(target_os = "macos") { " On this Mac, also check System Settings → Privacy & Security → Local Network." } else { "" };
+    format!("Church Show found no sync server{place}. Check the address, and that Local Connections are on in the server's settings.{mac}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::standin::StandIn;
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    /// A computer's settings folder, and what it saved as its server.
+    struct Computer {
+        dir: PathBuf,
+        saved: Arc<Mutex<Option<String>>>,
+    }
+
+    impl Computer {
+        fn new() -> Computer {
+            let dir = std::env::temp_dir().join(format!("church-show-account-{}", churchshow::doc::new_id()));
+            std::fs::create_dir(&dir).unwrap();
+            Computer { dir, saved: Arc::default() }
+        }
+
+        /// Church Show starts.
+        fn start(&self) -> Arc<Account> {
+            let saved = self.saved.clone();
+            let connection = Connection::new(self.dir.join("servers.json"), Arc::default());
+            let before = saved.lock().unwrap().clone();
+            let a = Account::new(before, None, "Laptop".into(), connection, move |s| *saved.lock().unwrap() = s.map(|s| s.saved().to_string()), || {});
+            idle(&a);
+            a
+        }
+    }
+
+    impl Drop for Computer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(Path::new(&self.dir));
+        }
+    }
+
+    fn idle(a: &Account) -> View {
+        let start = Instant::now();
+        while a.view().busy.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(60), "still {:?}", a.view().busy);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        a.view()
+    }
+
+    fn connect(a: &Arc<Account>, address: impl ToString) -> View {
+        a.connect(address.to_string());
+        idle(a)
+    }
+
+    fn sign_in(a: &Arc<Account>) -> View {
+        a.sign_in("me@example.org".into(), "password".into());
+        idle(a)
+    }
+
+    #[test]
+    fn the_code_is_compared_before_anything_is_sent() {
+        let (computer, server) = (Computer::new(), StandIn::new());
+        let a = computer.start();
+        let v = connect(&a, server.local());
+        let check = v.check.expect("a code to compare");
+        assert_eq!((check.code, check.met.title.as_str(), check.changed), (server.key.code(), "Grace Church", false));
+        assert_eq!((v.server, v.error), (None, None));
+        // Not even by trying to sign in.
+        assert_eq!(sign_in(&a).error.as_deref(), Some("Add your sync server first."));
+        assert_eq!(server.seen(), ["local GET /v1/hello"]);
+
+        a.forget_check();
+        assert_eq!(a.view().check, None);
+        assert!(!computer.dir.join("servers.json").exists(), "nothing is kept without a yes");
+
+        connect(&a, server.local());
+        a.code_matches();
+        let v = idle(&a);
+        assert_eq!((v.shown.title.as_str(), v.shown.address), ("Grace Church", server.local().to_string()));
+        let v = sign_in(&a);
+        assert!(v.signed_in, "{:?}", v.error);
+        assert_eq!(server.count("web "), 0);
+        let name = format!("local:{}", server.id.as_str());
+        assert_eq!(computer.saved.lock().unwrap().as_deref(), Some(name.as_str()));
+        assert!(ServerName::typed(&name).is_err(), "0.90.7 reads this as no server");
+
+        // The next start is still signed in, and signing in again needs no code.
+        let a = computer.start();
+        assert!(a.view().signed_in);
+        a.sign_out();
+        idle(&a);
+        a.remove_server();
+        assert_eq!(connect(&a, server.local()).check, None);
+        assert_eq!(a.view().server.unwrap().saved(), name);
+    }
+
+    #[test]
+    fn a_known_server_with_another_key_is_asked_about_again() {
+        let (computer, server) = (Computer::new(), StandIn::new());
+        let a = computer.start();
+        connect(&a, server.local());
+        a.code_matches();
+        idle(&a);
+        let name = a.view().server;
+        a.remove_server();
+
+        let rebuilt = server.rebuilt();
+        let check = connect(&a, rebuilt.local()).check.expect("a code to compare");
+        assert!(check.changed);
+        assert_eq!(check.code, rebuilt.key.code());
+        assert_eq!(rebuilt.seen(), ["local GET /v1/hello"]);
+        // Saying no leaves the key this computer knew.
+        a.forget_check();
+        assert_eq!(connect(&a, server.local()).check, None);
+        a.remove_server();
+        // After a yes it's the same server, under the same name.
+        connect(&a, rebuilt.local());
+        a.code_matches();
+        assert_eq!(idle(&a).server, name);
+        assert!(sign_in(&a).signed_in);
+    }
+
+    /// Two churches can both have a server at 192.168.1.20.
+    #[test]
+    fn two_servers_at_one_address_are_never_mixed_up() {
+        let (computer, first, second) = (Computer::new(), StandIn::new(), StandIn::new());
+        let a = computer.start();
+        connect(&a, first.local());
+        a.code_matches();
+        idle(&a);
+        assert!(sign_in(&a).signed_in);
+        let name = a.view().server.unwrap();
+
+        // The laptop visits the other church.
+        first.close_local();
+        second.move_local_to(first.local());
+        a.refresh();
+        assert!(idle(&a).error.is_some());
+        assert!(a.view().signed_in, "still signed in to the first");
+        assert!(second.seen().is_empty(), "{:?}", second.seen());
+
+        a.sign_out();
+        idle(&a);
+        a.remove_server();
+        let check = connect(&a, second.local()).check.expect("a code to compare");
+        assert!(!check.changed, "another server, not a changed one");
+        a.code_matches();
+        assert_ne!(idle(&a).server.unwrap(), name);
+        assert!(sign_in(&a).signed_in);
+        assert_eq!(crate::keychain::get(&name), None, "signed out of the first");
+    }
+
+    #[test]
+    fn an_address_without_a_server_says_what_to_check() {
+        let (computer, server) = (Computer::new(), StandIn::new());
+        server.close_local();
+        let error = connect(&computer.start(), server.local()).error.unwrap();
+        assert!(error.starts_with(&format!("Church Show found no sync server at {}. Check the address", server.local())), "{error}");
     }
 }

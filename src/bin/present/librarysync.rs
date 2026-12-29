@@ -1792,7 +1792,7 @@ mod tests {
             "folders": { "f1": { "name": "Easter", "items": [SHA], "files": { SHA: "sunrise.png" } } } }] });
         std::fs::write(app.join("Shared/shared.json"), shared.to_string()).unwrap();
 
-        let account = Account::new(None, None, "Laptop".into(), |_| {}, || {});
+        let account = Account::new(None, None, "Laptop".into(), crate::connection::Connection::new(app.join("servers.json"), Default::default()), |_| {}, || {});
         let sync = Syncer::new(account, || {}, || {}, || {});
         for _ in 0..2 {
             let (address, seen) = stand_in();

@@ -1,21 +1,47 @@
 //! The sync server: which one it is, and how to reach it. Nothing else in Church Show builds a
 //! server's URL or makes an HTTP client for it.
 //!
-//! The two are kept apart on purpose. `ServerName` is the address this computer first signed in
-//! with. Saved state is stored under it, so it never changes. `SyncServer` sends the requests.
+//! The two are kept apart on purpose. `ServerName` is the Web Address this computer first signed in
+//! with, or the server's ID if they first met on the local network: two churches can both have a
+//! server at 192.168.1.20. Saved state is stored under it, so it never changes. `SyncServer` sends
+//! the requests.
 
+use crate::localserver::{ServerId, ServerKey};
 use reqwest::blocking::{ClientBuilder, RequestBuilder};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::time::Duration;
 
-/// Which server. It looks like an address, but requests are never sent to it: there's no `Display`,
-/// so it can't slip into a URL. Use `SyncServer` for requests.
+/// Which server. It can look like an address, but requests are never sent to it: there's no
+/// `Display`, so it can't slip into a URL. Use `SyncServer` for requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ServerName(String);
 
+/// What the name of a server first met on the local network starts with. Versions before 0.91.0 can't
+/// read such a name as an address, so to them this computer has no server.
+const LOCAL: &str = "local:";
+
 impl ServerName {
+    /// The name of a server first met on the local network.
+    pub fn local(id: &ServerId) -> ServerName {
+        ServerName(format!("{LOCAL}{}", id.as_str()))
+    }
+
+    /// Reads a name from the settings.
+    pub fn from_saved(saved: &str) -> Option<ServerName> {
+        match saved.strip_prefix(LOCAL) {
+            Some(id) => ServerId::try_from(id.to_string()).ok().map(|id| ServerName::local(&id)),
+            None => ServerName::typed(saved).ok(),
+        }
+    }
+
+    /// The Web Address this server is named after.
+    pub fn web(&self) -> Option<&str> {
+        (!self.0.starts_with(LOCAL)).then_some(self.0.as_str())
+    }
+
     /// A server address as typed, checked and tidied: https, or plain http only for this
     /// computer (testing). https:// is added when it's left out. The name has no trailing slash.
     pub fn typed(typed: &str) -> Result<ServerName, String> {
@@ -39,8 +65,8 @@ impl ServerName {
         Ok(ServerName(s.to_string()))
     }
 
-    /// The name as text: in the settings, as the account name of the saved sign-in, and on screen.
-    /// Never for a URL.
+    /// The name as text: in the settings, and as the account name of the saved sign-in. Never for a
+    /// URL, or to show (it can be an ID).
     pub fn saved(&self) -> &str {
         &self.0
     }
@@ -61,12 +87,20 @@ impl ServerName {
     }
 }
 
+/// Where requests are sent, and how the server there is checked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Way {
+    /// A Web Address: its certificate is checked as any website's is.
+    Web(String),
+    /// A Local Connection: the server must have this key.
+    Local(SocketAddr, ServerKey),
+}
+
 /// A server, and how to reach it now.
 #[derive(Clone)]
 pub struct SyncServer {
     name: ServerName,
-    /// Where requests are sent. Today it's always the name.
-    address: String,
+    way: Way,
 }
 
 /// The same server is equal however it's reached, so another way to it never looks like another
@@ -78,19 +112,24 @@ impl PartialEq for SyncServer {
 }
 
 impl SyncServer {
-    pub fn new(name: ServerName) -> SyncServer {
-        SyncServer { address: name.0.clone(), name }
+    pub fn new(name: ServerName, way: Way) -> SyncServer {
+        SyncServer { name, way }
+    }
+
+    /// The server at a Web Address, as typed.
+    pub fn at_web(name: ServerName) -> SyncServer {
+        SyncServer { way: Way::Web(name.0.clone()), name }
     }
 
     /// The server a build gets its updates from. Its address is set when the app is built, not typed.
     pub fn for_updates(address: &str) -> SyncServer {
-        SyncServer::new(ServerName(address.trim_end_matches('/').to_string()))
+        SyncServer::at_web(ServerName(address.trim_end_matches('/').to_string()))
     }
 
     /// A server with another name than its address.
     #[cfg(test)]
     pub fn reached_at(name: &str, address: String) -> SyncServer {
-        SyncServer { name: ServerName(name.into()), address }
+        SyncServer { name: ServerName(name.into()), way: Way::Web(address) }
     }
 
     pub fn name(&self) -> &ServerName {
@@ -117,8 +156,12 @@ impl SyncServer {
         if !path.starts_with('/') {
             return Err("The server gave an address that Church Show can't use.".into());
         }
+        let (http, address) = match &self.way {
+            Way::Web(address) => (http, address.clone()),
+            Way::Local(at, key) => (crate::localserver::pinned(http, *key), format!("https://{at}")),
+        };
         let http = http.build().map_err(|e| format!("Church Show couldn't start a secure connection ({e})."))?;
-        Ok(http.request(method, format!("{}{path}", self.address)))
+        Ok(http.request(method, format!("{address}{path}")))
     }
 }
 

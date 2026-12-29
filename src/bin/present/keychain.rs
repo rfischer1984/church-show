@@ -3,6 +3,7 @@
 
 use crate::syncserver::ServerName;
 
+#[cfg(all(not(test), any(target_os = "macos", windows)))]
 const SERVICE: &str = "Church Show sync";
 
 /// Where sign-ins are kept.
@@ -76,7 +77,29 @@ pub fn delete(server: &ServerName) {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Tests never touch the real sign-ins.
+#[cfg(test)]
+mod store {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static KEPT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    pub fn get(account: &str) -> Option<String> {
+        KEPT.lock().unwrap().as_ref()?.get(account).cloned()
+    }
+
+    pub fn set(account: &str, secret: &str) -> Result<(), String> {
+        KEPT.lock().unwrap().get_or_insert_default().insert(account.into(), secret.into());
+        Ok(())
+    }
+
+    pub fn delete(account: &str) {
+        KEPT.lock().unwrap().get_or_insert_default().remove(account);
+    }
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
 mod store {
     use super::SERVICE;
 
@@ -93,7 +116,7 @@ mod store {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(not(test), windows))]
 mod store {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
@@ -159,7 +182,7 @@ mod store {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(test, target_os = "macos", windows)))]
 mod store {
     pub fn get(_account: &str) -> Option<String> {
         None

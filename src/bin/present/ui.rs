@@ -708,8 +708,9 @@ impl Ui {
                     eprintln!("warning: settings not saved: {e}");
                 }
             };
+            let connection = crate::connection::Connection::new(churchshow::platform::app_dir().join("servers.json"), lan.servers.clone());
             // Before 0.86.0 the official builds had their sync server filled in: the one updates come from.
-            crate::account::Account::new(sync_server, crate::updates::server().map(|s| s.name().clone()), device_name, save_server, move || {
+            crate::account::Account::new(sync_server, crate::updates::server().map(|s| s.name().clone()), device_name, connection, save_server, move || {
                 let _ = p.send_event(Ev::TeamChanged);
             })
         };

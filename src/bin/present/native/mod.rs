@@ -1046,6 +1046,7 @@ impl Bridge {
         {
             self.live_checked = Instant::now();
             let t = Instant::now();
+            server::list_nearby(&ui, &ws);
             live::update(&ui, &ws, &self.state);
             crate::slow("live pane", t);
             let t = Instant::now();

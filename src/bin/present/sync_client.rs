@@ -254,8 +254,8 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(server: ServerName, token: Option<String>) -> Client {
-        Client { server: SyncServer::new(server), token }
+    pub fn new(server: SyncServer, token: Option<String>) -> Client {
+        Client { server, token }
     }
 
     /// For tests: a stand-in server, under its own address or another name.

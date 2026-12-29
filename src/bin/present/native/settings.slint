@@ -348,7 +348,9 @@ export global SettingsData {
 
     // Account (see account.rs): what's shown, and what the fields hold.
     in property <bool> acct-signed-in;
+    // The server's name, or its address if it has none, and its address.
     in property <string> acct-server;
+    in property <string> acct-address;
     in property <string> acct-name;
     in property <string> acct-email;
     in property <bool> acct-admin;
@@ -641,15 +643,28 @@ component Nav inherits Rectangle {
 }
 
 // The Add your sync server window (server.slint shows it, server.rs runs it).
+// A sync server heard on this network.
+export struct NearbyServer { id: string, title: string, address: string }
+
 export global ServerSetup {
     in-out property <bool> open;
-    // 0: the server's address. 1: email and password.
+    // 0: the servers on this network, and an address. 1: email and password. 2: the Server Code.
     in-out property <int> step;
     // Opened from Settings → Account, so there's nothing to skip.
     in-out property <bool> from-settings;
     in-out property <string> address;
     in-out property <bool> dont-remind;
     callback connect();
+    in property <[NearbyServer]> nearby;
+    callback pick(string);
+    // The server whose code is compared. Changed: it says it's one this computer knows, with another key.
+    in property <string> check-title;
+    in property <string> check-address;
+    in property <string> check-code;
+    in property <bool> check-changed;
+    callback code-matches();
+    // Back to the address.
+    callback back();
     // Skip, Cancel, Esc, or a click outside.
     callback close();
     // Settings → Account: add a server or change it, and go back to working without one.
@@ -1498,7 +1513,7 @@ export component SettingsPanel inherits CloseKeys {
                                     Row {
                                         first: true;
                                         label: "Sync server";
-                                        help: SettingsData.sync-feature ? SettingsData.acct-server : "None. Church Show is working without sync.";
+                                        help: SettingsData.sync-feature ? (SettingsData.acct-server == SettingsData.acct-address ? SettingsData.acct-server : SettingsData.acct-server + " (" + SettingsData.acct-address + ")") : "None. Church Show is working without sync.";
                                         if SettingsData.sync-feature: Btn { height: 32px; ghost: true; label: "Remove"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.remove(); } }
                                         if SettingsData.sync-feature: Btn { height: 32px; label: "Change…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }
                                         if !SettingsData.sync-feature: Btn { height: 32px; primary: true; label: "Add Server…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }

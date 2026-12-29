@@ -102,7 +102,7 @@ pub struct Settings {
     /// Main's template (Settings → Lanes): restyles service sections that don't pick their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_template: Option<String>,
-    /// The sync server for Church Show accounts; None = this computer doesn't use one.
+    /// The sync server for Church Show accounts, by its name (`ServerName`); None = this computer doesn't use one.
     pub sync_server: Option<String>,
     /// Don't ask for a sync server when Church Show opens (Don't remind me).
     pub skip_server_setup: bool,

@@ -641,3 +641,16 @@ pub fn execute(command: Command) -> Result<Reply> {
         .recv()
         .context("Team Library sync is unavailable.")?
 }
+
+/// For tests: every kind of team request fails before the server gets anything.
+#[cfg(test)]
+pub fn sends_nothing_to(client: &Client) -> bool {
+    let file = std::env::temp_dir().join(format!("church-show-team-{}", churchshow::doc::new_id()));
+    std::fs::write(&file, "x").unwrap();
+    let failed = wire::may_attach(client, "abc").is_err()
+        && wire::claim_upload(client, &file, "abc").is_err()
+        && wire::directory(client).is_err()
+        && wire::write_request::<serde_json::Value>(client, reqwest::Method::POST, "/v1/teams/a/services", None).is_err();
+    let _ = std::fs::remove_file(&file);
+    failed
+}

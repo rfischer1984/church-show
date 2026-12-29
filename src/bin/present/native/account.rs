@@ -185,7 +185,8 @@ pub(super) fn update(ws: &Workspace, v: &View) {
     let g = ws.global::<SettingsData>();
     let me = &v.me;
     g.set_acct_signed_in(v.signed_in);
-    g.set_acct_server(v.server.as_ref().map_or("", |s| s.saved()).into());
+    g.set_acct_server(v.shown.title.as_str().into());
+    g.set_acct_address(v.shown.address.as_str().into());
     // The Sync button and Team libraries show once this computer has a sync server.
     g.set_sync_feature(v.server.is_some());
     g.set_acct_name(me.user.name.as_str().into());

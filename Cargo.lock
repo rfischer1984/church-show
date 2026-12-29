@@ -861,6 +861,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",
