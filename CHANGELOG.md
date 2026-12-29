@@ -10,7 +10,10 @@ Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0
 - New: The first time a computer connects to a server on your network, Church Show shows a code. Compare it with the Server Code on the server's admin page. Nothing about you is sent until you say the codes match.
 - New: A computer that is signed in uses the server's local address when it's in reach, and the web address everywhere else. You don't sign in again, and nothing is downloaded twice.
 - New: Settings → Account says how you're connected: On your network, Over the internet or Not in reach right now.
+- New: Settings → Account → Local Address… takes a server's new local address while you stay signed in, for a server that isn't in the list.
 - Improved: If a server on your network has another identity than before, Church Show stops using its local address and tells you.
+- Improved: Church Show uses an address that a server gives it only after the server proves that the address is its own.
+- Fixed an issue for people who build Church Show: running its tests saved your own services file again.
 - You can go back to 0.90.7. A computer that first signed in over your network then shows no server until you update again. Its library stays.
 
 ## 0.90.7 alpha — 2026-12-28
