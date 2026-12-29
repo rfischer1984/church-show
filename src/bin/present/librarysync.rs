@@ -1375,7 +1375,7 @@ impl Syncer {
         let space = spaces.spaces.iter().find(|s| s.kind == "personal").context("the server didn't list your personal folder")?.id.clone();
         // Where this computer is in the server's changes; a new server, account or
         // restored backup starts over.
-        let key = format!("sync:{}:{space}", client.server);
+        let key = client.name().sync_key(&space);
         let saved = lib.pref(&key)?.unwrap_or(Value::Null);
         let mut since = saved["since"].as_i64().unwrap_or(0);
         // A kind this version added: changes skipped before it knew them come again (ones
@@ -1399,7 +1399,7 @@ impl Syncer {
         // Pull. A change that can't be put in here stops the pull at it (the push below still runs) and is tried
         // again next pass; one that fails three passes in a row is passed over (and logged), so one bad record
         // never stops syncing for good.
-        let fail_key = format!("sync-fail:{}:{space}", client.server);
+        let fail_key = client.name().sync_fail_key(&space);
         let mut fails: serde_json::Map<String, Value> = lib.pref(&fail_key)?.and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let mut stuck = None;
         'pull: loop {

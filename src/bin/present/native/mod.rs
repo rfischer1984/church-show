@@ -2050,7 +2050,7 @@ pub fn run(app: App, queue: Queue) -> anyhow::Result<()> {
     };
     // Builds without an update server (tools/release-servers.sh) hide update checks. Sync shows once a
     // sync server is set (account::update).
-    ws.global::<SettingsData>().set_sync_feature(!ui.account.view().server.is_empty());
+    ws.global::<SettingsData>().set_sync_feature(ui.account.view().server.is_some());
     ws.global::<SettingsData>().set_updates_feature(crate::updates::available());
     live::wire(&ui, &ws, &state, &proxy);
     listen::wire(&ui, &ws, &proxy);

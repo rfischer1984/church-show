@@ -195,9 +195,8 @@ pub(super) fn signed_out(error: &anyhow::Error) -> bool {
 pub(super) fn may_attach(client: &Client, hash: &str) -> Result<bool> {
     use crate::sync_client::offline;
     use std::time::Duration;
-    let response = client.http(Duration::from_secs(30))
+    let response = client.start(Method::HEAD, &format!("/v1/blobs/{hash}/team-attachment"), Duration::from_secs(30))
         .map_err(anyhow::Error::msg)?
-        .head(format!("{}/v1/blobs/{hash}/team-attachment", client.server))
         .bearer_auth(client.token.as_deref().unwrap_or_default())
         .send()
         .map_err(|error| anyhow::Error::msg(offline(&error)))?;
@@ -213,9 +212,8 @@ pub(super) fn claim_upload(client: &Client, path: &std::path::Path, hash: &str) 
     use std::time::Duration;
     let file = std::fs::File::open(path)?;
     let size = file.metadata()?.len();
-    let response = client.http(Duration::from_secs(60 + size / 250_000))
+    let response = client.start(Method::PUT, &format!("/v1/blobs/{hash}"), Duration::from_secs(60 + size / 250_000))
         .map_err(anyhow::Error::msg)?
-        .put(format!("{}/v1/blobs/{hash}", client.server))
         .bearer_auth(client.token.as_deref().unwrap_or_default())
         .body(reqwest::blocking::Body::sized(file, size))
         .send()
@@ -256,9 +254,8 @@ pub(super) fn write_request<T: DeserializeOwned>(
 ) -> Result<T> {
     use crate::sync_client::offline;
     use std::time::Duration;
-    let mut request = client.http(Duration::from_secs(60))
+    let mut request = client.start(method, path, Duration::from_secs(60))
         .map_err(anyhow::Error::msg)?
-        .request(method, format!("{}{path}", client.server))
         .bearer_auth(client.token.as_deref().unwrap_or_default());
     if let Some(body) = body {
         request = request.json(&body);

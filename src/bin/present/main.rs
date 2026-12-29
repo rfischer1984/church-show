@@ -86,6 +86,7 @@ mod sharedsync;
 mod triviastore;
 mod signal;
 mod sync_client;
+mod syncserver;
 mod versions;
 mod teams;
 mod thiscomputer;

@@ -13,7 +13,7 @@ pub fn os_label() -> Option<&'static str> {
     OS.get_or_init(|| read_os().map(|s| clean(&s)).filter(|s| !s.is_empty())).as_deref()
 }
 
-/// The User-Agent for every request through `sync_client::http`:
+/// The User-Agent for every request to the server (`syncserver`):
 /// `ChurchShow/<version> (<OS name> <OS version>; <arch>)`, or `ChurchShow/<version> (<OS family>; <arch>)`
 /// when the system's version can't be read. The version stays first (the server reads `ChurchShow/<version>`).
 pub fn user_agent() -> &'static str {

@@ -1,0 +1,202 @@
+//! The sync server: which one it is, and how to reach it. Nothing else in Church Show builds a
+//! server's URL or makes an HTTP client for it.
+//!
+//! The two are kept apart on purpose. `ServerName` is the address this computer first signed in
+//! with. Saved state is stored under it, so it never changes. `SyncServer` sends the requests.
+
+use reqwest::blocking::{ClientBuilder, RequestBuilder};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// Which server. It looks like an address, but requests are never sent to it: there's no `Display`,
+/// so it can't slip into a URL. Use `SyncServer` for requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ServerName(String);
+
+impl ServerName {
+    /// A server address as typed, checked and tidied: https, or plain http only for this
+    /// computer (testing). https:// is added when it's left out. The name has no trailing slash.
+    pub fn typed(typed: &str) -> Result<ServerName, String> {
+        let s = typed.trim().trim_end_matches('/');
+        if s.is_empty() {
+            return Err("Enter the server address, like https://sync.example.org".into());
+        }
+        let s = &if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+        let bad = || "Enter the server address, like https://sync.example.org".to_string();
+        let url = reqwest::Url::parse(s).map_err(|_| bad())?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1"));
+        match url.scheme() {
+            "https" => {}
+            "http" if local => {}
+            "http" => return Err("The server address must start with https:// so your password is sent securely.".into()),
+            _ => return Err(bad()),
+        }
+        if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() || url.path() != "/" || !url.username().is_empty() {
+            return Err(bad());
+        }
+        Ok(ServerName(s.to_string()))
+    }
+
+    /// The name as text: in the settings, as the account name of the saved sign-in, and on screen.
+    /// Never for a URL.
+    pub fn saved(&self) -> &str {
+        &self.0
+    }
+
+    /// The library preference that says how far this computer has read a space's changes.
+    pub fn sync_key(&self, space: &str) -> String {
+        format!("sync:{}:{space}", self.0)
+    }
+
+    /// The library preference that lists a space's changes that couldn't be put in.
+    pub fn sync_fail_key(&self, space: &str) -> String {
+        format!("sync-fail:{}:{space}", self.0)
+    }
+
+    /// Whose copy Shared with me is.
+    pub fn shared_account(&self, personal_space: &str) -> String {
+        format!("{}|{personal_space}", self.0)
+    }
+}
+
+/// A server, and how to reach it now.
+#[derive(Clone)]
+pub struct SyncServer {
+    name: ServerName,
+    /// Where requests are sent. Today it's always the name.
+    address: String,
+}
+
+/// The same server is equal however it's reached, so another way to it never looks like another
+/// server or another sign-in.
+impl PartialEq for SyncServer {
+    fn eq(&self, other: &SyncServer) -> bool {
+        self.name == other.name
+    }
+}
+
+impl SyncServer {
+    pub fn new(name: ServerName) -> SyncServer {
+        SyncServer { address: name.0.clone(), name }
+    }
+
+    /// The server a build gets its updates from. Its address is set when the app is built, not typed.
+    pub fn for_updates(address: &str) -> SyncServer {
+        SyncServer::new(ServerName(address.trim_end_matches('/').to_string()))
+    }
+
+    /// A server with another name than its address.
+    #[cfg(test)]
+    pub fn reached_at(name: &str, address: String) -> SyncServer {
+        SyncServer { name: ServerName(name.into()), address }
+    }
+
+    pub fn name(&self) -> &ServerName {
+        &self.name
+    }
+
+    /// Starts a request to this server, with this computer's free space. `path` starts with a slash.
+    /// `per_read` limits each wait for data, so a stalled connection gives up instead of hanging
+    /// (long downloads still work).
+    pub fn request(&self, method: Method, path: &str, per_read: Duration) -> Result<RequestBuilder, String> {
+        self.start(builder(per_read).default_headers(free_space_headers(crate::thiscomputer::free_space())), method, path)
+    }
+
+    /// The same without the free space, for app updates.
+    pub fn update_request(&self, method: Method, path: &str, per_read: Duration) -> Result<RequestBuilder, String> {
+        self.start(builder(per_read), method, path)
+    }
+
+    /// Every request starts here, and this is the only place that reads the address. A request keeps the
+    /// address it started with. The next one reads it again: the upload after the check, the rest of a
+    /// download, the next wait. So callers keep the server and a path, never a URL.
+    fn start(&self, http: ClientBuilder, method: Method, path: &str) -> Result<RequestBuilder, String> {
+        // Some paths come from the server. Without the slash, one could name another host.
+        if !path.starts_with('/') {
+            return Err("The server gave an address that Church Show can't use.".into());
+        }
+        let http = http.build().map_err(|e| format!("Church Show couldn't start a secure connection ({e})."))?;
+        Ok(http.request(method, format!("{}{path}", self.address)))
+    }
+}
+
+/// The User-Agent names the app version, the operating system and the processor (see thiscomputer).
+fn builder(per_read: Duration) -> ClientBuilder {
+    reqwest::blocking::Client::builder()
+        .user_agent(crate::thiscomputer::user_agent())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(per_read)
+        // Long uploads and downloads: keep the connection open while waiting.
+        .tcp_keepalive(Duration::from_secs(30))
+        // Never follow a redirect: it could send a password or token somewhere else.
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+/// The header that tells the sync server how much space is free on this computer (bytes, on the disk
+/// that holds Church Show's data). Left out when it isn't known.
+const FREE_SPACE_HEADER: &str = "X-Free-Space";
+
+fn free_space_headers(free: Option<u64>) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(bytes) = free {
+        headers.insert(FREE_SPACE_HEADER, reqwest::header::HeaderValue::from(bytes));
+    }
+    headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_space_header_only_when_known() {
+        assert!(free_space_headers(None).is_empty());
+        let h = free_space_headers(Some(148_000_000_000));
+        assert_eq!(h.get("x-free-space").unwrap(), "148000000000");
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn server_addresses() {
+        let check_server = |typed| ServerName::typed(typed).map(|name| name.saved().to_string());
+        assert_eq!(check_server(" https://sync.example.org/ ").unwrap(), "https://sync.example.org");
+        assert_eq!(check_server("http://127.0.0.1:18099").unwrap(), "http://127.0.0.1:18099");
+        assert_eq!(check_server("http://localhost:8080").unwrap(), "http://localhost:8080");
+        assert_eq!(check_server("sync.example.org").unwrap(), "https://sync.example.org");
+        assert_eq!(check_server("sync.example.org:8443/").unwrap(), "https://sync.example.org:8443");
+        for bad in ["http://sync.example.org", "http://localhost.evil.example", "http://127.0.0.1.nip.io", "ftp://x.org", "sync.example.org/path", "two words", "https://x.org/path", "https://u@x.org", ""] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The keys that 0.90.7 saved state under, written out in full.
+    #[test]
+    fn saved_state_from_0_90_7_keeps_its_keys() {
+        let server = SyncServer::reached_at("https://sync.example.org", "https://192.0.2.10:47811".into());
+        let name = server.name();
+        assert_eq!(name.saved(), "https://sync.example.org");
+        assert_eq!(name.sync_key("sp1"), "sync:https://sync.example.org:sp1");
+        assert_eq!(name.sync_fail_key("sp1"), "sync-fail:https://sync.example.org:sp1");
+        assert_eq!(name.shared_account("sp1"), "https://sync.example.org|sp1");
+    }
+
+    #[test]
+    fn another_way_to_a_server_is_still_the_same_server() {
+        let name = "https://sync.example.org";
+        let local = SyncServer::reached_at(name, "https://192.0.2.10:47811".into());
+        assert!(local == SyncServer::reached_at(name, name.into()));
+        assert!(local != SyncServer::reached_at("https://other.example.org", "https://192.0.2.10:47811".into()));
+    }
+
+    #[test]
+    fn a_path_cant_send_a_request_to_another_host() {
+        let server = SyncServer::for_updates("https://sync.example.org/");
+        let get = |path| server.update_request(Method::GET, path, Duration::from_secs(1)).map(|r| r.build().unwrap().url().to_string());
+        assert_eq!(get("/v1/updates").unwrap(), "https://sync.example.org/v1/updates");
+        for bad in ["@evil.example/x", ".evil.example/x", ":8443/x", "https://evil.example/x", ""] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
+    }
+}

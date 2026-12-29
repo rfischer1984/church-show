@@ -1,6 +1,8 @@
 //! The sign-in token, kept in the system's password store (macOS Keychain, Windows
 //! Credential Manager), never in a settings file.
 
+use crate::syncserver::ServerName;
+
 const SERVICE: &str = "Church Show sync";
 
 /// Where sign-ins are kept.
@@ -43,7 +45,9 @@ fn test_set(f: &std::path::Path, account: &str, secret: Option<&str>) {
     let _ = std::fs::write(f, v.to_string());
 }
 
-pub fn get(account: &str) -> Option<String> {
+/// The sign-in saved for this server. The server's name is the account name.
+pub fn get(server: &ServerName) -> Option<String> {
+    let account = server.saved();
     match place() {
         Place::System => store::get(account),
         Place::File(f) => test_get(&f, account),
@@ -51,7 +55,8 @@ pub fn get(account: &str) -> Option<String> {
     }
 }
 
-pub fn set(account: &str, secret: &str) -> Result<(), String> {
+pub fn set(server: &ServerName, secret: &str) -> Result<(), String> {
+    let account = server.saved();
     match place() {
         Place::System => store::set(account, secret),
         Place::File(f) => {
@@ -62,7 +67,8 @@ pub fn set(account: &str, secret: &str) -> Result<(), String> {
     }
 }
 
-pub fn delete(account: &str) {
+pub fn delete(server: &ServerName) {
+    let account = server.saved();
     match place() {
         Place::System => store::delete(account),
         Place::File(f) => test_set(&f, account, None),

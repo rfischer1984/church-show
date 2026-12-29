@@ -2,7 +2,8 @@
 //! through `sync_client` on a background thread, one job at a time; library sync will use
 //! `sync_client` directly, not this.
 
-use crate::sync_client::{check_server, AccountChange, AdminAccount, Client, Me, Refused};
+use crate::sync_client::{AccountChange, AdminAccount, Client, Me, Refused};
+use crate::syncserver::ServerName;
 use std::sync::{Arc, Mutex};
 
 /// What the section is busy with.
@@ -38,7 +39,8 @@ impl Job {
 /// Everything the Account section shows.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct View {
-    pub server: String,
+    /// None: no server.
+    pub server: Option<ServerName>,
     pub signed_in: bool,
     pub me: Me,
     /// Everyone's accounts (admins).
@@ -56,8 +58,8 @@ pub struct Account {
     view: Mutex<View>,
     token: Mutex<Option<String>>,
     device_name: String,
-    /// Keeps the server's address in this computer's settings (None: no server).
-    save_server: Box<dyn Fn(Option<&str>) + Send + Sync>,
+    /// Keeps the server's name in this computer's settings (None: no server).
+    save_server: Box<dyn Fn(Option<&ServerName>) + Send + Sync>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -68,12 +70,12 @@ impl Account {
     /// signed in to it keeps it.
     pub fn new(
         server: Option<String>,
-        earlier: Option<String>,
+        earlier: Option<ServerName>,
         device_name: String,
-        save_server: impl Fn(Option<&str>) + Send + Sync + 'static,
+        save_server: impl Fn(Option<&ServerName>) + Send + Sync + 'static,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Account> {
-        let server = server.and_then(|s| check_server(&s).ok()).unwrap_or_default();
+        let server = server.and_then(|s| ServerName::typed(&s).ok());
         let a = Arc::new(Account {
             view: Mutex::new(View { server, ..Default::default() }),
             token: Mutex::new(None),
@@ -82,13 +84,16 @@ impl Account {
             changed: Box::new(changed),
         });
         a.job(Job::Loading, |a| {
-            let mut server = a.view.lock().unwrap().server.clone();
-            if server.is_empty() {
-                let signed_in = |s: &String| crate::keychain::get(s).is_some();
-                let Some(kept) = earlier.and_then(|s| check_server(&s).ok()).filter(signed_in) else { return Ok(None) };
-                a.use_server(&kept);
-                server = kept;
-            }
+            let saved = a.view.lock().unwrap().server.clone();
+            let server = match saved {
+                Some(server) => server,
+                None => {
+                    let signed_in = |s: &ServerName| crate::keychain::get(s).is_some();
+                    let Some(kept) = earlier.and_then(|s| ServerName::typed(s.saved()).ok()).filter(signed_in) else { return Ok(None) };
+                    a.use_server(Some(&kept));
+                    kept
+                }
+            };
             let Some(token) = crate::keychain::get(&server) else { return Ok(None) };
             *a.token.lock().unwrap() = Some(token);
             a.view.lock().unwrap().signed_in = true;
@@ -103,8 +108,8 @@ impl Account {
 
     /// Requests with this computer's sign-in (None when signed out), for library sync.
     pub fn signed_in_client(&self) -> Option<Client> {
-        self.token.lock().unwrap().as_ref()?;
-        Some(self.client())
+        let token = self.token.lock().unwrap().clone()?;
+        Some(Client::new(self.view.lock().unwrap().server.clone()?, Some(token)))
     }
 
     /// The same, but also None while this computer is signing out.
@@ -116,15 +121,15 @@ impl Account {
             }
             v.server.clone()
         };
-        self.signed_in_client().filter(|c| c.server == server)
+        self.signed_in_client().filter(|c| Some(c.name()) == server.as_ref())
     }
 
     pub fn device_name(&self) -> String {
         self.device_name.clone()
     }
 
-    fn client(&self) -> Client {
-        Client::new(self.view.lock().unwrap().server.clone(), self.token.lock().unwrap().clone())
+    fn client(&self) -> Result<Client, Refused> {
+        self.signed_in_client().ok_or_else(|| Refused::Other("Sign in first.".into()))
     }
 
     /// Runs `job` on a background thread. Its error is shown; a refused sign-in signs this
@@ -174,12 +179,14 @@ impl Account {
             v.server.clone()
         };
         *self.token.lock().unwrap() = None;
-        crate::keychain::delete(&server);
+        if let Some(server) = server {
+            crate::keychain::delete(&server);
+        }
     }
 
     /// Reloads this account (and everyone's, for admins).
     fn load(&self) -> Result<(), Refused> {
-        let c = self.client();
+        let c = self.client()?;
         let me = c.me()?;
         let accounts = if me.user.admin { c.accounts()? } else { Vec::new() };
         let mut v = self.view.lock().unwrap();
@@ -188,20 +195,20 @@ impl Account {
         Ok(())
     }
 
-    fn use_server(&self, server: &str) {
-        self.view.lock().unwrap().server = server.to_string();
-        (self.save_server)((!server.is_empty()).then_some(server));
+    fn use_server(&self, server: Option<&ServerName>) {
+        self.view.lock().unwrap().server = server.cloned();
+        (self.save_server)(server);
     }
 
     /// Takes a server's address as typed once a sync server answers there.
     pub fn connect(self: &Arc<Self>, typed: String) {
         self.job(Job::Connecting, move |a| {
-            let server = check_server(&typed)?;
+            let server = ServerName::typed(&typed)?;
             if a.view.lock().unwrap().signed_in {
                 return Err("Sign out before changing the server.".to_string().into());
             }
             Client::new(server.clone(), None).hello()?;
-            a.use_server(&server);
+            a.use_server(Some(&server));
             Ok(None)
         });
     }
@@ -214,7 +221,7 @@ impl Account {
                 return;
             }
         }
-        self.use_server("");
+        self.use_server(None);
         self.clear_error();
     }
 
@@ -229,10 +236,9 @@ impl Account {
             if email.trim().is_empty() || password.is_empty() {
                 return Err("Enter your email and password.".to_string().into());
             }
-            let server = a.view.lock().unwrap().server.clone();
-            if server.is_empty() {
+            let Some(server) = a.view.lock().unwrap().server.clone() else {
                 return Err("Add your sync server first.".to_string().into());
-            }
+            };
             let token = Client::new(server.clone(), None).login(&email, &password, &device)?;
             crate::keychain::set(&server, &token)?;
             *a.token.lock().unwrap() = Some(token);
@@ -254,7 +260,7 @@ impl Account {
 
     pub fn sign_out(self: &Arc<Self>) {
         self.job(Job::SigningOut, |a| {
-            let _ = a.client().logout();
+            let _ = a.client().and_then(|c| c.logout());
             a.forget();
             Ok(None)
         });
@@ -265,7 +271,7 @@ impl Account {
             if new != repeat {
                 return Err("The new passwords don't match.".to_string().into());
             }
-            a.client().change_password(&old, &new)?;
+            a.client()?.change_password(&old, &new)?;
             a.load()?;
             Ok(Some("Password changed. Your other computers were signed out.".into()))
         });
@@ -273,7 +279,7 @@ impl Account {
 
     pub fn remove_device(self: &Arc<Self>, id: String) {
         self.job(Job::RemovingDevice, move |a| {
-            a.client().remove_device(&id)?;
+            a.client()?.remove_device(&id)?;
             a.load()?;
             Ok(Some("Computer signed out.".into()))
         });
@@ -287,7 +293,7 @@ impl Account {
 
     pub fn add_account(self: &Arc<Self>, name: String, email: String, password: String, admin: bool) {
         self.job(Job::AddingAccount, move |a| {
-            let (user, made_up) = a.client().add_account(&name, &email, (!password.is_empty()).then_some(password.as_str()), admin)?;
+            let (user, made_up) = a.client()?.add_account(&name, &email, (!password.is_empty()).then_some(password.as_str()), admin)?;
             if let Some(p) = made_up {
                 a.view.lock().unwrap().made_up = Some((user.email.clone(), p));
             }
@@ -299,7 +305,7 @@ impl Account {
     pub fn reset_password(self: &Arc<Self>, id: String) {
         self.job(Job::ResettingPassword, move |a| {
             let who = a.account(&id).map(|u| u.user).unwrap_or_default();
-            if let Some(p) = a.client().reset_password(&id)? {
+            if let Some(p) = a.client()?.reset_password(&id)? {
                 a.view.lock().unwrap().made_up = Some((who.email.clone(), p));
             }
             a.load()?;
@@ -310,7 +316,7 @@ impl Account {
     pub fn change_account(self: &Arc<Self>, id: String, change: AccountChange) {
         self.job(Job::ChangingAccount, move |a| {
             let who = a.account(&id).map(|u| u.user.name).unwrap_or_else(|| "The account".into());
-            a.client().change_account(&id, change)?;
+            a.client()?.change_account(&id, change)?;
             a.load()?;
             Ok(Some(match change {
                 AccountChange::TurnOff => format!("{who} is turned off and signed out everywhere."),

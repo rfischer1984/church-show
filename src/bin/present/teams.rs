@@ -19,7 +19,7 @@ pub use templates::{
 };
 pub use wire::{Command, Comment, Comments, Member, Permission, Reply, Team};
 
-use crate::{account::Account, oplist::List, sync_client::Client};
+use crate::{account::Account, oplist::List, sync_client::Client, syncserver::ServerName};
 use anyhow::{Context, Result, ensure};
 use cache::Workspace;
 use churchshow::doc::{self, Doc};
@@ -66,7 +66,7 @@ pub struct Capabilities {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Session {
-    server: String,
+    server: ServerName,
     fingerprint: String,
 }
 
@@ -74,8 +74,8 @@ impl Session {
     fn for_client(client: &Client) -> Option<Self> {
         let token = client.token.as_ref()?;
         Some(Self {
-            server: client.server.clone(),
-            fingerprint: assets::sha(&serde_json::to_vec(&(&client.server, token)).ok()?),
+            server: client.name().clone(),
+            fingerprint: assets::sha(&serde_json::to_vec(&(client.name(), token)).ok()?),
         })
     }
 
@@ -308,7 +308,7 @@ pub fn template_directory(team: &str) -> Option<TemplateDirectory> {
     .flatten()
 }
 
-pub fn template_scope() -> Option<(String, String, String)> {
+pub fn template_scope() -> Option<(ServerName, String, String)> {
     current(|_, workspace| {
         let scope = &workspace.scope;
         (

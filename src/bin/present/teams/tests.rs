@@ -1,5 +1,7 @@
 use super::{assets, cache, rebase, wire};
 use crate::oplist::{Entry, List, section};
+use crate::sync_client::Client;
+use crate::syncserver::{ServerName, SyncServer};
 use churchshow::doc::{Doc, Fill, new_id};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ impl Drop for Sandbox {
 
 fn scope(user: &str, epoch: &str) -> cache::Scope {
     cache::Scope {
-        server: "https://suitespot.invalid".into(),
+        server: ServerName::typed("https://suitespot.invalid").unwrap(),
         user: user.into(),
         epoch: epoch.into(),
     }
@@ -154,7 +156,7 @@ fn scope_and_permission_gate_cached_files_and_pending_edits() {
     let different_server = open(
         &sandbox.0,
         cache::Scope {
-            server: "https://other.invalid".into(),
+            server: ServerName::typed("https://other.invalid").unwrap(),
             ..scope("anna", "one")
         },
     );
@@ -933,9 +935,9 @@ fn planner_exports_only_lane_screen_names_and_current_selected_teams() {
 #[test]
 fn planner_acknowledgment_waits_for_all_nested_media_and_uses_native_session() {
     use super::{PersonalReady, Session, planner::{Preferences, Publisher, profile}};
-    use crate::{settings::Settings, sync_client::Client};
+    use crate::settings::Settings;
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let client = Client::new(format!("http://{}", server.server_addr()), Some("sandbox-device".into()));
+    let client = Client::to(SyncServer::for_updates(&format!("http://{}", server.server_addr())), Some("sandbox-device"));
     let session = Session::for_client(&client).unwrap();
     let api = std::thread::spawn(move || {
         let messages = [

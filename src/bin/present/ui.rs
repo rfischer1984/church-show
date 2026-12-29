@@ -701,15 +701,15 @@ impl Ui {
         let live = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let account = {
             let (p, st) = (proxy.clone(), settings.clone());
-            let save_server = move |server: Option<&str>| {
+            let save_server = move |server: Option<&crate::syncserver::ServerName>| {
                 let mut s = st.lock().unwrap();
-                s.sync_server = server.map(str::to_string);
+                s.sync_server = server.map(|s| s.saved().to_string());
                 if let Err(e) = s.save() {
                     eprintln!("warning: settings not saved: {e}");
                 }
             };
             // Before 0.86.0 the official builds had their sync server filled in: the one updates come from.
-            crate::account::Account::new(sync_server, crate::updates::server(), device_name, save_server, move || {
+            crate::account::Account::new(sync_server, crate::updates::server().map(|s| s.name().clone()), device_name, save_server, move || {
                 let _ = p.send_event(Ev::TeamChanged);
             })
         };
@@ -866,7 +866,7 @@ impl Ui {
             teams: Box::new(crate::teams::check_soon),
             release: Box::new(move |server| {
                 // Only the server this build gets its updates from can say there's a new one.
-                let ours = crate::updates::server().is_some_and(|s| s.trim_end_matches('/') == server);
+                let ours = crate::updates::server().is_some_and(|s| s.name() == server);
                 let wanted = settings.lock().unwrap().auto_update;
                 if ours && wanted {
                     updater.check_signalled();

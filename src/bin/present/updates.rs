@@ -7,7 +7,8 @@
 //! One state (`Phase`) under one lock decides everything; the network and file work is
 //! behind `Io` so the rules can be tested without either.
 
-use crate::sync_client::{http, offline, APP_ID};
+use crate::sync_client::{offline, APP_ID};
+use crate::syncserver::SyncServer;
 use base64::Engine as _;
 use churchshow::library::{hash_file, hex};
 use serde::{Deserialize, Serialize};
@@ -38,9 +39,10 @@ fn key() -> Option<&'static str> {
     UPDATE_KEY.filter(|k| !k.is_empty())
 }
 
-pub fn server() -> Option<String> {
+pub fn server() -> Option<SyncServer> {
     std::env::var("OPENPRESENTER_UPDATE_SERVER").ok().filter(|s| !s.is_empty())
         .or_else(|| UPDATE_SERVER.filter(|s| !s.is_empty()).map(str::to_string))
+        .map(|address| SyncServer::for_updates(&address))
 }
 
 const NO_UPDATES: &str = "This copy of Church Show doesn't check for updates. Get new versions from the place you downloaded it.";
@@ -601,8 +603,8 @@ impl Io for RealIo {
             latest: Option<Release>,
         }
         let server = server().ok_or_else(|| NO_UPDATES.to_string())?;
-        let url = format!("{server}/v1/updates/{APP_ID}/{}?current={}", platform(), current_version());
-        let res = http(Duration::from_secs(20))?.get(url).send().map_err(|e| offline(&e))?;
+        let path = format!("/v1/updates/{APP_ID}/{}?current={}", platform(), current_version());
+        let res = server.update_request(reqwest::Method::GET, &path, Duration::from_secs(20))?.send().map_err(|e| offline(&e))?;
         if !res.status().is_success() {
             return Err(format!("The update server answered {}. Try again later.", res.status()));
         }
@@ -620,7 +622,8 @@ impl Io for RealIo {
         let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         let have = if have > r.size { 0 } else { have };
         // Each wait for data gives up after a minute, so a stalled download can't hang.
-        let mut req = http(Duration::from_secs(60)).map_err(Some)?.get(format!("{}{}", server().ok_or_else(|| Some(NO_UPDATES.to_string()))?, r.url));
+        let server = server().ok_or_else(|| Some(NO_UPDATES.to_string()))?;
+        let mut req = server.update_request(reqwest::Method::GET, &r.url, Duration::from_secs(60)).map_err(Some)?;
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }

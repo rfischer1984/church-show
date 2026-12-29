@@ -100,7 +100,7 @@ pub(super) fn check(
     };
     let library = Library::open_default().ok();
     let native_revisions = library.as_ref().and_then(|library| {
-        let key = format!("sync:{}:{}", client.server, expected.space.as_deref()?);
+        let key = client.name().sync_key(expected.space.as_deref()?);
         let scope = library.pref(&key).ok().flatten()?;
         (scope["epoch"] == expected.epoch).then(|| library.sync_state("presentation").ok()).flatten()
     }).unwrap_or_default();

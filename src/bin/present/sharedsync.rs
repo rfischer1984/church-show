@@ -137,7 +137,7 @@ fn sharers(spaces: &Spaces) -> Vec<(String, String)> {
 pub fn pass(client: &Client, spaces: &Spaces) -> Result<bool> {
     let root = dir();
     let personal = spaces.spaces.iter().find(|s| s.kind == "personal").map(|s| s.id.clone()).unwrap_or_default();
-    let account = format!("{}|{personal}", client.server);
+    let account = client.name().shared_account(&personal);
     let mut s = read_in(&root);
     let before = s.clone();
     if s.account != account {

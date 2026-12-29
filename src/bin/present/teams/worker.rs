@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn waiting_refreshes_become_one_and_other_jobs_keep_their_place() {
         let (send, jobs) = mpsc::channel();
-        let session = Session { server: "s".into(), fingerprint: "f".into() };
+        let session = Session { server: crate::syncserver::ServerName::typed("sync.example.org").unwrap(), fingerprint: "f".into() };
         let (done, _answer) = mpsc::sync_channel(1);
         let moved = cache::PersonalMove { team: "t".into(), service: "one".into(), fingerprint: "f".into() };
         for _ in 0..5 {

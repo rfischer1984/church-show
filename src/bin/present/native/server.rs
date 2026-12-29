@@ -66,7 +66,7 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
 /// answers, and closes when signed in.
 pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
     let g = ws.global::<ServerSetup>();
-    if v.busy.is_none() && ASK.replace(false) && v.server.is_empty() && !g.get_open() && !ws.get_presenting() {
+    if v.busy.is_none() && ASK.replace(false) && v.server.is_none() && !g.get_open() && !ws.get_presenting() {
         show(ws, 0, false);
     }
     if !g.get_open() {
