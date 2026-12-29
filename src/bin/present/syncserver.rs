@@ -7,10 +7,11 @@
 //! the requests.
 
 use crate::localserver::{ServerId, ServerKey};
-use reqwest::blocking::{ClientBuilder, RequestBuilder};
+use reqwest::blocking::{Body, ClientBuilder, RequestBuilder, Response};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Which server. It can look like an address, but requests are never sent to it: there's no
@@ -81,10 +82,27 @@ impl ServerName {
         format!("sync-fail:{}:{space}", self.0)
     }
 
+    /// The Web Address this server is named after, tidied (see `web_address`).
+    pub fn tidy_web(&self) -> Option<String> {
+        self.web().map(tidy)
+    }
+
     /// Whose copy Shared with me is.
     pub fn shared_account(&self, personal_space: &str) -> String {
         format!("{}|{personal_space}", self.0)
     }
+}
+
+/// A Web Address in small letters, without the usual port: the way servers give theirs.
+fn tidy(address: &str) -> String {
+    reqwest::Url::parse(address).map(|u| u.origin().ascii_serialization()).unwrap_or_else(|_| address.into())
+}
+
+/// A Web Address that a server gave, if it follows the rules for a typed one. Only https, and never
+/// an address on a local network.
+pub fn web_address(given: &str) -> Option<String> {
+    let ok = given.starts_with("https://") && crate::localserver::typed(given).is_none() && ServerName::typed(given).is_ok();
+    ok.then(|| tidy(given))
 }
 
 /// Where requests are sent, and how the server there is checked.
@@ -96,11 +114,138 @@ pub enum Way {
     Local(SocketAddr, ServerKey),
 }
 
+/// How to reach a server now. Everything that talks to the server shares it, so a new way counts for
+/// the next request everywhere. `connection` chooses it.
+#[derive(Default)]
+pub struct Route {
+    now: Mutex<Now>,
+    looked: Condvar,
+    /// Wakes the thread that looks for a way.
+    pub wake: Arc<Wake>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Now {
+    /// None: the server can't be reached from here.
+    pub way: Option<Way>,
+    /// The server on the local network has another key than the one this computer knows.
+    pub changed: bool,
+    /// Goes up with each new way.
+    pub turn: u64,
+    /// The first look isn't done yet.
+    pub looking: bool,
+}
+
+/// How long a request waits for the first look, which takes about 2 seconds at most.
+const FIRST_LOOK: Duration = Duration::from_secs(5);
+
+impl Route {
+    fn starting(way: Option<Way>, looking: bool, wake: Arc<Wake>) -> Arc<Route> {
+        Arc::new(Route { now: Mutex::new(Now { way, looking, ..Default::default() }), looked: Condvar::new(), wake })
+    }
+
+    pub fn now(&self) -> Now {
+        self.now.lock().unwrap().clone()
+    }
+
+    /// What a look found. Returns whether that's news.
+    pub fn found(&self, way: Option<Way>, changed: bool) -> bool {
+        let mut now = self.now.lock().unwrap();
+        let before = now.clone();
+        now.looking = false;
+        now.turn += (now.way != way) as u64;
+        now.way = way;
+        now.changed = changed;
+        self.looked.notify_all();
+        *now != before
+    }
+
+    /// The way for a request that starts now.
+    fn way(&self) -> Result<Way, String> {
+        let now = self.now.lock().unwrap();
+        let now = self.looked.wait_timeout_while(now, FIRST_LOOK, |now| now.looking).unwrap().0;
+        match &now.way {
+            Some(way) => Ok(way.clone()),
+            None if now.changed => Err("The server's identity changed, so Church Show doesn't send it anything. Compare its Server Code in Settings → Account".into()),
+            None => Err("Church Show can't reach your sync server from this network. Your work is safe on this computer and syncs once the server is in reach".into()),
+        }
+    }
+}
+
+/// Lets a request that can't connect ask for another look.
+#[derive(Default)]
+pub struct Wake {
+    asked: Mutex<Asked>,
+    bell: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub enum Asked {
+    #[default]
+    No,
+    /// Soon: a request couldn't connect. Many of these don't mean many looks.
+    Soon,
+    /// Now: a person asked, or there's something new to try.
+    Now,
+}
+
+impl Wake {
+    pub fn ask(&self, when: Asked) {
+        let mut asked = self.asked.lock().unwrap();
+        if when > *asked {
+            *asked = when;
+        }
+        self.bell.notify_all();
+    }
+
+    /// Waits until somebody asks, or this long.
+    pub fn wait(&self, most: Duration) -> Asked {
+        let asked = self.asked.lock().unwrap();
+        std::mem::take(&mut *self.bell.wait_timeout_while(asked, most, |asked| *asked == Asked::No).unwrap().0)
+    }
+}
+
 /// A server, and how to reach it now.
 #[derive(Clone)]
 pub struct SyncServer {
     name: ServerName,
-    way: Way,
+    route: Arc<Route>,
+}
+
+/// A request on its way to the server. If it can't connect, another way is looked for.
+pub struct Request {
+    inner: RequestBuilder,
+    wake: Arc<Wake>,
+}
+
+impl Request {
+    fn with(self, change: impl FnOnce(RequestBuilder) -> RequestBuilder) -> Request {
+        Request { inner: change(self.inner), wake: self.wake }
+    }
+
+    pub fn bearer_auth(self, token: &str) -> Request {
+        self.with(|r| r.bearer_auth(token))
+    }
+
+    pub fn json(self, body: &impl Serialize) -> Request {
+        self.with(|r| r.json(body))
+    }
+
+    pub fn query(self, query: &impl Serialize) -> Request {
+        self.with(|r| r.query(query))
+    }
+
+    pub fn header(self, name: &str, value: String) -> Request {
+        self.with(|r| r.header(name, value))
+    }
+
+    pub fn body(self, body: Body) -> Request {
+        self.with(|r| r.body(body))
+    }
+
+    pub fn send(self) -> reqwest::Result<Response> {
+        self.inner.send().inspect_err(|_| self.wake.ask(Asked::Soon))
+    }
 }
 
 /// The same server is equal however it's reached, so another way to it never looks like another
@@ -112,13 +257,25 @@ impl PartialEq for SyncServer {
 }
 
 impl SyncServer {
+    /// A server that's always reached the same way.
     pub fn new(name: ServerName, way: Way) -> SyncServer {
-        SyncServer { name, way }
+        SyncServer { name, route: Route::starting(Some(way), false, Default::default()) }
+    }
+
+    /// The server in use. With `looking`, requests wait for the first look, so they don't start on
+    /// the internet when the server is in the room.
+    pub fn in_use(name: ServerName, way: Option<Way>, looking: bool, wake: Arc<Wake>) -> SyncServer {
+        SyncServer { name, route: Route::starting(way, looking, wake) }
+    }
+
+    pub fn route(&self) -> &Arc<Route> {
+        &self.route
     }
 
     /// The server at a Web Address, as typed.
     pub fn at_web(name: ServerName) -> SyncServer {
-        SyncServer { way: Way::Web(name.0.clone()), name }
+        let way = Way::Web(name.0.clone());
+        SyncServer::new(name, way)
     }
 
     /// The server a build gets its updates from. Its address is set when the app is built, not typed.
@@ -129,7 +286,7 @@ impl SyncServer {
     /// A server with another name than its address.
     #[cfg(test)]
     pub fn reached_at(name: &str, address: String) -> SyncServer {
-        SyncServer { name: ServerName(name.into()), way: Way::Web(address) }
+        SyncServer::new(ServerName(name.into()), Way::Web(address))
     }
 
     pub fn name(&self) -> &ServerName {
@@ -139,29 +296,30 @@ impl SyncServer {
     /// Starts a request to this server, with this computer's free space. `path` starts with a slash.
     /// `per_read` limits each wait for data, so a stalled connection gives up instead of hanging
     /// (long downloads still work).
-    pub fn request(&self, method: Method, path: &str, per_read: Duration) -> Result<RequestBuilder, String> {
+    pub fn request(&self, method: Method, path: &str, per_read: Duration) -> Result<Request, String> {
         self.start(builder(per_read).default_headers(free_space_headers(crate::thiscomputer::free_space())), method, path)
     }
 
     /// The same without the free space, for app updates.
-    pub fn update_request(&self, method: Method, path: &str, per_read: Duration) -> Result<RequestBuilder, String> {
+    pub fn update_request(&self, method: Method, path: &str, per_read: Duration) -> Result<Request, String> {
         self.start(builder(per_read), method, path)
     }
 
     /// Every request starts here, and this is the only place that reads the address. A request keeps the
     /// address it started with. The next one reads it again: the upload after the check, the rest of a
     /// download, the next wait. So callers keep the server and a path, never a URL.
-    fn start(&self, http: ClientBuilder, method: Method, path: &str) -> Result<RequestBuilder, String> {
+    fn start(&self, http: ClientBuilder, method: Method, path: &str) -> Result<Request, String> {
         // Some paths come from the server. Without the slash, one could name another host.
         if !path.starts_with('/') {
             return Err("The server gave an address that Church Show can't use.".into());
         }
-        let (http, address) = match &self.way {
-            Way::Web(address) => (http, address.clone()),
-            Way::Local(at, key) => (crate::localserver::pinned(http, *key), format!("https://{at}")),
+        let way = self.route.way().inspect_err(|_| self.route.wake.ask(Asked::Soon))?;
+        let (http, address) = match way {
+            Way::Web(address) => (http, address),
+            Way::Local(at, key) => (crate::localserver::pinned(http, key), format!("https://{at}")),
         };
         let http = http.build().map_err(|e| format!("Church Show couldn't start a secure connection ({e})."))?;
-        Ok(http.request(method, format!("{address}{path}")))
+        Ok(Request { inner: http.request(method, format!("{address}{path}")), wake: self.route.wake.clone() })
     }
 }
 
@@ -236,10 +394,20 @@ mod tests {
     #[test]
     fn a_path_cant_send_a_request_to_another_host() {
         let server = SyncServer::for_updates("https://sync.example.org/");
-        let get = |path| server.update_request(Method::GET, path, Duration::from_secs(1)).map(|r| r.build().unwrap().url().to_string());
+        let get = |path| server.update_request(Method::GET, path, Duration::from_secs(1)).map(|r| r.inner.build().unwrap().url().to_string());
         assert_eq!(get("/v1/updates").unwrap(), "https://sync.example.org/v1/updates");
         for bad in ["@evil.example/x", ".evil.example/x", ":8443/x", "https://evil.example/x", ""] {
             assert!(get(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_server_can_only_give_a_real_web_address() {
+        assert_eq!(web_address("https://sync.example.org").as_deref(), Some("https://sync.example.org"));
+        assert_eq!(web_address("https://Sync.Example.org:443/").as_deref(), Some("https://sync.example.org"));
+        assert_eq!(web_address("https://sync.example.org:8443").as_deref(), Some("https://sync.example.org:8443"));
+        for bad in ["http://sync.example.org", "http://127.0.0.1:8080", "sync.example.org", "https://192.168.1.20", "https://10.0.0.5:47811", "https://sync.example.org/path", "https://u@sync.example.org", "", "local:x"] {
+            assert_eq!(web_address(bad), None, "{bad}");
         }
     }
 }

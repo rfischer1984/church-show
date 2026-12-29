@@ -5,7 +5,7 @@
 
 use super::{NearbyServer, ServerSetup, SettingsData, Workspace};
 use crate::account::{Job, View};
-use crate::localserver::{Nearby, ServerId};
+use crate::localserver::{self, Nearby, ServerId};
 use crate::ui::Ui;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -71,6 +71,10 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
     }
     {
         let acct = ui.account.clone();
+        g.on_check_again(move || acct.check_again());
+    }
+    {
+        let acct = ui.account.clone();
         g.on_code_matches(move || acct.code_matches());
     }
     {
@@ -79,7 +83,10 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
             acct.forget_check();
             acct.clear_error();
             if let Some(ws) = weak.upgrade() {
-                ws.global::<ServerSetup>().set_step(0);
+                let g = ws.global::<ServerSetup>();
+                g.set_step(0);
+                // Signed in, there's no address to go back to.
+                g.set_open(!acct.view().signed_in);
             }
         });
     }
@@ -102,7 +109,7 @@ pub(super) fn list_nearby(ui: &Ui, ws: &Workspace) {
     let rows: Vec<NearbyServer> = now
         .iter()
         .map(|n| {
-            let address = n.addresses[0].ip().to_string();
+            let address = localserver::shown(n.addresses[0]);
             let title = if n.title.is_empty() { "Church Show Sync" } else { &n.title };
             NearbyServer { id: n.id.as_str().into(), title: title.into(), address: address.into() }
         })
@@ -118,6 +125,10 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
     if v.busy.is_none() && ASK.replace(false) && v.server.is_none() && !g.get_open() && !ws.get_presenting() {
         show(ws, 0, false);
     }
+    // Settings → Account asked for the new Server Code.
+    if !g.get_open() && finished == Some(Job::Connecting) && v.shown.changed && v.check.is_some() {
+        show(ws, 2, true);
+    }
     if !g.get_open() {
         return;
     }
@@ -125,11 +136,12 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
         Some(Job::Connecting) => match &v.check {
             Some(check) => {
                 g.set_check_title(if check.met.title.is_empty() { "A sync server".into() } else { check.met.title.as_str().into() });
-                g.set_check_address(check.met.at.to_string().into());
+                g.set_check_address(localserver::shown(check.met.at).into());
                 g.set_check_code(check.code.as_str().into());
                 g.set_check_changed(check.changed);
                 g.set_step(2);
             }
+            None if v.signed_in => g.set_open(false),
             None => g.set_step(1),
         },
         Some(Job::SigningIn) => g.set_open(false),

@@ -39,10 +39,14 @@ fn key() -> Option<&'static str> {
     UPDATE_KEY.filter(|k| !k.is_empty())
 }
 
+/// Finds the server in use, if this is its Web Address (`Connection::at`): updates then come the same way
+/// as everything else.
+pub static IN_USE: std::sync::OnceLock<Box<dyn Fn(&str) -> Option<SyncServer> + Send + Sync>> = std::sync::OnceLock::new();
+
 pub fn server() -> Option<SyncServer> {
     std::env::var("OPENPRESENTER_UPDATE_SERVER").ok().filter(|s| !s.is_empty())
         .or_else(|| UPDATE_SERVER.filter(|s| !s.is_empty()).map(str::to_string))
-        .map(|address| SyncServer::for_updates(&address))
+        .map(|address| IN_USE.get().and_then(|find| find(&address)).unwrap_or_else(|| SyncServer::for_updates(&address)))
 }
 
 const NO_UPDATES: &str = "This copy of Church Show doesn't check for updates. Get new versions from the place you downloaded it.";

@@ -1759,29 +1759,37 @@ mod tests {
         (address, seen)
     }
 
+    /// Syncing uses the settings folder, so these tests run themselves again with a home folder of their own.
+    /// Gives that folder in the second run, and None in the first, once the second has passed.
+    fn at_home(test: &str) -> Option<PathBuf> {
+        const HOME: &str = "CHURCH_SHOW_TEST_SYNC_HOME";
+        if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
+            assert!(churchshow::platform::app_dir().starts_with(&home), "never the real library");
+            std::fs::create_dir_all(churchshow::platform::default_library()).unwrap();
+            return Some(home);
+        }
+        let home = std::env::temp_dir().join(format!("church-show-sync-{}", uuid()));
+        std::fs::create_dir_all(&home).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("librarysync::tests::{test}"), "--nocapture"])
+            .envs([(HOME, &home), ("HOME", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home)])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+        None
+    }
+
     /// A computer with 0.90.7's saved state carries on where it was, at whatever address the server is reached.
-    /// Syncing uses the settings folder, so the test runs itself again with a home folder of its own.
     #[test]
     fn a_library_synced_by_0_90_7_carries_on_at_another_address() {
-        const HOME: &str = "CHURCH_SHOW_TEST_SYNC_HOME";
-        let Some(home) = std::env::var_os(HOME).map(PathBuf::from) else {
-            let home = std::env::temp_dir().join(format!("church-show-sync-{}", uuid()));
-            std::fs::create_dir_all(&home).unwrap();
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "librarysync::tests::a_library_synced_by_0_90_7_carries_on_at_another_address", "--nocapture"])
-                .envs([(HOME, &home), ("HOME", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home)])
-                .output()
-                .unwrap();
-            let _ = std::fs::remove_dir_all(&home);
-            let said = String::from_utf8_lossy(&ran.stdout);
-            assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+        if at_home("a_library_synced_by_0_90_7_carries_on_at_another_address").is_none() {
             return;
-        };
+        }
         let app = churchshow::platform::app_dir();
-        assert!(app.starts_with(&home), "never the real library");
 
         // As 0.90.7 left it.
-        std::fs::create_dir_all(churchshow::platform::default_library()).unwrap();
         let kinds = ["song", "presentation", "playlist", "mediafolder", "bible", "servicesections", "servicelanes", "lanelist", "trivia", "triviagame"];
         let lib = Library::open_default().unwrap();
         lib.set_pref("sync:https://sync.example.org:mine", &json!({ "epoch": "e1", "since": 42, "kinds": kinds })).unwrap();
@@ -1805,5 +1813,81 @@ mod tests {
         assert!(file.is_file());
         assert_eq!(lib.pref("sync:https://sync.example.org:mine").unwrap().unwrap()["since"], 42);
         assert_eq!(lib.pref("sync-fail:https://sync.example.org:mine").unwrap(), Some(json!({})));
+    }
+
+    /// The way to the server changes in the middle of a sync, first to the internet and then back. Each
+    /// change and file comes once, and nothing goes up twice.
+    #[test]
+    fn a_sync_that_changes_ways_repeats_nothing() {
+        use crate::connection::Connection;
+        use crate::standin::StandIn;
+        use crate::syncserver::Asked;
+        if at_home("a_sync_that_changes_ways_repeats_nothing").is_none() {
+            return;
+        }
+        let server = Arc::new(StandIn::new());
+        let mut shas = Vec::new();
+        for n in 0..6 {
+            let bytes = format!("picture {n}");
+            let sha = hex(Sha256::digest(bytes.as_bytes()).as_slice());
+            server.put("mediafolder", &uuid(), &format!("Folder {n}"), json!({ "name": format!("Folder {n}"), "items": [sha], "files": { &sha: format!("{n}.png") } }), &[(&sha, bytes.as_bytes())]);
+            shas.push(sha);
+        }
+        let connection = Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default());
+        let account = Account::new(None, None, "Laptop".into(), connection, |_| {}, || {});
+        let idle = |a: &Account| while a.view().busy.is_some() { std::thread::sleep(Duration::from_millis(5)) };
+        idle(&account);
+        account.connect(server.web());
+        idle(&account);
+        account.sign_in("me@example.org".into(), "password".into());
+        idle(&account);
+        let on = |way: &str| format!("{:?}", account.view().shown.via) == way;
+        while !on("Network") {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Away during the third page of changes, and back during the second file.
+        let door = Arc::downgrade(&server);
+        let wake = account.connection.wake.clone();
+        server.on_request(move |what| {
+            let server = door.upgrade().unwrap();
+            if what.starts_with("local GET /v1/changes") && server.count("GET /v1/changes") == 3 {
+                server.close_local();
+            } else if what.starts_with("web GET /v1/blobs/") && server.count("web GET /v1/blobs/") == 2 {
+                server.open_local();
+                wake.ask(Asked::Now);
+                // Long enough for the next file to go the new way.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let sync = Syncer::new(account.clone(), || {}, || {}, || {});
+        let start = std::time::Instant::now();
+        loop {
+            sync.pass(&account.staying_client().unwrap());
+            if sync.status().error.is_none() && sync.status().last_ok.is_some() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", sync.status().error);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        sync.pass(&account.staying_client().unwrap());
+        assert_eq!(sync.status().error, None);
+
+        let seen = server.seen();
+        let used = |way: &str, what: &str| seen.iter().any(|s| s.starts_with(way) && s.contains(what));
+        assert!(used("local", "/v1/changes") && used("web", "/v1/changes") && used("web", "/v1/blobs/") && used("local", "/v1/blobs/"), "{seen:?}");
+        for sha in &shas {
+            assert_eq!(server.count(&format!("GET /v1/blobs/{sha}")), 1, "each file comes once: {seen:?}");
+        }
+        for since in 0..6 {
+            let pages = server.count(&format!("since={since}&"));
+            assert_eq!(pages, 1, "each change comes once: {seen:?}");
+        }
+        // This computer's own Media and Audio lists went up. A folder sent back would be a "conflict" copy.
+        let mut folders = server.items("mediafolder");
+        folders.sort();
+        assert_eq!(folders, ["Audio", "Folder 0", "Folder 1", "Folder 2", "Folder 3", "Folder 4", "Folder 5", "Media"]);
+        let pushes = server.count("POST /v1/push");
+        sync.pass(&account.staying_client().unwrap());
+        assert_eq!(server.count("POST /v1/push"), pushes, "nothing is left to send");
     }
 }

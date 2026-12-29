@@ -18,8 +18,12 @@ component KeyBtn inherits Rectangle {
     in property <bool> ghost: false;
     in property <bool> primary: false;
     in property <bool> enabled: true;
+    // The Tab key came to it.
+    in property <bool> chosen;
     callback clicked();
-    public function take-focus() { keys.focus(); }
+    callback focused();
+    init => { if (root.chosen) { keys.focus(); } }
+    changed chosen => { if (root.chosen) { keys.focus(); } }
     height: 34px;
     min-width: face.min-width;
     preferred-width: self.min-width;
@@ -34,6 +38,7 @@ component KeyBtn inherits Rectangle {
         width: 0px;
         height: 0px;
         enabled: root.enabled;
+        changed has-focus => { if (self.has-focus) { root.focused(); } }
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
             reject
@@ -45,7 +50,11 @@ component KeyBtn inherits Rectangle {
 component ServerRow inherits Rectangle {
     in property <NearbyServer> server;
     in property <bool> enabled: true;
+    // The Tab key came to it.
+    in property <bool> chosen;
     callback clicked();
+    callback focused();
+    changed chosen => { if (root.chosen) { keys.focus(); } }
     height: 50px;
     border-radius: Theme.radius-small;
     border-width: keys.has-focus ? 2px : 1px;
@@ -75,6 +84,7 @@ component ServerRow inherits Rectangle {
         width: 0px;
         height: 0px;
         enabled: root.enabled;
+        changed has-focus => { if (self.has-focus) { root.focused(); } }
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
             reject
@@ -86,6 +96,19 @@ export component ServerSetupPanel inherits CloseKeys {
     background: (Theme.brenton ? #050a12b3 : #09090db3);
     close => { ServerSetup.close(); }
     TouchArea { }
+    // The Tab key stays in this window. Which place it's at: the box (or the safe button) is 0.
+    property <int> place: 0;
+    property <int> places: ServerSetup.step == 0 ? 1 + ServerSetup.nearby.length : 2;
+    property <int> step: ServerSetup.step;
+    changed step => { root.place = 0; }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if (e.text == Key.Tab) { root.place = root.place + 1 >= root.places ? 0 : root.place + 1; return accept; }
+            if (e.text == Key.Backtab) { root.place = root.place <= 0 ? root.places - 1 : root.place - 1; return accept; }
+            reject
+        }
     Rectangle {
         width: min(460px, parent.width * 0.92);
         height: col.preferred-height;
@@ -118,14 +141,19 @@ export component ServerSetupPanel inherits CloseKeys {
                 }
                 if ServerSetup.step == 0 && ServerSetup.nearby.length > 0: Labelled {
                     label: "On your network";
-                    ScrollView {
-                        // Three and a bit, so a longer list shows that it goes on.
-                        height: min(ServerSetup.nearby.length * 56px - 6px, 190px);
+                    list := ScrollView {
+                        // The Tab key came to a server that's scrolled out of view.
+                        function reveal(i: int) {
+                            if (i * 56px < -self.content-y) { self.content-y = -i * 56px; }
+                            if (i * 56px + 50px > self.visible-height - self.content-y) { self.content-y = self.visible-height - i * 56px - 50px; }
+                        }
+                        // Three and a bit (two in a small window), so a longer list shows that it goes on.
+                        height: min(ServerSetup.nearby.length * 56px - 6px, root.height < 640px ? 134px : 190px);
                         VerticalLayout {
                             padding-right: ServerSetup.nearby.length > 3 ? 14px : 0px;
                             spacing: 6px;
                             alignment: start;
-                            for s in ServerSetup.nearby: ServerRow { server: s; enabled: !SettingsData.acct-working; clicked => { ServerSetup.pick(s.id); } }
+                            for s[i] in ServerSetup.nearby: ServerRow { server: s; chosen: root.place == i + 1; focused => { root.place = i + 1; list.reveal(i); } enabled: !SettingsData.acct-working; clicked => { ServerSetup.pick(s.id); } }
                         }
                     }
                 }
@@ -147,7 +175,10 @@ export component ServerSetupPanel inherits CloseKeys {
                         placeholder: "sync.example.org or 192.168.1.20";
                         done(t) => { ServerSetup.address = t; }
                         accepted(t) => { ServerSetup.address = t; ServerSetup.connect(); }
+                        property <bool> chosen: root.place == 0;
                         init => { self.focus-input(); }
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 0; } }
                     }
                 }
                 if ServerSetup.step == 1: Labelled {
@@ -156,7 +187,10 @@ export component ServerSetupPanel inherits CloseKeys {
                         height: 38px;
                         value: SettingsData.acct-in-email;
                         done(t) => { SettingsData.acct-in-email = t; }
+                        property <bool> chosen: root.place == 0;
                         init => { self.focus-input(); }
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 0; } }
                     }
                 }
                 if ServerSetup.step == 1: Labelled {
@@ -167,6 +201,9 @@ export component ServerSetupPanel inherits CloseKeys {
                         value: SettingsData.acct-in-pw;
                         done(t) => { SettingsData.acct-in-pw = t; }
                         accepted(t) => { SettingsData.acct-in-pw = t; SettingsData.acct-sign-in(); }
+                        property <bool> chosen: root.place == 1;
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 1; } }
                     }
                 }
                 if SettingsData.acct-busy != "" || SettingsData.acct-error != "": Text {
@@ -211,9 +248,10 @@ export component ServerSetupPanel inherits CloseKeys {
                 }
                 if ServerSetup.step == 1: Btn { height: 34px; ghost: true; label: "Back"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.back(); } }
                 Rectangle { horizontal-stretch: 1; }
-                if ServerSetup.step == 2: KeyBtn { ghost: true; label: "The Codes Match"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.code-matches(); } }
-                // The safe answer is the one Return gives.
-                if ServerSetup.step == 2: KeyBtn { primary: true; label: "Don't Connect"; clicked => { ServerSetup.back(); } init => { self.take-focus(); } }
+                // Return gives the safe answer until Tab goes to the other one. After a changed identity, the
+                // safe answer is also the one that stands out.
+                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: ServerSetup.check-changed; label: "Don't Connect"; chosen: root.place == 0; focused => { root.place = 0; } clicked => { ServerSetup.back(); } }
+                if ServerSetup.step == 2: KeyBtn { ghost: !self.primary; primary: !ServerSetup.check-changed; label: "The Codes Match"; enabled: !SettingsData.acct-working; chosen: root.place == 1; focused => { root.place = 1; } clicked => { ServerSetup.code-matches(); } }
                 if ServerSetup.step != 2: Btn { height: 34px; ghost: true; label: ServerSetup.from-settings ? "Cancel" : ServerSetup.step == 0 ? "Skip" : "Sign In Later"; clicked => { ServerSetup.close(); } }
                 if ServerSetup.step != 2: Btn {
                     height: 34px;
@@ -224,5 +262,6 @@ export component ServerSetupPanel inherits CloseKeys {
                 }
             }
         }
+    }
     }
 }

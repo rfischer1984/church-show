@@ -3,6 +3,7 @@
 
 use super::{AcctDevice, AcctUser, AcctUserAct, PlannerTeam, SettingsData, SyncState, Workspace};
 use crate::account::{Job, View};
+use crate::connection::{Shown, Via};
 use crate::librarysync::{Status, Syncer};
 use crate::sync_client::AccountChange;
 use crate::ui::Ui;
@@ -34,6 +35,15 @@ fn this_computer() -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// How the server is reached: "On your network (192.168.1.20)".
+fn via(shown: &Shown) -> String {
+    match shown.via {
+        Via::Network => format!("On your network ({})", shown.address),
+        Via::Internet => format!("Over the internet ({})", shown.address),
+        Via::Nothing => "Not in reach right now".into(),
+    }
+}
+
 /// "just now", "5 minutes ago", "3 days ago".
 pub(super) fn ago(t: i64) -> String {
     let now = churchshow::platform::unix_now();
@@ -58,13 +68,19 @@ fn app_label(app: &str) -> &str {
 pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
     let g = ws.global::<SettingsData>();
     {
-        let sync = ui.sync.clone();
-        g.on_acct_sync_now(move || sync.poke());
+        let (sync, acct) = (ui.sync.clone(), ui.account.clone());
+        g.on_acct_sync_now(move || {
+            acct.look_now();
+            sync.poke();
+        });
     }
     {
         // The top bar's quick menu.
-        let sync = ui.sync.clone();
-        ws.on_sync_now(move || sync.poke());
+        let (sync, acct) = (ui.sync.clone(), ui.account.clone());
+        ws.on_sync_now(move || {
+            acct.look_now();
+            sync.poke();
+        });
         let (sync, weak) = (ui.sync.clone(), ws.as_weak());
         ws.on_sync_copy(move || copy_sync_message(&weak, &sync));
         let weak = ws.as_weak();
@@ -187,6 +203,8 @@ pub(super) fn update(ws: &Workspace, v: &View) {
     g.set_acct_signed_in(v.signed_in);
     g.set_acct_server(v.shown.title.as_str().into());
     g.set_acct_address(v.shown.address.as_str().into());
+    g.set_acct_via(via(&v.shown).into());
+    g.set_acct_changed(v.shown.changed);
     // The Sync button and Team libraries show once this computer has a sync server.
     g.set_sync_feature(v.server.is_some());
     g.set_acct_name(me.user.name.as_str().into());
@@ -261,7 +279,7 @@ pub(super) fn update_planner(ws: &Workspace) {
 }
 
 thread_local! {
-    static SYNC_LAST: RefCell<Option<(bool, String, Status)>> = const { RefCell::new(None) };
+    static SYNC_LAST: RefCell<Option<(bool, bool, String, Status)>> = const { RefCell::new(None) };
 }
 
 /// The Library sync row. Signing in starts a sync right away.
@@ -272,7 +290,7 @@ pub(super) fn update_sync(ws: &Workspace, v: &View, sync: &Syncer) {
     if signed_in && was_in == Some(false) {
         sync.poke();
     }
-    let now = (signed_in, v.me.user.name.clone(), st.clone());
+    let now = (signed_in, v.shown.changed, v.me.user.name.clone(), st.clone());
     if SYNC_LAST.with_borrow(|l| l.as_ref() == Some(&now)) {
         return;
     }
@@ -282,7 +300,10 @@ pub(super) fn update_sync(ws: &Workspace, v: &View, sync: &Syncer) {
     g.set_acct_sync(sync_text(&st).into());
     g.set_acct_sync_problem(st.error.is_some() || !st.skipped.is_empty());
     // The top bar: the Sync button and its quick menu, and the profile bubble.
-    let (state, title, detail) = top_bar_sync(signed_in, &st);
+    let (state, title, detail) = match v.shown.changed {
+        true => (SyncState::Problem, "The server's identity changed".into(), "The server on your network isn't the one this computer knows, so Church Show doesn't use it. Compare its Server Code in Settings → Account.".into()),
+        false => top_bar_sync(signed_in, &st),
+    };
     ws.set_sync_state(state);
     ws.set_sync_title(title.into());
     ws.set_sync_detail(detail.into());

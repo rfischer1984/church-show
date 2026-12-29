@@ -2,8 +2,7 @@
 //! (see suite-sync API.md). `syncserver` knows which server and where it is.
 //! No UI state lives here.
 
-use crate::syncserver::{ServerName, SyncServer};
-use reqwest::blocking::RequestBuilder;
+use crate::syncserver::{Request, ServerName, SyncServer};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -215,6 +214,21 @@ impl AccountChange {
     }
 }
 
+/// What a server says about itself (GET /v1/server).
+#[derive(Deserialize, Clone, Debug)]
+pub struct About {
+    pub server_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Null while Local Connections are off.
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub local_addresses: Vec<String>,
+    #[serde(default)]
+    pub web_address: Option<String>,
+}
+
 /// What may be new on the server, and the marker to send next time (see `Client::wait`).
 #[derive(Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Signal {
@@ -242,6 +256,8 @@ pub enum Waited {
     TooOld,
     /// No connection, or the server can't answer now.
     Failed,
+    /// The server is reached another way now, so the request is made again there (see `signal`).
+    Moved,
 }
 
 // ------------------------------------------------------------------ requests
@@ -270,7 +286,7 @@ impl Client {
     }
 
     /// Starts a request to the server, without the sign-in (see `SyncServer::request`).
-    pub(crate) fn start(&self, method: Method, path: &str, per_read: Duration) -> Result<RequestBuilder, String> {
+    pub(crate) fn start(&self, method: Method, path: &str, per_read: Duration) -> Result<Request, String> {
         self.server.request(method, path, per_read)
     }
 
@@ -291,6 +307,22 @@ impl Client {
         }
         let msg = res.json::<ErrorBody>().map(|e| e.error).unwrap_or_else(|_| not_ours(code));
         Err(if code == 401 && self.token.is_some() { Refused::SignedOut(msg) } else { Refused::Other(msg) })
+    }
+
+    /// How often the way to the server has changed. A request that's held can be on the earlier way.
+    pub fn turn(&self) -> u64 {
+        self.server.route().now().turn
+    }
+
+    /// Asks the server who it is and where else it can be reached. None: a server from before Local
+    /// Connections.
+    pub fn about(&self) -> Result<Option<About>, Refused> {
+        let res = self.start(Method::GET, "/v1/server", Duration::from_secs(20))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| offline(&e))?;
+        match res.status().as_u16() {
+            200 => res.json().map(Some).map_err(|_| Refused::Other("The server's answer wasn't understood.".into())),
+            404 => Ok(None),
+            code => Err(Refused::Other(not_ours(code))),
+        }
     }
 
     /// Checks that a Church Show sync server answers at this address.
@@ -400,7 +432,7 @@ impl Client {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
         let blob = format!("/v1/blobs/{sha256}");
-        let mut res = self.start(Method::GET, &blob, Duration::from_secs(30 * 60))?.bearer_auth(self.token.clone().unwrap_or_default()).send().map_err(|e| offline(&e))?;
+        let mut res = self.start(Method::GET, &blob, Duration::from_secs(30 * 60))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| offline(&e))?;
         let code = res.status().as_u16();
         if !res.status().is_success() {
             let msg = res.json::<ErrorBody>().map(|e| e.error).unwrap_or_else(|_| not_ours(code));

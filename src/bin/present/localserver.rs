@@ -22,7 +22,7 @@ pub const PORT: u16 = 47811;
 
 /// A server announces itself every 5 seconds. One not heard for this long is gone.
 const GONE_AFTER: Duration = Duration::from_secs(17);
-/// Most servers listed at once, and most addresses tried for one server.
+/// Most servers listed at once, and most addresses kept for one server or heard from one computer.
 const MAX_HEARD: usize = 32;
 pub const MAX_ADDRESSES: usize = 8;
 
@@ -119,6 +119,11 @@ pub fn typed(typed: &str) -> Option<SocketAddr> {
     let bare = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(s);
     let at = s.parse().ok().or_else(|| Some(SocketAddr::new(bare.parse().ok()?, PORT)))?;
     usable(at).then_some(at)
+}
+
+/// An address as people type it: without the usual port.
+pub fn shown(at: SocketAddr) -> String {
+    if at.port() == PORT { at.ip().to_string() } else { at.to_string() }
 }
 
 /// Whether a Local Connection may go to this address.
@@ -225,7 +230,7 @@ pub fn meet(at: SocketAddr, wait: Duration) -> Option<Met> {
 /// Meets the servers at these addresses at the same time. They're in the order they answered.
 pub fn meet_all(addresses: &[SocketAddr], wait: Duration) -> impl Iterator<Item = Met> {
     let (send, met) = std::sync::mpsc::channel();
-    for at in addresses.iter().copied().take(MAX_ADDRESSES) {
+    for at in addresses.iter().copied() {
         let send = send.clone();
         let _ = std::thread::Builder::new().name("find server".into()).spawn(move || {
             if let Some(m) = meet(at, wait) {
@@ -344,6 +349,9 @@ mod tests {
         assert_eq!(to("127.0.0.1").as_deref(), Some("127.0.0.1:47811"));
         for web in ["sync.example.org", "https://sync.example.org", "http://127.0.0.1:18099", "http://192.168.1.20", "203.0.113.9", "100.64.0.1", "172.32.0.1:47811", "[2001:db8::1]:47811", "192.168.1.20:0", "192.168.1.20/path", ""] {
             assert_eq!(to(web), None, "{web}");
+        }
+        for at in ["192.168.1.20", "192.168.1.20:8443", "fd00::5", "[fd00::5]:9000"] {
+            assert_eq!(shown(typed(at).unwrap()), at, "shown as it's typed");
         }
     }
 

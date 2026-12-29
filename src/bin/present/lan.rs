@@ -65,6 +65,16 @@ pub struct Lan {
     pub servers: Arc<crate::localserver::Listening>,
 }
 
+/// Where announcements arrive. Test copies (the `sandbox` build feature) can use another port on this computer
+/// only, because the installed Church Show may be open.
+fn listen_on() -> SocketAddr {
+    let test = if cfg!(feature = "sandbox") { std::env::var("OPENPRESENTER_TEST_LAN_PORT").ok() } else { None };
+    match test.and_then(|p| p.parse().ok()) {
+        Some(port) => (Ipv4Addr::LOCALHOST, port).into(),
+        None => (Ipv4Addr::UNSPECIFIED, PORT).into(),
+    }
+}
+
 /// A stable id for this install (so a computer isn't listed twice after a restart).
 fn install_id() -> String {
     let p = churchshow::platform::app_dir().join("install-id");
@@ -104,7 +114,7 @@ impl Lan {
             manual: Mutex::new(Vec::new()),
             servers: Default::default(),
         });
-        match UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT))) {
+        match UdpSocket::bind(listen_on()) {
             Ok(sock) => {
                 let _ = sock.set_broadcast(true);
                 let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));

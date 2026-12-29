@@ -715,6 +715,10 @@ impl Ui {
             })
         };
         {
+            let account = account.clone();
+            let _ = crate::updates::IN_USE.set(Box::new(move |address| account.connection.at(address)));
+        }
+        {
             let proxy = proxy.clone();
             crate::teams::start(account.clone(), move || {
                 let _ = proxy.send_event(Ev::TeamChanged);

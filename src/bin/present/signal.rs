@@ -58,7 +58,7 @@ fn run(hooks: Hooks, pace: Pace) {
         let mut checks = Checks::default();
         loop {
             match (hooks.client)() {
-                Some(client) => Listening { hooks: &hooks, pace: &pace, client: &client, checks: &mut checks }.listen(),
+                Some(client) => Listening { hooks: &hooks, pace: &pace, turn: client.turn(), moved: false, client: &client, checks: &mut checks }.listen(),
                 None => std::thread::sleep(pace.look),
             }
         }
@@ -77,6 +77,9 @@ struct Listening<'a> {
     pace: &'a Pace,
     client: &'a Client,
     checks: &'a mut Checks,
+    /// The way to the server when it was last looked at (`Client::turn`), and whether it's new since the last request.
+    turn: u64,
+    moved: bool,
 }
 
 impl Listening<'_> {
@@ -109,6 +112,10 @@ impl Listening<'_> {
                     None
                 }
                 Waited::TooOld => Some(self.pace.too_old),
+                Waited::Moved => {
+                    retry = self.pace.retry;
+                    Some(Duration::ZERO)
+                }
                 Waited::Failed => {
                     let pause = retry;
                     retry = (retry * 2).min(self.pace.slowest);
@@ -122,8 +129,9 @@ impl Listening<'_> {
     }
 
     /// Sends one request and gives its answer. The request has a thread of its own, so signing
-    /// out or changing accounts leaves it behind.
+    /// out, changing accounts or a new way to the server leaves it behind.
     fn ask(&mut self, since: Option<String>) -> Result<Waited, Changed> {
+        self.moved = false;
         let (send, answer) = mpsc::channel();
         let (client, hold) = (self.client.clone(), self.pace.hold);
         let request = move || {
@@ -134,6 +142,8 @@ impl Listening<'_> {
         loop {
             let got = answer.recv_timeout(self.turn(self.pace.look)?);
             match got {
+                // Left behind too: it's held on the way that was used before.
+                Err(_) if self.moved => return Ok(Waited::Moved),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(Waited::Failed),
                 Ok(got) => {
@@ -153,12 +163,21 @@ impl Listening<'_> {
                 return Ok(());
             }
             std::thread::sleep(self.turn(left)?);
+            if self.moved {
+                return Ok(());
+            }
         }
     }
 
     /// Runs the checks that are due, and says how long to wait before the next turn (at most `most`).
     fn turn(&mut self, most: Duration) -> Result<Duration, Changed> {
         self.same_sign_in()?;
+        let turn = self.client.turn();
+        if turn != self.turn {
+            // What failed on the earlier way is tried again at once.
+            (self.turn, self.moved) = (turn, true);
+            (self.checks.library.wanted, self.checks.teams.wanted) = (true, true);
+        }
         let now = Instant::now();
         self.checks.run_due(self.hooks, self.pace.apart, self.client.name(), now);
         let next = self.checks.next(self.pace.apart).map_or(most, |t| t.saturating_duration_since(now));
@@ -443,5 +462,28 @@ mod tests {
     fn no_connection_is_not_an_answer() {
         let gone = tiny_http::Server::http("127.0.0.1:0").unwrap().server_addr().to_ip().unwrap();
         assert_eq!(Client::to(SyncServer::for_updates(&format!("http://{gone}")), Some("t")).wait(None, Duration::from_secs(1)), Waited::Failed);
+    }
+
+    /// The server is reached another way: the held request is left behind, with no news missed or told twice.
+    #[test]
+    fn a_new_way_to_the_server_cuts_a_held_request_short() {
+        use crate::syncserver::{ServerName, Way};
+        let server = crate::standin::StandIn::new();
+        let local = Way::Local(server.local(), server.key);
+        let used = SyncServer::in_use(ServerName::local(&server.id), Some(local.clone()), false, Arc::default());
+        let route = used.route().clone();
+        let client = Client::to(used, Some("one"));
+        let library = Arc::new(Mutex::new(0));
+        let count = library.clone();
+        run(Hooks { client: Box::new(move || Some(client.clone())), library: Box::new(move || *count.lock().unwrap() += 1), teams: Box::new(|| {}), release: Box::new(|_| {}) }, pace());
+        for (n, (way, asked)) in [(local.clone(), "local"), (Way::Web(server.web()), "web"), (local, "local")].into_iter().enumerate() {
+            let moved = Instant::now();
+            route.found(Some(way), false);
+            let held = format!("{asked} GET /v1/wait?seconds=1&since=1");
+            until("a held request", || server.seen().last() == Some(&held) && server.count("since=1") == n + 1);
+            assert!(moved.elapsed() < Duration::from_secs(1), "{:?}", moved.elapsed());
+            until("a check, for what was missed on the way", || *library.lock().unwrap() == n + 1);
+        }
+        assert_eq!(server.seen().iter().filter(|s| !s.contains("since=")).count(), 1, "the marker is kept");
     }
 }
