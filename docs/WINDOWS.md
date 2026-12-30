@@ -55,3 +55,4 @@ Installer diagnostics from Setup.exe go to
 `%LOCALAPPDATA%\Church Show\Logs\setup.log` when MSI installation begins. For
 MSI-specific deployment diagnostics, add `/L*V setup.log` to the msiexec command.
 The app's own log is in that folder as `present.log`.
+With "Keep a service log" on (Settings, General), each day you present has a `Service log <date>.txt` there too.

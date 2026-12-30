@@ -26,13 +26,22 @@
 //!   F                   toggle output fullscreen        Q quit
 
 // What the app writes goes to its log file: each line starts with the date and time.
+// While presenting it goes in the service log too.
 #[allow(unused_macros)]
 macro_rules! println {
-    ($($t:tt)*) => { std::println!("{} {}", churchshow::platform::log_time(), format_args!($($t)*)) };
+    ($($t:tt)*) => {{
+        let line = format!($($t)*);
+        std::println!("{} {line}", churchshow::platform::log_time());
+        crate::servicelog::note(&line);
+    }};
 }
 #[allow(unused_macros)]
 macro_rules! eprintln {
-    ($($t:tt)*) => { std::eprintln!("{} {}", churchshow::platform::log_time(), format_args!($($t)*)) };
+    ($($t:tt)*) => {{
+        let line = format!($($t)*);
+        std::eprintln!("{} {line}", churchshow::platform::log_time());
+        crate::servicelog::note(&line);
+    }};
 }
 
 mod alerts;
@@ -83,6 +92,7 @@ mod connection;
 mod known;
 mod librarysync;
 mod filesync;
+mod servicelog;
 mod servicesections;
 mod triviagames;
 mod sharedsync;
@@ -618,6 +628,9 @@ pub struct App {
     stage: Option<stage::Stage>,
     last_stage_frame: Option<Image>,
     last_tick_second: i64,
+    /// For the service log: how the main screen keeps up, and what was last written about the screens.
+    frames: servicelog::Frames,
+    logged: Option<String>,
     last_publish: Instant,
 }
 
@@ -1618,6 +1631,54 @@ impl App {
             let _ = buf.present();
         }
         timing(&format!("main {}x{} fade {:.2}", size.width, size.height, self.slide_fade.map_or(1.0, |f| f.t())));
+    }
+
+    /// Once a second: the service log (if it's on in Settings) starts and stops with Present, and says what
+    /// changed on the screens.
+    fn log_service(&mut self) {
+        if self.output.is_none() || !self.settings.lock().unwrap().service_log {
+            if self.logged.take().is_some() {
+                servicelog::stop();
+            }
+            return;
+        }
+        if self.logged.is_none() {
+            let mut about = vec![format!("Church Show {} on {}", churchshow::version_label(), thiscomputer::os_label().unwrap_or("this computer"))];
+            if let Some(o) = &self.output {
+                let size = o.window.inner_size();
+                about.push(format!("main screen {}x{}, other screens: {}", size.width, size.height, self.channels.iter().filter(|c| c.id != MAIN_SCREEN).count()));
+            }
+            servicelog::start(&about);
+            self.frames = Default::default();
+            self.announce();
+        }
+        let screens = self.screens_line();
+        if self.logged.as_ref() != Some(&screens) {
+            servicelog::note(&screens);
+            self.logged = Some(screens);
+        }
+        if let Some(line) = self.frames.minute(Instant::now()) {
+            servicelog::note(&line);
+        }
+    }
+
+    /// What each screen is doing, and how the sync server is reached.
+    fn screens_line(&self) -> String {
+        let main = if self.black { "black" } else if self.slide_cleared && self.media.is_none() { "cleared" } else if self.slide_cleared { "slide cleared" } else if self.paused { "paused" } else { "on" };
+        let others = self.channels.iter().filter(|c| !c.follow).map(|c| {
+            let what = if c.black { "black".to_string() } else if c.cleared { "cleared".to_string() } else { format!("{} slide {}/{}", c.title, c.index + 1, c.slides.len()) };
+            format!("; {}: {what}", c.name)
+        });
+        let server = self.ui.as_ref().and_then(|ui| ui.account.connection.server()).map_or("", |server| {
+            let now = server.route().now();
+            match now.way {
+                Some(_) if now.silent => "; sync server not answering",
+                Some(syncserver::Way::Web(_)) => "; sync server over the internet",
+                Some(syncserver::Way::Local(..)) => "; sync server on this network",
+                None => "; no sync server in reach",
+            }
+        });
+        format!("screens: Main {main}{}{server}", others.collect::<String>())
     }
 
     /// Advances video; returns true if the picture changed.
@@ -2975,6 +3036,7 @@ impl ApplicationHandler<Ev> for App {
             let _ = c.kill();
         }
         self.lan.stop();
+        servicelog::quit();
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -3043,6 +3105,7 @@ impl ApplicationHandler<Ev> for App {
         let now_s = chrono::Local::now().timestamp();
         if now_s != self.last_tick_second {
             self.last_tick_second = now_s;
+            self.log_service();
             self.refresh_displays(el);
             // Stage clock / video countdown tick once a second.
             if let Some(st) = &self.stage {
@@ -3151,7 +3214,13 @@ impl ApplicationHandler<Ev> for App {
                     st.front.stage_focused();
                 }
             }
-            WindowEvent::RedrawRequested if is_output => { let t = Instant::now(); self.paint_output(); slow("paint main", t) }
+            WindowEvent::RedrawRequested if is_output => {
+                let t = Instant::now();
+                self.paint_output();
+                let moving = self.video_playing() || self.animating();
+                self.frames.painted(t, Instant::now(), moving);
+                slow("paint main", t)
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if is_workspace => {
                 if let Some(w) = &self.workspace {
                     w.fit();
@@ -3366,6 +3435,7 @@ fn main() -> anyhow::Result<()> {
         event_loop.run_app(&mut Lister)?;
         return Ok(());
     }
+    servicelog::catch_crashes();
     let mut st = settings::Settings::load();
     // Lanes set up on their own (0.47): the first run gives each screen a lane named after it.
     if lanelist::first_run(&mut st) && let Err(e) = st.save() {
@@ -3587,6 +3657,8 @@ fn main() -> anyhow::Result<()> {
         stage: None,
         last_stage_frame: None,
         last_tick_second: 0,
+        frames: Default::default(),
+        logged: None,
         last_publish: Instant::now(),
         default_transition,
         slide_prev: None,
@@ -3610,7 +3682,9 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "native-workspace")]
         None => {
             app.native = true;
-            native::run(app, native_queue)?;
+            let ran = native::run(app, native_queue);
+            servicelog::quit();
+            ran?;
         }
         #[cfg(not(feature = "native-workspace"))]
         None => {}

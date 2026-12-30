@@ -97,8 +97,8 @@ pub struct Main {
     pub held: bool,
     /// The slide times itself and goes on by itself (video-style trivia).
     pub self_timed: bool,
-    /// The video that's up: seconds in, and its length.
-    pub video: Option<(f64, f64)>,
+    /// The video that's up: seconds in, and its length (None: it's still opening).
+    pub video: Option<(f64, Option<f64>)>,
 }
 
 /// The section going round.
@@ -156,6 +156,10 @@ impl Loop {
         if main.at != self.shown {
             self.show(main.at, now);
         }
+        // The video was playing and is opened again (the slide was clicked): it plays from its beginning.
+        if self.video_left.is_some() && matches!(main.video, Some((_, None))) {
+            self.show(main.at, now);
+        }
         // It waits, or the next slide would come up on its own. What's due at the start time waits too.
         if main.held {
             self.show(main.at, now);
@@ -180,8 +184,8 @@ impl Loop {
     }
 
     /// A video plays to its end first (once, if it repeats), and the next slide is due then.
-    fn video_playing(&mut self, now: Instant, video: Option<(f64, f64)>) -> bool {
-        let Some((pos, len)) = video.filter(|_| !self.plan.opts.videos_timed && !self.video_played) else { return false };
+    fn video_playing(&mut self, now: Instant, video: Option<(f64, Option<f64>)>) -> bool {
+        let Some((pos, len)) = video.and_then(|(pos, len)| Some((pos, len?))).filter(|_| !self.plan.opts.videos_timed && !self.video_played) else { return false };
         let left = len - pos;
         // It was about to end and is at its beginning again.
         let repeated = self.video_left.is_some_and(|before| before < 1.0 && left > before);
@@ -248,7 +252,7 @@ mod tests {
             let mut went = Vec::new();
             for _ in 0..(secs * 10.0).round() as usize {
                 self.now += Duration::from_millis(100);
-                if let Some((pos, len)) = &mut self.main.video {
+                if let Some((pos, Some(len))) = &mut self.main.video {
                     *pos = (*pos + 0.1).min(*len);
                 }
                 self.roll += 1;
@@ -384,11 +388,11 @@ mod tests {
     #[test]
     fn a_video_plays_to_its_end_whatever_the_loop_time() {
         let mut s = Show::new(&service(), 0);
-        s.main.video = Some((0.0, 25.0));
+        s.main.video = Some((0.0, Some(25.0)));
         assert_eq!(s.run(24.0), NOWHERE);
         assert_eq!(s.run(1.5), [1]);
         let mut short = Show::new(&service(), 0);
-        short.main.video = Some((0.0, 5.0));
+        short.main.video = Some((0.0, Some(5.0)));
         assert_eq!(short.run(5.5), [1]);
     }
 
@@ -397,24 +401,45 @@ mod tests {
         let mut l = service();
         set(&mut l, 0, "videos", "timer");
         let mut s = Show::new(&l, 0);
-        s.main.video = Some((0.0, 25.0));
+        s.main.video = Some((0.0, Some(25.0)));
         assert_eq!(s.run(10.5), [1]);
     }
 
     #[test]
     fn a_repeating_video_plays_once() {
         let mut s = Show::new(&service(), 0);
-        s.main.video = Some((0.0, 25.0));
+        s.main.video = Some((0.0, Some(25.0)));
         s.run(24.5);
-        s.main.video = Some((0.0, 25.0));
+        s.main.video = Some((0.0, Some(25.0)));
         assert_eq!(s.run(0.6), [1]);
+    }
+
+    #[test]
+    fn a_video_opened_again_is_not_taken_for_a_finished_one() {
+        let mut s = Show::new(&service(), 0);
+        s.main.video = Some((0.0, Some(25.0)));
+        assert_eq!(s.run(5.0), NOWHERE);
+        // Opening it held everything up for longer than a finished video is waited for.
+        s.now += Duration::from_millis(600);
+        s.main.video = Some((0.0, None));
+        assert_eq!(s.run(1.0), NOWHERE);
+        s.main.video = Some((0.0, Some(25.0)));
+        assert_eq!(s.run(24.0), NOWHERE);
+        assert_eq!(s.run(1.5), [1], "it played to its end");
+    }
+
+    #[test]
+    fn a_video_that_never_opens_does_not_stop_the_loop() {
+        let mut s = Show::new(&service(), 0);
+        s.main.video = Some((0.0, None));
+        assert_eq!(s.run(10.5), [1]);
     }
 
     #[test]
     fn a_paused_video_is_waited_for() {
         let mut s = Show::new(&service(), 0);
         for _ in 0..600 {
-            s.main.video = Some((3.0, 25.0));
+            s.main.video = Some((3.0, Some(25.0)));
             assert_eq!(s.run(0.1), NOWHERE);
         }
     }

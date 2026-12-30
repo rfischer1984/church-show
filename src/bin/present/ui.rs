@@ -1628,10 +1628,10 @@ impl Ui {
         self.invalidate(&format!("op:{id}"));
         Ok(out)
     }
-    /// A new service; returns its id.
+    /// A new service in `team`'s library (None: My Library); returns its id. One without a date is always in My Library.
     #[cfg(feature = "native-workspace")]
-    pub(crate) fn native_service_create(&self, name: &str, date: Option<&str>, time: Option<&str>, start: crate::oplist::Start, template: Option<&crate::teams::Template>) -> anyhow::Result<String> {
-        let team = date.and_then(|_| crate::teams::default_team());
+    pub(crate) fn native_service_create(&self, name: &str, date: Option<&str>, time: Option<&str>, start: crate::oplist::Start, template: Option<&crate::teams::Template>, team: Option<String>) -> anyhow::Result<String> {
+        let team = team.filter(|_| date.is_some());
         anyhow::ensure!(template.is_none_or(|selected| team.as_deref() == Some(selected.team_id.as_str())),
             "The selected template belongs to a different Team Library. Reopen New Service.");
         if let Some(team) = team {
@@ -1663,6 +1663,12 @@ impl Ui {
             lists.push(s);
             Ok(id)
         })?;
+        // The list shows the library it went to.
+        if date.is_some() && crate::teams::active_team().is_some()
+            && let Err(error) = crate::teams::set_active_team(None)
+        {
+            eprintln!("Library selection could not be saved: {error:#}");
+        }
         self.playlists_changed();
         Ok(id)
     }

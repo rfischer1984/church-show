@@ -64,6 +64,8 @@ pub struct Settings {
     pub output_at_launch: bool,
     /// Draw slides without their background colors (media and text only).
     pub ignore_backgrounds: bool,
+    /// Keep a service log while presenting (servicelog.rs).
+    pub service_log: bool,
     /// How long the default transition takes, in seconds, when a slide doesn't set its own (0 = cut).
     pub transition: f32,
     /// The default transition (Options… in the Loop bar) for slides that don't set their own.
@@ -145,6 +147,7 @@ impl Default for Settings {
             output_screen: None,
             output_at_launch: false,
             ignore_backgrounds: false,
+            service_log: false,
             transition: 0.5,
             transition_effect: churchshow::render::Transition::Dissolve,
             video_waits: false,

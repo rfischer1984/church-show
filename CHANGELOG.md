@@ -4,6 +4,13 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.91.3 alpha — 2026-12-30
+
+- New: Church Show can keep a service log while you present. It has the slides, black and clear, lanes, warnings, late pictures and memory use, so problems are easier to track down. Turn on "Keep a service log" in Settings, General. Copy there copies the newest log, also while you present, so you can paste it to whoever is helping you. Email addresses, web addresses and PINs are left out. The names of songs, slides and files are in it.
+- New: The New Service window shows which library the service goes to, and you can pick another one there.
+- Fixed an issue where dropping a picture or video onto a video that was playing started it again. In a looping section, it could also cut the video off and move to the next slide.
+- Fixed an issue where clicking a video that was already playing in a looping section could move the screens to another slide.
+
 ## 0.91.2 alpha — 2026-12-30
 
 - Fixed an issue where Church Show could close during a service. It happened when Undo turned a group back into a single picture or video while its first slide was on the screens.

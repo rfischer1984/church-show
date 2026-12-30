@@ -223,6 +223,7 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         // New Service: open it, pick a day (0–14), press Create Service.
         Some(("press", "new-service")) => ws.invoke_new_playlist(),
         Some(("svcday", n)) => ws.invoke_svc_pick_day(n.parse().unwrap_or(0)),
+        Some(("svclib", n)) => ws.invoke_svc_pick_library(n.parse().unwrap_or(0)),
         Some(("svctime", t)) => ws.set_svc_time(t.into()),
         Some(("press", "create-service")) => ws.invoke_add_name_done(),
         Some(("focus", "filter")) => ws.invoke_focus_filter(),
@@ -541,6 +542,7 @@ pub(super) fn run(ui: &Arc<crate::ui::Ui>, ws: &Workspace, proxy: &crate::proxy:
         Some(("acctpw", t)) => ws.global::<SettingsData>().set_acct_in_pw(t.into()),
         Some(("press", "acct-signin")) => ws.global::<SettingsData>().invoke_acct_sign_in(),
         Some(("press", "settings-save")) => ws.global::<SettingsData>().invoke_save(),
+        Some(("press", "copy-service-log")) => ws.global::<SettingsData>().invoke_copy_service_log(),
         Some(("press", "settings-close")) => ws.global::<SettingsData>().invoke_cancel(),
         Some(("press", "settings-saveclose")) => ws.global::<SettingsData>().invoke_save_and_close(),
         Some(("press", "settings-discard")) => ws.global::<SettingsData>().invoke_discard(),

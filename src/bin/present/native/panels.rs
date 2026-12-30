@@ -2592,6 +2592,14 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
     }
     {
         let weak = ws.as_weak();
+        ws.on_svc_pick_library(move |index| {
+            if let Some(ws) = weak.upgrade() {
+                super::templates::pick_service_library(&ws, index, &service_name(&ws));
+            }
+        });
+    }
+    {
+        let weak = ws.as_weak();
         ws.on_svc_pick_day(move |n| {
             let Some(ws) = weak.upgrade() else { return };
             // A name still the old day's suggestion follows the new day.
@@ -2689,6 +2697,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &
                 let made = ui.native_service_create(
                     &new_name, date.as_deref(), time.as_deref(), start,
                     template.as_ref(),
+                    super::templates::service_team(&ws),
                 );
                 match made {
                     Ok(s) => {

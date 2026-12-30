@@ -41,7 +41,7 @@ impl App {
             at: self.index,
             held: self.held(),
             self_timed: self.trivia.as_ref().is_some_and(|t| t.index == self.index),
-            video: self.video_timing().and_then(|(pos, len)| Some((pos, len?))),
+            video: self.video_timing(),
         };
         let Some(run) = &mut self.looping else { return false };
         let clock = chrono::Local::now();

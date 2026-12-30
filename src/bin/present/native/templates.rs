@@ -24,6 +24,8 @@ struct Settings {
 thread_local! {
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
     static SERVICE_CHOICES: RefCell<Vec<Template>> = const { RefCell::new(Vec::new()) };
+    /// New Service's teams, as listed after My Library.
+    static SERVICE_TEAMS: RefCell<Vec<teams::Team>> = const { RefCell::new(Vec::new()) };
 }
 
 fn strings(names: impl Iterator<Item = String>) -> ModelRc<SharedString> {
@@ -339,6 +341,7 @@ pub(super) fn wire(ws: &Workspace) {
 }
 
 pub(super) fn new_service_options(ws: &Workspace, fallback_name: &str) {
+    refresh_service_libraries(ws, true);
     refresh_service_options(ws, fallback_name, true);
     if teams::template_scope().is_some() && ws.get_svc_templates().row_count() == 0 {
         teams::check_soon();
@@ -346,6 +349,7 @@ pub(super) fn new_service_options(ws: &Workspace, fallback_name: &str) {
 }
 
 pub(super) fn service_options_changed(ws: &Workspace, fallback_name: &str) {
+    refresh_service_libraries(ws, false);
     refresh_service_options(ws, fallback_name, false);
 }
 
@@ -367,8 +371,40 @@ fn refreshed_index(current: Option<&Template>, next: &[Template], choose_first: 
         .map_or(0, |index| index as i32 + 1)
 }
 
+/// The team whose library New Service has picked (None: My Library).
+pub(super) fn service_team(ws: &Workspace) -> Option<String> {
+    let index = usize::try_from(ws.get_svc_library_index()).ok()?.checked_sub(1)?;
+    SERVICE_TEAMS.with_borrow(|teams| teams.get(index).map(|team| team.id.clone()))
+}
+
+pub(super) fn pick_service_library(ws: &Workspace, index: i32, fallback_name: &str) {
+    ws.set_svc_library_index(index);
+    // Each team has its own templates.
+    refresh_service_options(ws, fallback_name, true);
+}
+
+/// The libraries a service can go to. It opens on the one new services go to (the account menu's New Services).
+fn refresh_service_libraries(ws: &Workspace, opening: bool) {
+    let picked = if opening { teams::default_team() } else { service_team(ws) };
+    let latest = teams::view().teams;
+    ws.set_svc_library_index(library_index(&latest, picked.as_deref()));
+    if opening || SERVICE_TEAMS.with_borrow(|old| *old != latest) {
+        ws.set_svc_libraries(strings(
+            (!latest.is_empty())
+                .then(|| "My Library".to_owned())
+                .into_iter()
+                .chain(latest.iter().map(|team| team.name.clone())),
+        ));
+        SERVICE_TEAMS.replace(latest);
+    }
+}
+
+fn library_index(teams: &[teams::Team], picked: Option<&str>) -> i32 {
+    teams.iter().position(|team| Some(team.id.as_str()) == picked).map_or(0, |at| at as i32 + 1)
+}
+
 fn refresh_service_options(ws: &Workspace, fallback_name: &str, opening: bool) {
-    let latest = teams::default_team()
+    let latest = service_team(ws)
         .as_deref()
         .and_then(teams::template_directory)
         .map(|directory| directory.templates)
@@ -461,6 +497,15 @@ mod tests {
                 ..TemplateDraft::default()
             },
         }
+    }
+
+    #[test]
+    fn a_new_service_opens_on_the_library_new_services_go_to() {
+        let team = |id: &str| teams::Team { id: id.into(), name: id.into(), lead: false };
+        let teams = [team("music"), team("worship")];
+        assert_eq!(library_index(&teams, None), 0, "My Library");
+        assert_eq!(library_index(&teams, Some("worship")), 2);
+        assert_eq!(library_index(&teams, Some("left")), 0, "a team you're no longer in");
     }
 
     #[test]

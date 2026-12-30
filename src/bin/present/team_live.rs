@@ -657,6 +657,7 @@ impl crate::App {
                             entry.as_ref().is_some_and(|(_, _, item)| pin.matches(item))
                         })
                     });
+                let next = next.map(|next| same_picture(&self.raw_slides, self.index, &fresh, next));
                 // Undo took the live picture or video out of its group: it stays up until another slide is chosen.
                 let undone = next.and_then(|next| self.undone_picture(&fresh, next));
                 // The picture or video that is up is this item's.
@@ -669,7 +670,9 @@ impl crate::App {
                 // Edit made the picture a slide with words: that slide is what's shown now.
                 let got_words = its_media
                     && live.is_some_and(|slide| slide.scene.is_none())
-                    && next.is_some_and(|index| fresh[index].scene.is_some());
+                    && next.is_some_and(|index| fresh[index].scene.as_ref().is_some_and(|scene| !scene.boxes.is_empty()));
+                // Only what's around the live picture or video changed (its item became a group, or got another one).
+                let goes_on = next.filter(|&index| its_media && live.is_some_and(|live| only_picture(live) && only_picture(&fresh[index]) && visual(live) == visual(&fresh[index])));
                 // The live slide got another picture or video (a new background, or its item was replaced), or lost it.
                 let changed_at = next.or_else(|| replaced_in_place(&self.raw_slides, self.index, &fresh));
                 let new_picture = live.zip(changed_at).is_some_and(|(live, index)| {
@@ -678,6 +681,9 @@ impl crate::App {
                 });
                 if let Some(place) = undone {
                     self.keep_undone_picture((title, items, fresh), place);
+                } else if let Some(next) = goes_on {
+                    let shown = (!self.slide_cleared).then_some(next);
+                    self.swap_deck((title, items, fresh), next, shown);
                 } else if new_picture && pin.is_none() && !got_words {
                     let src = self.src.clone();
                     let cleared = self.slide_cleared;
@@ -808,6 +814,21 @@ pub(crate) fn visual(slide: &crate::deck::Slide) -> Option<&Path> {
     slide.media.as_ref().filter(|media| media.kind != churchshow::media::MediaKind::Audio)?.path.as_deref()
 }
 
+/// A picture or video with nothing over it.
+fn only_picture(slide: &crate::deck::Slide) -> bool {
+    visual(slide).is_some() && slide.scene.as_ref().is_none_or(|scene| scene.boxes.is_empty())
+}
+
+/// Where a live picture or video that was an item by itself is, now that its item is a group: `next`, unless
+/// another one was dropped in front of it.
+fn same_picture(old: &[crate::deck::Slide], index: usize, fresh: &[crate::deck::Slide], next: usize) -> usize {
+    let Some(path) = old.get(index).filter(|live| live.scene.is_none()).and_then(visual) else { return next };
+    if visual(&fresh[next]) == Some(path) {
+        return next;
+    }
+    (0..fresh.len()).find(|&i| fresh[i].item == fresh[next].item && visual(&fresh[i]) == Some(path)).unwrap_or(next)
+}
+
 /// Whether what's behind the slide that is up has to change on the screens: `live` is the slide as it went
 /// up, `fresh` the same slide now, `playing` the picture or video up, `words_up` whether its words are up.
 /// A picture put up since (from the Library), or taken down with Clear, is left alone.
@@ -897,6 +918,21 @@ mod tests {
         // Undo of a replaced picture puts the one before it back.
         let replaced = [words, slide(1, "a", "/a.png"), slide(1, "c", "/c.png")];
         assert_eq!(picture_taken_out(&old, 2, &replaced, 2, up("/b.png")), None);
+    }
+
+    #[test]
+    fn a_live_video_goes_on_when_its_item_becomes_a_group() {
+        let one = |path| crate::deck::Slide { scene: None, ..picture_slide(1, "media:one", Some(path)) };
+        let slide = |path: &'static str| crate::deck::Slide { uuid: path.into(), scene: Some(churchshow::scene::Scene::blank()), ..picture_slide(1, "file:group", Some(path)) };
+        let words = picture_slide(0, "file:song", None);
+        let old = [words.clone(), one("/a.mp4")];
+        let after = [words.clone(), slide("/a.mp4"), slide("/b.mp4")];
+        let before = [words.clone(), slide("/b.mp4"), slide("/a.mp4")];
+        assert_eq!(same_picture(&old, 1, &after, 1), 1);
+        assert_eq!(same_picture(&old, 1, &before, 1), 2, "one was dropped in front of it");
+        assert_eq!(same_picture(&old, 1, &[words.clone(), slide("/b.mp4")], 1), 1, "it was replaced");
+        assert_eq!(same_picture(&before, 2, &[words, slide("/a.mp4"), slide("/c.mp4")], 2), 2, "in a group, the slide itself is followed");
+        assert!(only_picture(&old[1]) && only_picture(&after[1]) && !only_picture(&old[0]));
     }
 
     #[test]

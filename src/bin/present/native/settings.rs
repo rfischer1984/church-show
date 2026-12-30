@@ -297,6 +297,7 @@ fn fill(g: &SettingsData, w: &Work) {
     g.set_ndi_error(info["ndi"]["error"].as_str().filter(|e| e.starts_with("NDI was found")).unwrap_or("").into());
     g.set_output_at_launch(d["output_at_launch"].as_bool() == Some(true));
     g.set_ignore_backgrounds(d["ignore_backgrounds"].as_bool() == Some(true));
+    g.set_service_log(d["service_log"].as_bool() == Some(true));
     // Audio
     g.set_volume(d["volume"].as_i64().unwrap_or(100) as i32);
     // Network
@@ -363,6 +364,22 @@ fn assistant_setup(app: &str, exe: &str) -> String {
 pub(super) fn wire(ui: &Ui, ws: &Workspace, _mail: &Arc<Mailbox>) {
     {
         let weak = ws.as_weak();
+        ws.global::<SettingsData>().on_copy_service_log(move || {
+            let Some(ws) = weak.upgrade() else { return };
+            let said = |text: &str| ws.global::<SettingsData>().set_service_log_said(text.into());
+            let copied = match crate::servicelog::newest() {
+                Ok(Some(text)) => super::scripture::copy_to_clipboard(&text),
+                Ok(None) => return said("There's no service log yet. Church Show writes one while you present with this turned on."),
+                Err(e) => Err(e),
+            };
+            said(&match copied {
+                Ok(()) => format!("Copied at {}. Paste it into a message.", chrono::Local::now().format("%-I:%M:%S %p")),
+                Err(e) => format!("The service log couldn't be copied ({e}). It's also a file: choose Show Log Files in the menu under your profile picture."),
+            });
+        });
+    }
+    {
+        let weak = ws.as_weak();
         ws.global::<SettingsData>().on_assistant_copy(move |app| {
             let copied = super::scripture::copy_to_clipboard(&assistant_setup(&app, &assistant_helper()));
             if let Some(ws) = weak.upgrade() {
@@ -410,6 +427,7 @@ pub(super) fn wire(ui: &Ui, ws: &Workspace, _mail: &Arc<Mailbox>) {
             g.set_dirty(false);
             g.set_just_saved(false);
             g.set_ask_close(false);
+            g.set_service_log_said("".into());
             g.set_note("".into());
             g.set_confirm("".into());
             g.set_peer_addr("".into());

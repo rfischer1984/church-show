@@ -282,6 +282,10 @@ export global SettingsData {
     in-out property <string> ndi-error;
     in-out property <bool> output-at-launch;
     in-out property <bool> ignore-backgrounds;
+    in-out property <bool> service-log;
+    callback copy-service-log();
+    /// What Copy did, shown beside it.
+    in-out property <string> service-log-said;
 
     // Audio
     in-out property <int> volume;
@@ -815,6 +819,11 @@ export component SettingsPanel inherits CloseKeys {
                             Group { text: "Ready to present?"; }
                             Box {
                                 Row { first: true; label: "Check the service automatically"; help: "Checks the open service in the background and before Present turns the screens on. Off: only when you click Check."; Switch { on: SettingsData.auto-check; toggled(v) => { SettingsData.change("check_automatically", v ? "true" : "false"); } } }
+                            }
+                            Group { text: "Service log"; }
+                            Box {
+                                Row { first: true; label: "Keep a service log"; help: "Writes down what the screens do while you present, so problems are easier to find. Email addresses, web addresses and PINs are left out."; Switch { on: SettingsData.service-log; toggled(v) => { SettingsData.change("service_log", v ? "true" : "false"); } } }
+                                Row { label: "Newest log"; help: SettingsData.service-log-said != "" ? SettingsData.service-log-said : "Copy it and paste it to whoever is helping you. You can do this while presenting."; Btn { icon: "content_copy"; label: "Copy"; clicked => { SettingsData.copy-service-log(); } } }
                             }
                             if SettingsData.listen-feature: Group { text: "Listen"; }
                             if SettingsData.listen-feature: Box {

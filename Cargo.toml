@@ -1,6 +1,6 @@
 [package]
 name = "churchshow"
-version = "0.91.2"
+version = "0.91.3"
 edition = "2024"
 description = "Presentation software for churches and events"
 license = "GPL-3.0-or-later"
@@ -54,8 +54,9 @@ native-workspace = ["dep:slint", "dep:slint-build", "dep:arboard", "dep:i-slint-
 sandbox = []
 
 [target.'cfg(windows)'.dependencies]
-# The sync sign-in, kept in Windows Credential Manager; free disk space; the Windows version (registry) for the sync server.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+# The sync sign-in, kept in Windows Credential Manager; free disk space; the Windows version (registry) for the sync server;
+# the memory in use for the service log.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading"] }
 # Video playback (Media Foundation) and thumbnails on Windows; same version wry already uses.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
