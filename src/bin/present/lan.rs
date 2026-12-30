@@ -4,6 +4,9 @@
 //! small UDP broadcast every few seconds and listens for others' announcements.
 //! Nothing but the computer's name, an install id and the app version is sent.
 //!
+//! Sync servers announce themselves on the same port (`localserver`). Those are heard even when
+//! sharing is off: listening sends nothing.
+//!
 //! Broadcasts don't cross into another network (a VLAN or subnet). Computers
 //! there can be added by address (Settings → Network): the hello is sent straight
 //! to them as well, asking for one back, so each shows up on the other's list.
@@ -58,6 +61,18 @@ pub struct Lan {
     remote: Mutex<Option<u16>>,
     /// Computers added by address (IP or name, optionally ":port").
     manual: Mutex<Vec<String>>,
+    /// The sync servers on this network.
+    pub servers: Arc<crate::localserver::Listening>,
+}
+
+/// Where announcements arrive. Test copies (the `sandbox` build feature) can use another port on this computer
+/// only, because the installed Church Show may be open.
+fn listen_on() -> SocketAddr {
+    let test = if cfg!(feature = "sandbox") { std::env::var("OPENPRESENTER_TEST_LAN_PORT").ok() } else { None };
+    match test.and_then(|p| p.parse().ok()) {
+        Some(port) => (Ipv4Addr::LOCALHOST, port).into(),
+        None => (Ipv4Addr::UNSPECIFIED, PORT).into(),
+    }
 }
 
 /// A stable id for this install (so a computer isn't listed twice after a restart).
@@ -97,8 +112,9 @@ impl Lan {
             problem: Mutex::new(None),
             remote: Mutex::new(None),
             manual: Mutex::new(Vec::new()),
+            servers: Default::default(),
         });
-        match UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT))) {
+        match UdpSocket::bind(listen_on()) {
             Ok(sock) => {
                 let _ = sock.set_broadcast(true);
                 let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
@@ -200,7 +216,7 @@ impl Lan {
         let mut buf = [0u8; 2048];
         loop {
             let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
-            if !self.enabled.load(Ordering::SeqCst) {
+            if self.servers.packet(&buf[..n], from) || !self.enabled.load(Ordering::SeqCst) {
                 continue;
             }
             let Ok(h) = serde_json::from_slice::<Hello>(&buf[..n]) else { continue };

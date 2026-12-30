@@ -411,6 +411,12 @@ impl Library {
         Ok(())
     }
 
+    /// The names of the settings that start with this.
+    pub fn prefs_starting(&self, with: &str) -> Result<Vec<String>> {
+        let mut st = self.db.prepare("SELECT key FROM prefs WHERE substr(key, 1, length(?1)) = ?1")?;
+        Ok(st.query_map(params![with], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     // ------------------------------------------------------------------ media
 
     /// Copies a picture, video or audio file into the library (once: the same

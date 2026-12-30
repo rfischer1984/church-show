@@ -149,7 +149,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key><string>Listen hears the microphone or input you pick in Settings → Listen. The sound stays on this Mac.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Listen hears what this Mac plays when you pick Computer sound in Settings → Listen. The sound stays on this Mac.</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Church Show's phone remote and stage display are served to devices on your local network.</string>
+  <string>Church Show finds your church's sync server on your local network, and serves the phone remote and stage display to devices on it.</string>
   <key>NSHumanReadableCopyright</key><string>Church Show</string>
 </dict>
 </plist>

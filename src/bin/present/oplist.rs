@@ -1258,8 +1258,15 @@ pub fn new_service_with_sections(
 
 // ------------------------------------------------------------------ storage
 
+#[cfg(not(test))]
 fn path() -> PathBuf {
     churchshow::platform::app_dir().join("playlists.json")
+}
+
+/// Tests never read or write the real services.
+#[cfg(test)]
+fn path() -> PathBuf {
+    std::env::temp_dir().join(format!("church-show-test-playlists-{}.json", std::process::id()))
 }
 
 /// Church Show 0.30 to 0.32 kept a service's day in its name too ("Sunday (2026-12-06)"),

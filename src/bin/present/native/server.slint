@@ -1,8 +1,9 @@
-// Adding a sync server: its address, then signing in. Opens by itself on a computer without a server
+// Adding a sync server: one on this network or an address, the Server Code if it's new here, then signing in. Opens by itself on a computer without a server
 // (until Don't remind me is ticked), and from Settings → Account. Filled in by server.rs.
 
 import { Theme, Icon, Btn, CloseKeys } from "theme.slint";
-import { Field, SettingsData, ServerSetup } from "settings.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Field, SettingsData, ServerSetup, NearbyServer } from "settings.slint";
 
 component Labelled inherits VerticalLayout {
     in property <string> label;
@@ -11,10 +12,103 @@ component Labelled inherits VerticalLayout {
     @children
 }
 
+// A button the Tab key reaches: Return or Space presses it.
+component KeyBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> ghost: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    // The Tab key came to it.
+    in property <bool> chosen;
+    callback clicked();
+    callback focused();
+    init => { if (root.chosen) { keys.focus(); } }
+    changed chosen => { if (root.chosen) { keys.focus(); } }
+    height: 34px;
+    min-width: face.min-width;
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    face := Btn { width: 100%; height: 100%; label: root.label; ghost: root.ghost; primary: root.primary; enabled: root.enabled; clicked => { root.clicked(); } }
+    Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: Theme.radius-small + 3px; border-width: keys.has-focus ? 2px : 0px; border-color: Theme.accent2; }
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.enabled;
+        changed has-focus => { if (self.has-focus) { root.focused(); } }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+// A server in the list: click it, or Tab to it and press Return.
+component ServerRow inherits Rectangle {
+    in property <NearbyServer> server;
+    in property <bool> enabled: true;
+    // The Tab key came to it.
+    in property <bool> chosen;
+    callback clicked();
+    callback focused();
+    changed chosen => { if (root.chosen) { keys.focus(); } }
+    height: 50px;
+    border-radius: Theme.radius-small;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent2 : Theme.line;
+    background: touch.has-hover && root.enabled ? Theme.raised-hover : Theme.raised;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.server.title + ", " + root.server.address;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 11px;
+        Icon { name: "dns"; font-size: 20px; color: Theme.accent2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.server.title; font-size: 13.5px; font-weight: 700; color: Theme.text; overflow: elide; }
+            Text { text: root.server.address; font-size: 12px; color: Theme.dim; overflow: elide; }
+        }
+        Icon { name: "chevron_right"; font-size: 20px; color: Theme.faint; }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.enabled;
+        changed has-focus => { if (self.has-focus) { root.focused(); } }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
 export component ServerSetupPanel inherits CloseKeys {
     background: (Theme.brenton ? #050a12b3 : #09090db3);
     close => { ServerSetup.close(); }
     TouchArea { }
+    // The Tab key stays in this window. Which place it's at: the box (or the safe button) is 0.
+    property <int> place: 0;
+    property <int> places: ServerSetup.step == 0 ? 1 + ServerSetup.nearby.length : 2;
+    property <int> step: ServerSetup.step;
+    changed step => { root.place = 0; }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if (e.text == Key.Tab) { root.place = root.place + 1 >= root.places ? 0 : root.place + 1; return accept; }
+            if (e.text == Key.Backtab) { root.place = root.place <= 0 ? root.places - 1 : root.place - 1; return accept; }
+            reject
+        }
     Rectangle {
         width: min(460px, parent.width * 0.92);
         height: col.preferred-height;
@@ -34,24 +128,61 @@ export component ServerSetupPanel inherits CloseKeys {
                 spacing: 14px;
                 HorizontalLayout {
                     spacing: 12px;
-                    Icon { name: ServerSetup.step == 0 ? "cloud_sync" : "person"; font-size: 26px; color: Theme.accent2; }
-                    Text { text: ServerSetup.step == 0 ? "Add your sync server" : "Sign in"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    Icon { name: ServerSetup.step == 0 ? "cloud_sync" : ServerSetup.step == 1 ? "person" : "verified_user"; font-size: 26px; color: Theme.accent2; }
+                    Text { text: ServerSetup.step == 0 ? (ServerSetup.same-server ? "Add the server's local address" : "Add your sync server") : ServerSetup.step == 1 ? "Sign in" : "Compare the Server Code"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
                 }
                 Text {
-                    text: ServerSetup.step == 0 ? "A sync server keeps your services, songs and media the same on every computer you use. Church Show also works without one." : "Use your account on " + SettingsData.acct-server + ". If you don't have one, ask the person who runs the server.";
+                    text: ServerSetup.step == 2 ? "A server answered at " + ServerSetup.check-address + ". To be sure it's yours, compare this code with the Server Code on the server's admin page, in Settings under Local Connections. Church Show asks once." : ServerSetup.step == 0 && ServerSetup.same-server ? "Church Show uses this address when the server is in reach there, and keeps your sign-in." : ServerSetup.step == 0 ? "A sync server keeps your services, songs and media the same on every computer you use. Church Show also works without one." : "Use your account on " + SettingsData.acct-address + ". If you don't have one, ask the person who runs the server.";
                     color: Theme.dim;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
+                if ServerSetup.step == 0 && ServerSetup.nearby.length > 0: Labelled {
+                    label: "On your network";
+                    list := ScrollView {
+                        // The Tab key came to a server that's scrolled out of view.
+                        function reveal(i: int) {
+                            if (i * 56px < -self.content-y) { self.content-y = -i * 56px; }
+                            if (i * 56px + 50px > self.visible-height - self.content-y) { self.content-y = self.visible-height - i * 56px - 50px; }
+                        }
+                        // Three and a bit (two in a small window), so a longer list shows that it goes on.
+                        height: min(ServerSetup.nearby.length * 56px - 6px, root.height < 640px ? 134px : 190px);
+                        VerticalLayout {
+                            padding-right: ServerSetup.nearby.length > 3 ? 14px : 0px;
+                            spacing: 6px;
+                            alignment: start;
+                            for s[i] in ServerSetup.nearby: ServerRow { server: s; chosen: root.place == i + 1; focused => { root.place = i + 1; list.reveal(i); } enabled: !SettingsData.acct-working; clicked => { ServerSetup.pick(s.key); } }
+                        }
+                    }
+                }
+                // Anybody can give a server any name, so it's never part of a sentence.
+                if ServerSetup.step == 2: HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Its name:"; font-size: 13px; color: Theme.dim; }
+                    Text { text: ServerSetup.check-title; font-size: 13px; font-weight: 700; color: Theme.text; horizontal-stretch: 1; overflow: elide; }
+                }
+                if ServerSetup.step == 2: Rectangle {
+                    height: 64px;
+                    border-radius: Theme.radius;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.line2;
+                    accessible-role: text;
+                    accessible-label: "Server Code: " + ServerSetup.check-code;
+                    Text { text: ServerSetup.check-code; font-size: 25px; font-weight: 700; letter-spacing: 2px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                }
                 if ServerSetup.step == 0: Labelled {
-                    label: "Server address";
+                    label: ServerSetup.nearby.length > 0 ? "Or type a server's address" : "Server address";
                     af := Field {
                         height: 38px;
                         value: ServerSetup.address;
-                        placeholder: "sync.example.org";
+                        placeholder: ServerSetup.same-server ? "192.168.1.20" : "sync.example.org or 192.168.1.20";
                         done(t) => { ServerSetup.address = t; }
                         accepted(t) => { ServerSetup.address = t; ServerSetup.connect(); }
+                        property <bool> chosen: root.place == 0;
                         init => { self.focus-input(); }
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 0; } }
                     }
                 }
                 if ServerSetup.step == 1: Labelled {
@@ -60,7 +191,10 @@ export component ServerSetupPanel inherits CloseKeys {
                         height: 38px;
                         value: SettingsData.acct-in-email;
                         done(t) => { SettingsData.acct-in-email = t; }
+                        property <bool> chosen: root.place == 0;
                         init => { self.focus-input(); }
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 0; } }
                     }
                 }
                 if ServerSetup.step == 1: Labelled {
@@ -71,6 +205,9 @@ export component ServerSetupPanel inherits CloseKeys {
                         value: SettingsData.acct-in-pw;
                         done(t) => { SettingsData.acct-in-pw = t; }
                         accepted(t) => { SettingsData.acct-in-pw = t; SettingsData.acct-sign-in(); }
+                        property <bool> chosen: root.place == 1;
+                        changed chosen => { if (self.chosen) { self.focus-input(); } }
+                        changed focused => { if (self.focused) { root.place = 1; } }
                     }
                 }
                 if SettingsData.acct-busy != "" || SettingsData.acct-error != "": Text {
@@ -113,10 +250,13 @@ export component ServerSetupPanel inherits CloseKeys {
                         clicked => { ServerSetup.dont-remind = !ServerSetup.dont-remind; }
                     }
                 }
-                if ServerSetup.step == 1: Btn { height: 34px; ghost: true; label: "Back"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.step = 0; } }
+                if ServerSetup.step == 1: Btn { height: 34px; ghost: true; label: "Back"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.back(); } }
                 Rectangle { horizontal-stretch: 1; }
-                Btn { height: 34px; ghost: true; label: ServerSetup.from-settings ? "Cancel" : ServerSetup.step == 0 ? "Skip" : "Sign In Later"; clicked => { ServerSetup.close(); } }
-                Btn {
+                // Return gives the safe answer until Tab goes to the other one.
+                if ServerSetup.step == 2: KeyBtn { ghost: true; label: "Don't Connect"; chosen: root.place == 0; focused => { root.place = 0; } clicked => { ServerSetup.back(); } }
+                if ServerSetup.step == 2: KeyBtn { primary: true; label: "The Codes Match"; enabled: !SettingsData.acct-working; chosen: root.place == 1; focused => { root.place = 1; } clicked => { ServerSetup.code-matches(); } }
+                if ServerSetup.step != 2: Btn { height: 34px; ghost: true; label: ServerSetup.from-settings ? "Cancel" : ServerSetup.step == 0 ? "Skip" : "Sign In Later"; clicked => { ServerSetup.close(); } }
+                if ServerSetup.step != 2: Btn {
                     height: 34px;
                     primary: true;
                     label: ServerSetup.step == 0 ? "Connect" : "Sign In";
@@ -125,5 +265,6 @@ export component ServerSetupPanel inherits CloseKeys {
                 }
             }
         }
+    }
     }
 }

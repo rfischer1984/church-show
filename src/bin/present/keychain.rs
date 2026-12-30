@@ -1,6 +1,9 @@
 //! The sign-in token, kept in the system's password store (macOS Keychain, Windows
 //! Credential Manager), never in a settings file.
 
+use crate::syncserver::ServerName;
+
+#[cfg(all(not(test), any(target_os = "macos", windows)))]
 const SERVICE: &str = "Church Show sync";
 
 /// Where sign-ins are kept.
@@ -43,7 +46,9 @@ fn test_set(f: &std::path::Path, account: &str, secret: Option<&str>) {
     let _ = std::fs::write(f, v.to_string());
 }
 
-pub fn get(account: &str) -> Option<String> {
+/// The sign-in saved for this server. The server's name is the account name.
+pub fn get(server: &ServerName) -> Option<String> {
+    let account = &server.saved();
     match place() {
         Place::System => store::get(account),
         Place::File(f) => test_get(&f, account),
@@ -51,7 +56,8 @@ pub fn get(account: &str) -> Option<String> {
     }
 }
 
-pub fn set(account: &str, secret: &str) -> Result<(), String> {
+pub fn set(server: &ServerName, secret: &str) -> Result<(), String> {
+    let account = &server.saved();
     match place() {
         Place::System => store::set(account, secret),
         Place::File(f) => {
@@ -62,7 +68,8 @@ pub fn set(account: &str, secret: &str) -> Result<(), String> {
     }
 }
 
-pub fn delete(account: &str) {
+pub fn delete(server: &ServerName) {
+    let account = &server.saved();
     match place() {
         Place::System => store::delete(account),
         Place::File(f) => test_set(&f, account, None),
@@ -70,7 +77,29 @@ pub fn delete(account: &str) {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Tests never touch the real sign-ins.
+#[cfg(test)]
+mod store {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static KEPT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    pub fn get(account: &str) -> Option<String> {
+        KEPT.lock().unwrap().as_ref()?.get(account).cloned()
+    }
+
+    pub fn set(account: &str, secret: &str) -> Result<(), String> {
+        KEPT.lock().unwrap().get_or_insert_default().insert(account.into(), secret.into());
+        Ok(())
+    }
+
+    pub fn delete(account: &str) {
+        KEPT.lock().unwrap().get_or_insert_default().remove(account);
+    }
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
 mod store {
     use super::SERVICE;
 
@@ -87,7 +116,7 @@ mod store {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(not(test), windows))]
 mod store {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
@@ -153,7 +182,7 @@ mod store {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(test, target_os = "macos", windows)))]
 mod store {
     pub fn get(_account: &str) -> Option<String> {
         None

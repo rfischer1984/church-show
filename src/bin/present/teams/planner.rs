@@ -178,9 +178,8 @@ fn send(
         .token
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Sign in to use Church Show Planner."))?;
-    Ok(client.http(Duration::from_secs(5))
+    Ok(client.start(method, path, Duration::from_secs(5))
         .map_err(anyhow::Error::msg)?
-        .request(method, format!("{}{path}", client.server))
         .bearer_auth(token)
         .json(body)
         .send()?)

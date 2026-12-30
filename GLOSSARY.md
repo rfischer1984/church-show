@@ -53,6 +53,18 @@ _Avoid_: Excerpt, linked slides
 **Sync server**:
 The server a church runs for accounts, syncing and teams. The project is Church Show Sync. Some messages in the app and some of the code still call it SuiteSpot, its earlier name.
 
+**Local Connection**:
+An encrypted connection between a computer and the server on the same network, without a web address.
+_Avoid_: LAN mode, direct connection
+
+**Server Code**:
+A short code that shows a computer is talking to the right server. It stays the same for the life of the server.
+_Avoid_: Fingerprint, PIN
+
+**Web Address**:
+The address a server has on the internet, starting with https://.
+_Avoid_: Public URL, domain
+
 **Team**:
 A group of people who plan and run services together, such as a worship team or a youth team. A server can hold several teams, set up by an Admin on the server.
 _Avoid_: Group, organization

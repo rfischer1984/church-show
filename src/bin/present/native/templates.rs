@@ -8,7 +8,7 @@ use crate::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 
-type Scope = (String, String, String);
+type Scope = (crate::syncserver::ServerName, String, String);
 
 #[derive(Default)]
 struct Settings {

@@ -4,6 +4,20 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.91.0 alpha — 2026-12-29
+
+- New: Church Show finds sync servers on your network. Settings → Account → Add Server… lists them by name, and you can also type a server's local address. This needs Church Show Sync 0.26.0a or newer with Local Connections turned on.
+- New: The first time a computer connects to a server on your network, Church Show shows a code. Compare it with the Server Code on the server's admin page. Nothing about you is sent until you say the codes match.
+- New: A computer that is signed in uses the server's local address when it's in reach, and the web address everywhere else. You don't sign in again, and nothing is downloaded twice.
+- New: Settings → Account says how you're connected: On your network, Over the internet or Not in reach right now.
+- New: Settings → Account → Local Address… takes a server's new local address while you stay signed in, for a server that isn't in the list.
+- Improved: If a server you added on your network has another key than the one you confirmed, Church Show stops using it there and tells you. After you set up a server again from a backup, remove it in Settings → Account and add it again with its new code.
+- Improved: Church Show uses an address that a server gives it only after the server proves that the address is its own.
+- Improved: If a server can't be used on your network yet, Settings → Account says what its admin has to save.
+- Fixed an issue where things from one sync server didn't go to another after you switched between two servers. After a switch, Church Show compares everything again. Files that are already here aren't downloaded again.
+- Fixed an issue for people who build Church Show: running its tests saved your own services file again.
+- You can go back to 0.90.7. A computer that first signed in over your network then shows no server until you update again. Its library stays.
+
 ## 0.90.7 alpha — 2026-12-28
 
 - Fixed an issue where Undo and the arrow keys stopped working after you moved the slide size slider, until you clicked somewhere else. The size slider in Multiview had the same problem.

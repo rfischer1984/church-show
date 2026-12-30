@@ -3,6 +3,7 @@
 use super::menus::{self, Then, Ui};
 use super::{State, TeamAvatar, TeamPanelRow, TeamsData, Workspace};
 use crate::proxy::Proxy;
+use crate::syncserver::ServerName;
 use crate::teams::{self, Command, Comment, Comments, Member, Permission, Reply};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -48,7 +49,7 @@ enum Panel {
 
 #[derive(Default)]
 struct PanelState {
-    account_scope: Option<(String, String)>,
+    account_scope: Option<(ServerName, String)>,
     sync_error: Option<String>,
     libraries: Vec<teams::Team>,
     panel: Option<Panel>,
@@ -1119,10 +1120,10 @@ fn relative_time(seconds: i64, now: i64) -> String {
     }
 }
 
-fn account_scope(ui: &Ui) -> Option<(String, String)> {
+fn account_scope(ui: &Ui) -> Option<(ServerName, String)> {
     let account = ui.account.view();
     (account.signed_in && account.busy != Some(crate::account::Job::SigningOut))
-        .then_some((account.server, account.me.user.id))
+        .then_some((account.server?, account.me.user.id))
 }
 
 /// Called from the workspace event loop, including when the current service changes.

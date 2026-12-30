@@ -85,7 +85,7 @@ Church Show loads at run time. The packaging scripts in `tools/` bundle it from 
 
 Church Show works on one computer with no account and no server. To sync libraries between computers or use Team
 Libraries, run [Church Show Sync](https://github.com/rfischer1984/church-show-sync) on a server of your own. Church Show
-asks for the server's address when it first opens, and you can skip that step. To add, change or remove the server later,
+lists the servers on your network when it first opens. You can pick one, type an address or skip that step. To add, change or remove the server later,
 go to Settings → Account. No build includes a server address.
 
 Automatic updates come only in official builds. A build from this repository doesn't check for updates. Get

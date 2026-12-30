@@ -19,7 +19,7 @@ pub use templates::{
 };
 pub use wire::{Command, Comment, Comments, Member, Permission, Reply, Team};
 
-use crate::{account::Account, oplist::List, sync_client::Client};
+use crate::{account::Account, oplist::List, sync_client::Client, syncserver::ServerName};
 use anyhow::{Context, Result, ensure};
 use cache::Workspace;
 use churchshow::doc::{self, Doc};
@@ -66,7 +66,7 @@ pub struct Capabilities {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Session {
-    server: String,
+    server: ServerName,
     fingerprint: String,
 }
 
@@ -74,8 +74,8 @@ impl Session {
     fn for_client(client: &Client) -> Option<Self> {
         let token = client.token.as_ref()?;
         Some(Self {
-            server: client.server.clone(),
-            fingerprint: assets::sha(&serde_json::to_vec(&(&client.server, token)).ok()?),
+            server: client.name().clone(),
+            fingerprint: assets::sha(&serde_json::to_vec(&(client.name(), token)).ok()?),
         })
     }
 
@@ -308,7 +308,7 @@ pub fn template_directory(team: &str) -> Option<TemplateDirectory> {
     .flatten()
 }
 
-pub fn template_scope() -> Option<(String, String, String)> {
+pub fn template_scope() -> Option<(ServerName, String, String)> {
     current(|_, workspace| {
         let scope = &workspace.scope;
         (
@@ -640,4 +640,17 @@ pub fn execute(command: Command) -> Result<Reply> {
     receive
         .recv()
         .context("Team Library sync is unavailable.")?
+}
+
+/// For tests: every kind of team request fails before the server gets anything.
+#[cfg(test)]
+pub fn sends_nothing_to(client: &Client) -> bool {
+    let file = std::env::temp_dir().join(format!("church-show-team-{}", churchshow::doc::new_id()));
+    std::fs::write(&file, "x").unwrap();
+    let failed = wire::may_attach(client, "abc").is_err()
+        && wire::claim_upload(client, &file, "abc").is_err()
+        && wire::directory(client).is_err()
+        && wire::write_request::<serde_json::Value>(client, reqwest::Method::POST, "/v1/teams/a/services", None).is_err();
+    let _ = std::fs::remove_file(&file);
+    failed
 }

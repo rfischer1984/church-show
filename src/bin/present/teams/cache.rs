@@ -57,7 +57,7 @@ pub(super) fn write(path: &Path, value: &impl Serialize) -> Result<()> {
 /// marker's filename contains a digest of the bearer session, and never its token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Scope {
-    pub server: String,
+    pub server: crate::syncserver::ServerName,
     pub user: String,
     pub epoch: String,
 }

@@ -348,7 +348,12 @@ export global SettingsData {
 
     // Account (see account.rs): what's shown, and what the fields hold.
     in property <bool> acct-signed-in;
+    // The server's name, or its address if it has none, and its address.
     in property <string> acct-server;
+    in property <string> acct-address;
+    // How it's reached now, and whether the server on this network has another key.
+    in property <string> acct-via;
+    in property <bool> acct-changed;
     in property <string> acct-name;
     in property <string> acct-email;
     in property <bool> acct-admin;
@@ -449,6 +454,7 @@ component Switch inherits Rectangle {
 // A text field like the workspace's.
 export component Field inherits Rectangle {
     public function focus-input() { input.focus(); }
+    out property <bool> focused: input.has-focus;
     in property <string> value;
     in property <string> placeholder;
     in property <bool> secret: false;
@@ -641,15 +647,29 @@ component Nav inherits Rectangle {
 }
 
 // The Add your sync server window (server.slint shows it, server.rs runs it).
+// A sync server heard on this network.
+export struct NearbyServer { key: string, title: string, address: string }
+
 export global ServerSetup {
     in-out property <bool> open;
-    // 0: the server's address. 1: email and password.
+    // 0: the servers on this network, and an address. 1: email and password. 2: the Server Code.
     in-out property <int> step;
     // Opened from Settings → Account, so there's nothing to skip.
     in-out property <bool> from-settings;
     in-out property <string> address;
     in-out property <bool> dont-remind;
     callback connect();
+    in property <[NearbyServer]> nearby;
+    callback pick(string);
+    // Signed in: this asks for another address of the same server.
+    in-out property <bool> same-server;
+    // The server whose code is compared.
+    in property <string> check-title;
+    in property <string> check-address;
+    in property <string> check-code;
+    callback code-matches();
+    // Back to the address.
+    callback back();
     // Skip, Cancel, Esc, or a click outside.
     callback close();
     // Settings → Account: add a server or change it, and go back to working without one.
@@ -1490,6 +1510,24 @@ export component SettingsPanel inherits CloseKeys {
                                 font-size: 13px;
                                 wrap: word-wrap;
                             }
+                            // The server on this network has another key.
+                            if SettingsData.acct-changed: Rectangle {
+                                border-radius: 13px;
+                                background: #ff697614;
+                                border-width: 1px;
+                                border-color: #ff697655;
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    spacing: 14px;
+                                    Icon { name: "warning"; font-size: 24px; color: Theme.live; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Your server has another key"; font-size: 13.5px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+                                        Text { text: "A server on your network says it's yours, but it isn't the one whose Server Code you confirmed. It can be another computer pretending to be your server, so Church Show doesn't send it anything. If the server was set up again from a backup, sign out, remove the server here and add it again with its new code."; font-size: 13px; color: Theme.dim; wrap: word-wrap; }
+                                    }
+                                }
+                            }
                             // Signed out: sign in.
                             if !SettingsData.acct-signed-in: VerticalLayout {
                                 spacing: 10px;
@@ -1498,7 +1536,7 @@ export component SettingsPanel inherits CloseKeys {
                                     Row {
                                         first: true;
                                         label: "Sync server";
-                                        help: SettingsData.sync-feature ? SettingsData.acct-server : "None. Church Show is working without sync.";
+                                        help: SettingsData.sync-feature ? (SettingsData.acct-server == SettingsData.acct-address ? SettingsData.acct-server : SettingsData.acct-server + " (" + SettingsData.acct-address + ")") : "None. Church Show is working without sync.";
                                         if SettingsData.sync-feature: Btn { height: 32px; ghost: true; label: "Remove"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.remove(); } }
                                         if SettingsData.sync-feature: Btn { height: 32px; label: "Change…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }
                                         if !SettingsData.sync-feature: Btn { height: 32px; primary: true; label: "Add Server…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } }
@@ -1529,7 +1567,7 @@ export component SettingsPanel inherits CloseKeys {
                                         if SettingsData.acct-admin: Pill { text: "ADMIN"; }
                                         Btn { height: 32px; label: "Sign Out"; enabled: !SettingsData.acct-working; clicked => { SettingsData.acct-sign-out(); } }
                                     }
-                                    Row { label: "Sync server"; help: "The server this computer syncs with. To use another one, sign out first."; Text { text: SettingsData.acct-server; color: Theme.dim; font-size: 13px; vertical-alignment: center; } }
+                                    Row { label: "Sync server"; help: SettingsData.acct-via + ". To use another server, sign out first."; Text { max-width: 200px; text: SettingsData.acct-server; color: Theme.dim; font-size: 13px; vertical-alignment: center; overflow: elide; } Btn { height: 32px; ghost: true; label: "Local Address…"; enabled: !SettingsData.acct-working; clicked => { ServerSetup.add(); } } }
                                     Row { label: "Storage"; help: "Files you've synced, and items in folders you own."; Text { text: SettingsData.acct-storage; color: Theme.dim; vertical-alignment: center; } }
                                     Row {
                                         label: "Library sync";

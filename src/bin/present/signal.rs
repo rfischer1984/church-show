@@ -3,6 +3,7 @@
 //! also run every 30 seconds and every day, so a missed signal only means waiting for those.
 
 use crate::sync_client::{Client, Signal, Waited};
+use crate::syncserver::ServerName;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ pub struct Hooks {
     pub library: Box<dyn Fn() + Send>,
     pub teams: Box<dyn Fn() + Send>,
     /// Given the server that has a new version.
-    pub release: Box<dyn Fn(&str) + Send>,
+    pub release: Box<dyn Fn(&ServerName) + Send>,
 }
 
 /// The waiting times (tests use short ones).
@@ -57,7 +58,7 @@ fn run(hooks: Hooks, pace: Pace) {
         let mut checks = Checks::default();
         loop {
             match (hooks.client)() {
-                Some(client) => Listening { hooks: &hooks, pace: &pace, client: &client, checks: &mut checks }.listen(),
+                Some(client) => Listening { hooks: &hooks, pace: &pace, turn: client.turn(), moved: false, client: &client, checks: &mut checks }.listen(),
                 None => std::thread::sleep(pace.look),
             }
         }
@@ -76,6 +77,9 @@ struct Listening<'a> {
     pace: &'a Pace,
     client: &'a Client,
     checks: &'a mut Checks,
+    /// The way to the server when it was last looked at (`Client::turn`), and whether it's new since the last request.
+    turn: u64,
+    moved: bool,
 }
 
 impl Listening<'_> {
@@ -108,6 +112,10 @@ impl Listening<'_> {
                     None
                 }
                 Waited::TooOld => Some(self.pace.too_old),
+                Waited::Moved => {
+                    retry = self.pace.retry;
+                    Some(Duration::ZERO)
+                }
                 Waited::Failed => {
                     let pause = retry;
                     retry = (retry * 2).min(self.pace.slowest);
@@ -121,8 +129,9 @@ impl Listening<'_> {
     }
 
     /// Sends one request and gives its answer. The request has a thread of its own, so signing
-    /// out or changing accounts leaves it behind.
+    /// out, changing accounts or a new way to the server leaves it behind.
     fn ask(&mut self, since: Option<String>) -> Result<Waited, Changed> {
+        self.moved = false;
         let (send, answer) = mpsc::channel();
         let (client, hold) = (self.client.clone(), self.pace.hold);
         let request = move || {
@@ -133,6 +142,8 @@ impl Listening<'_> {
         loop {
             let got = answer.recv_timeout(self.turn(self.pace.look)?);
             match got {
+                // Left behind too: it's held on the way that was used before.
+                Err(_) if self.moved => return Ok(Waited::Moved),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(Waited::Failed),
                 Ok(got) => {
@@ -152,14 +163,23 @@ impl Listening<'_> {
                 return Ok(());
             }
             std::thread::sleep(self.turn(left)?);
+            if self.moved {
+                return Ok(());
+            }
         }
     }
 
     /// Runs the checks that are due, and says how long to wait before the next turn (at most `most`).
     fn turn(&mut self, most: Duration) -> Result<Duration, Changed> {
         self.same_sign_in()?;
+        let turn = self.client.turn();
+        if turn != self.turn {
+            // What failed on the earlier way is tried again at once.
+            (self.turn, self.moved) = (turn, true);
+            (self.checks.library.wanted, self.checks.teams.wanted) = (true, true);
+        }
         let now = Instant::now();
-        self.checks.run_due(self.hooks, self.pace.apart, &self.client.server, now);
+        self.checks.run_due(self.hooks, self.pace.apart, self.client.name(), now);
         let next = self.checks.next(self.pace.apart).map_or(most, |t| t.saturating_duration_since(now));
         Ok(next.min(most).min(self.pace.look))
     }
@@ -220,7 +240,7 @@ impl Checks {
         [self.library.next(apart, now), self.teams.next(apart, now), self.release].into_iter().flatten().min()
     }
 
-    fn run_due(&mut self, hooks: &Hooks, apart: Duration, server: &str, now: Instant) {
+    fn run_due(&mut self, hooks: &Hooks, apart: Duration, server: &ServerName, now: Instant) {
         self.library.run_if_due(apart, now, &*hooks.library);
         self.teams.run_if_due(apart, now, &*hooks.teams);
         if self.release.is_some_and(|t| now >= t) {
@@ -239,6 +259,7 @@ fn random() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::syncserver::SyncServer;
     use std::sync::{Arc, Mutex};
 
     const MS: Duration = Duration::from_millis(1);
@@ -278,7 +299,7 @@ mod tests {
     struct Rig {
         seen: Arc<Seen>,
         client: Arc<Mutex<Option<Client>>>,
-        server: String,
+        server: SyncServer,
     }
 
     /// Listens to a stand-in server that gives these answers in turn, then holds every request.
@@ -313,8 +334,8 @@ mod tests {
                 let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(code));
             }
         });
-        let server = format!("http://{addr}");
-        let client = Arc::new(Mutex::new(Some(Client::new(server.clone(), Some("one".into())))));
+        let server = SyncServer::for_updates(&format!("http://{addr}"));
+        let client = Arc::new(Mutex::new(Some(Client::to(server.clone(), Some("one")))));
         let note = |what: &'static str| {
             let seen = seen.clone();
             move || seen.checks.lock().unwrap().push((Instant::now(), what.into()))
@@ -324,7 +345,7 @@ mod tests {
             client: Box::new(move || c.lock().unwrap().clone()),
             library: Box::new(note("library")),
             teams: Box::new(note("teams")),
-            release: Box::new(move |server| s.checks.lock().unwrap().push((Instant::now(), format!("release {server}")))),
+            release: Box::new(move |server| s.checks.lock().unwrap().push((Instant::now(), format!("release {}", server.saved())))),
         };
         run(hooks, pace);
         Rig { seen, client, server }
@@ -350,13 +371,13 @@ mod tests {
         assert_eq!(asked[1].1, "/v1/wait?seconds=1&since=m+1%26x");
         assert_eq!(asked[2].1, "/v1/wait?seconds=1&since=m2");
         assert_eq!(r.seen.count("library"), 1);
-        assert_eq!(r.seen.count(&format!("release {}", r.server)), 0, "the check at launch covers the first answer");
+        assert_eq!(r.seen.count(&format!("release {}", r.server.name().saved())), 0, "the check at launch covers the first answer");
     }
 
     #[test]
     fn a_release_after_the_first_answer_is_checked_once() {
         let r = rig(vec![Say::News("1", true, true, true), Say::News("2", false, false, true), Say::News("3", false, false, true)]);
-        let what = format!("release {}", r.server);
+        let what = format!("release {}", r.server.name().saved());
         until("a check", || r.seen.count(&what) > 0);
         std::thread::sleep(150 * MS);
         assert!(r.seen.count(&what) <= 2, "two signals never mean more than two checks");
@@ -406,7 +427,7 @@ mod tests {
         until("the ordinary sync is asked to look", || r.seen.count("library") == 1);
         std::thread::sleep(600 * MS);
         assert_eq!(r.seen.asked().len(), 1);
-        *r.client.lock().unwrap() = Some(Client::new(r.server.clone(), Some("two".into())));
+        *r.client.lock().unwrap() = Some(Client::to(r.server.clone(), Some("two")));
         until("listening again", || r.seen.asked().len() >= 2);
         assert_eq!(r.seen.asked()[1].2, "Bearer two");
     }
@@ -427,7 +448,7 @@ mod tests {
         let changed = Instant::now();
         *r.client.lock().unwrap() = None;
         std::thread::sleep(50 * MS);
-        *r.client.lock().unwrap() = Some(Client::new(r.server.clone(), Some("two".into())));
+        *r.client.lock().unwrap() = Some(Client::to(r.server.clone(), Some("two")));
         // The stand-in answers one request at a time, so this one is seen once the late answer is out.
         until("the new sign-in's request", || r.seen.asked().len() == 3);
         assert!(changed.elapsed() < Duration::from_secs(1));
@@ -440,6 +461,29 @@ mod tests {
     #[test]
     fn no_connection_is_not_an_answer() {
         let gone = tiny_http::Server::http("127.0.0.1:0").unwrap().server_addr().to_ip().unwrap();
-        assert_eq!(Client::new(format!("http://{gone}"), Some("t".into())).wait(None, Duration::from_secs(1)), Waited::Failed);
+        assert_eq!(Client::to(SyncServer::for_updates(&format!("http://{gone}")), Some("t")).wait(None, Duration::from_secs(1)), Waited::Failed);
+    }
+
+    /// The server is reached another way: the held request is left behind, with no news missed or told twice.
+    #[test]
+    fn a_new_way_to_the_server_cuts_a_held_request_short() {
+        use crate::syncserver::{Found, LocalName, ServerName, Way};
+        let server = crate::standin::StandIn::new();
+        let local = Way::Local(server.local(), server.key);
+        let used = SyncServer::in_use(ServerName::Local(LocalName { id: server.id.clone(), key: server.key }), Some(local.clone()), false, Arc::default());
+        let route = used.route().clone();
+        let client = Client::to(used, Some("one"));
+        let library = Arc::new(Mutex::new(0));
+        let count = library.clone();
+        run(Hooks { client: Box::new(move || Some(client.clone())), library: Box::new(move || *count.lock().unwrap() += 1), teams: Box::new(|| {}), release: Box::new(|_| {}) }, pace());
+        for (n, (way, asked)) in [(local.clone(), "local"), (Way::Web(server.web()), "web"), (local, "local")].into_iter().enumerate() {
+            let moved = Instant::now();
+            route.found(&route.now(), Found { way: Some(way), ..Default::default() });
+            let held = format!("{asked} GET /v1/wait?seconds=1&since=1");
+            until("a held request", || server.seen().last() == Some(&held) && server.count("since=1") == n + 1);
+            assert!(moved.elapsed() < Duration::from_secs(1), "{:?}", moved.elapsed());
+            until("a check, for what was missed on the way", || *library.lock().unwrap() == n + 1);
+        }
+        assert_eq!(server.seen().iter().filter(|s| !s.contains("since=")).count(), 1, "the marker is kept");
     }
 }

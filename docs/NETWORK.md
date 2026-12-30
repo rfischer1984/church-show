@@ -2,7 +2,8 @@
 
 This is the contract a companion app (for example the Church Show mobile app)
 can rely on. Everything here is off until the operator turns it on in
-**Settings → Remote**.
+**Settings → Remote**, except that Church Show always listens for
+[sync servers](#sync-servers). Listening sends nothing.
 
 ## Settings that control it
 
@@ -47,6 +48,40 @@ Each copy with "Other Church Show computers" on broadcasts this JSON to
 `remote` (the remote-control port) is present when either sharing option is on. `bye: true` is sent
 once when sharing is turned off or the app quits. A computer is considered
 offline 12 seconds after its last announcement.
+
+### Sync servers
+
+A [Church Show Sync](https://github.com/rfischer1984/church-show-sync) server with Local Connections on announces
+itself with a UDP broadcast to port 47810 every 5 seconds:
+
+```json
+{ "app": "ChurchShowSync", "v": 1, "id": "<server ID>", "name": "First Church", "port": 47811 }
+```
+
+`bye: true` is sent once when it stops. Anyone on the network can send announcements, so Church Show uses them only to
+know where to look. While Settings → Account → Add Server… is open, it asks each address an announcement came from for
+`GET /v1/hello`, over TLS 1.3 on that port (47811), and lists the servers that answer. When the operator picks one, it
+shows the Server Code, which it works out from the server's key. After the operator confirms the code, Church Show
+accepts only that key on the local network. A server with another key is another server, even if it gives the same ID.
+
+Church Show trusts a server for one reason that never changes: the web address the operator typed, or the key they
+confirmed. An email and a password go only there. The other way to the same server is an extra that it learns with
+`GET /v1/server`, and uses only while signed in:
+
+- A server added by its web address gives its key and its local addresses. They count only if the server at that web
+  address proves the key: `GET /v1/proof?nonce=…&address=…` returns a signature, made with that key. The server at a
+  local address must then have the key. A key stays until the web address clearly says no: a `404`, another key, or
+  Local Connections turned off. A timeout or a busy server changes nothing.
+- A server added on the local network gives its web address. Each time before Church Show starts to use that address, the
+  server there has to prove the confirmed key in the same way. A proof lasts 6 minutes, and never past the computer's
+  sleep.
+
+The same server added both ways is two servers to Church Show. Each has its own sign-in and downloads.
+
+Church Show makes no first connection to a server on the local network while it's presenting, because a Mac can ask for
+permission then.
+
+If another program uses port 47810, the list stays empty. Typing the server's address still works.
 
 ## Remote-control API (HTTP, JSON)
 

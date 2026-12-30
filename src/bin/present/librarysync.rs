@@ -1375,7 +1375,8 @@ impl Syncer {
         let space = spaces.spaces.iter().find(|s| s.kind == "personal").context("the server didn't list your personal folder")?.id.clone();
         // Where this computer is in the server's changes; a new server, account or
         // restored backup starts over.
-        let key = format!("sync:{}:{space}", client.server);
+        let key = client.name().sync_key(&space);
+        start_over_after_another_server(&lib, &key)?;
         let saved = lib.pref(&key)?.unwrap_or(Value::Null);
         let mut since = saved["since"].as_i64().unwrap_or(0);
         // A kind this version added: changes skipped before it knew them come again (ones
@@ -1399,7 +1400,7 @@ impl Syncer {
         // Pull. A change that can't be put in here stops the pull at it (the push below still runs) and is tried
         // again next pass; one that fails three passes in a row is passed over (and logged), so one bad record
         // never stops syncing for good.
-        let fail_key = format!("sync-fail:{}:{space}", client.server);
+        let fail_key = client.name().sync_fail_key(&space);
         let mut fails: serde_json::Map<String, Value> = lib.pref(&fail_key)?.and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let mut stuck = None;
         'pull: loop {
@@ -1718,6 +1719,247 @@ impl Pass<'_> {
     }
 }
 
+/// The library preference with the server and personal space that were synced last.
+const LAST: &str = "sync-last";
+
+/// What each item was when it last matched is kept once, not for each server. So after another server or
+/// account, everything is compared again: what came from that one goes up here too.
+fn start_over_after_another_server(lib: &Library, key: &str) -> Result<()> {
+    let same = match lib.pref(LAST)?.filter(Value::is_string) {
+        Some(last) => last == key,
+        // Versions before 0.91.0 didn't note it. With only this one, there was no other.
+        None => lib.prefs_starting("sync:")?.iter().all(|k| k == key),
+    };
+    if !same {
+        lib.clear_sync_state()?;
+        lib.set_pref(key, &Value::Null)?;
+    }
+    if lib.pref(LAST)? != Some(key.into()) {
+        lib.set_pref(LAST, &key.into())?;
+    }
+    Ok(())
+}
+
 fn uuid() -> String {
     churchshow::edit::new_uuid()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syncserver::SyncServer;
+    use tiny_http::{Method, Response, Server};
+
+    const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A stand-in server that has nothing new and takes every change. Gives its address and the requests it got.
+    fn stand_in() -> (String, Arc<Mutex<Vec<String>>>) {
+        let http = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", http.server_addr());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut request in http.incoming_requests() {
+                let (method, url) = (request.method().clone(), request.url().to_string());
+                log.lock().unwrap().push(format!("{method} {url}"));
+                let answer = match url.split('?').next().unwrap() {
+                    "/v1/spaces" => json!({ "epoch": "e1", "spaces": [
+                        { "id": "mine", "name": "Mine", "kind": "personal", "role": "owner" },
+                        { "id": "pat", "name": "Pat", "kind": "shared", "role": "viewer" },
+                    ] }),
+                    "/v1/changes" => json!({ "epoch": "e1", "changes": [], "upto": if url.contains("space=mine") { 42 } else { 7 }, "more": false }),
+                    "/v1/push" if method == Method::Post => {
+                        let sent: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                        let done: Vec<Value> = sent["ops"].as_array().unwrap().iter().map(|op| json!({ "op_id": op["op_id"], "status": "ok", "rev": 1, "seq": 1 })).collect();
+                        json!({ "results": done })
+                    }
+                    _ => json!({}),
+                };
+                let _ = request.respond(Response::from_string(answer.to_string()));
+            }
+        });
+        (address, seen)
+    }
+
+    /// Syncing uses the settings folder, so these tests run themselves again with a home folder of their own.
+    /// Gives that folder in the second run, and None in the first, once the second has passed.
+    fn at_home(test: &str) -> Option<PathBuf> {
+        const HOME: &str = "CHURCH_SHOW_TEST_SYNC_HOME";
+        if let Some(home) = std::env::var_os(HOME).map(PathBuf::from) {
+            assert!(churchshow::platform::app_dir().starts_with(&home), "never the real library");
+            std::fs::create_dir_all(churchshow::platform::default_library()).unwrap();
+            return Some(home);
+        }
+        let home = std::env::temp_dir().join(format!("church-show-sync-{}", uuid()));
+        std::fs::create_dir_all(&home).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("librarysync::tests::{test}"), "--nocapture"])
+            .envs([(HOME, &home), ("HOME", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home)])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+        None
+    }
+
+    /// A computer with 0.90.7's saved state carries on where it was, at whatever address the server is reached.
+    #[test]
+    fn a_library_synced_by_0_90_7_carries_on_at_another_address() {
+        if at_home("a_library_synced_by_0_90_7_carries_on_at_another_address").is_none() {
+            return;
+        }
+        let app = churchshow::platform::app_dir();
+
+        // As 0.90.7 left it.
+        let kinds = ["song", "presentation", "playlist", "mediafolder", "bible", "servicesections", "servicelanes", "lanelist", "trivia", "triviagame"];
+        let lib = Library::open_default().unwrap();
+        lib.set_pref("sync:https://sync.example.org:mine", &json!({ "epoch": "e1", "since": 42, "kinds": kinds })).unwrap();
+        let file = app.join("Shared/Files").join(SHA).join("sunrise.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let shared = json!({ "account": "https://sync.example.org|mine", "people": [{ "space": "pat", "name": "Pat", "epoch": "e1", "since": 7,
+            "folders": { "f1": { "name": "Easter", "items": [SHA], "files": { SHA: "sunrise.png" } } } }] });
+        std::fs::write(app.join("Shared/shared.json"), shared.to_string()).unwrap();
+
+        let account = Account::new(None, None, "Laptop".into(), crate::connection::Connection::new(app.join("servers.json"), Default::default(), Default::default()), |_| {}, || {});
+        let sync = Syncer::new(account, || {}, || {}, || {});
+        for _ in 0..2 {
+            let (address, seen) = stand_in();
+            sync.pass(&Client::to(SyncServer::reached_at("https://sync.example.org", address), Some("t")));
+            assert_eq!(sync.status().error, None);
+            let seen = seen.lock().unwrap();
+            let asked: Vec<&String> = seen.iter().filter(|r| r.starts_with("GET ")).collect();
+            assert_eq!(asked, ["GET /v1/spaces", "GET /v1/changes?space=mine&since=42&limit=500", "GET /v1/changes?space=pat&since=7&limit=500"], "nothing starts over or is downloaded");
+        }
+        assert!(file.is_file());
+        assert_eq!(lib.pref("sync:https://sync.example.org:mine").unwrap().unwrap()["since"], 42);
+        assert_eq!(lib.pref("sync-fail:https://sync.example.org:mine").unwrap(), Some(json!({})));
+    }
+
+    /// The way to the server changes in the middle of a sync, first to the internet and then back. Each
+    /// change and file comes once, and nothing goes up twice.
+    #[test]
+    fn a_sync_that_changes_ways_repeats_nothing() {
+        use crate::connection::Connection;
+        use crate::standin::StandIn;
+        use crate::syncserver::Asked;
+        if at_home("a_sync_that_changes_ways_repeats_nothing").is_none() {
+            return;
+        }
+        let server = Arc::new(StandIn::new());
+        let mut shas = Vec::new();
+        for n in 0..6 {
+            let bytes = format!("picture {n}");
+            let sha = hex(Sha256::digest(bytes.as_bytes()).as_slice());
+            server.put("mediafolder", &uuid(), &format!("Folder {n}"), json!({ "name": format!("Folder {n}"), "items": [sha], "files": { &sha: format!("{n}.png") } }), &[(&sha, bytes.as_bytes())]);
+            shas.push(sha);
+        }
+        let connection = Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default(), Default::default());
+        let account = Account::new(None, None, "Laptop".into(), connection, |_| {}, || {});
+        let idle = |a: &Account| while a.view().busy.is_some() { std::thread::sleep(Duration::from_millis(5)) };
+        idle(&account);
+        account.connect(server.web());
+        idle(&account);
+        account.sign_in("me@example.org".into(), "password".into());
+        idle(&account);
+        let on = |way: &str| format!("{:?}", account.view().shown.via) == way;
+        while !on("Network") {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Away during the third page of changes, and back during the second file.
+        let door = Arc::downgrade(&server);
+        let wake = account.connection.wake.clone();
+        server.on_request(move |what| {
+            let server = door.upgrade().unwrap();
+            if what.starts_with("local GET /v1/changes") && server.count("GET /v1/changes") == 3 {
+                server.close_local();
+            } else if what.starts_with("web GET /v1/blobs/") && server.count("web GET /v1/blobs/") == 2 {
+                server.open_local();
+                wake.ask(Asked::Now);
+                // Long enough for the next file to go the new way.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let sync = Syncer::new(account.clone(), || {}, || {}, || {});
+        let start = std::time::Instant::now();
+        loop {
+            sync.pass(&account.staying_client().unwrap());
+            if sync.status().error.is_none() && sync.status().last_ok.is_some() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", sync.status().error);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        sync.pass(&account.staying_client().unwrap());
+        assert_eq!(sync.status().error, None);
+
+        let seen = server.seen();
+        let used = |way: &str, what: &str| seen.iter().any(|s| s.starts_with(way) && s.contains(what));
+        assert!(used("local", "/v1/changes") && used("web", "/v1/changes") && used("web", "/v1/blobs/") && used("local", "/v1/blobs/"), "{seen:?}");
+        for sha in &shas {
+            assert_eq!(server.count(&format!("GET /v1/blobs/{sha}")), 1, "each file comes once: {seen:?}");
+        }
+        for since in 0..6 {
+            let pages = server.count(&format!("since={since}&"));
+            assert_eq!(pages, 1, "each change comes once: {seen:?}");
+        }
+        // This computer's own Media and Audio lists went up. A folder sent back would be a "conflict" copy.
+        let mut folders = server.items("mediafolder");
+        folders.sort();
+        assert_eq!(folders, ["Audio", "Folder 0", "Folder 1", "Folder 2", "Folder 3", "Folder 4", "Folder 5", "Media"]);
+        let pushes = server.count("POST /v1/push");
+        sync.pass(&account.staying_client().unwrap());
+        assert_eq!(server.count("POST /v1/push"), pushes, "nothing is left to send");
+    }
+
+    /// Two servers in turn: what came from the second goes up to the first. And a computer with one server,
+    /// updated from 0.90.7, starts nothing over.
+    #[test]
+    fn after_another_server_everything_is_compared_again() {
+        use crate::connection::Connection;
+        use crate::standin::StandIn;
+        if at_home("after_another_server_everything_is_compared_again").is_none() {
+            return;
+        }
+        let (one, two) = (StandIn::new(), StandIn::new());
+        let put = |server: &StandIn, name: &str| {
+            let sha = hex(Sha256::digest(name.as_bytes()).as_slice());
+            server.put("mediafolder", &uuid(), name, json!({ "name": name, "items": [sha], "files": { &sha: format!("{name}.png") } }), &[(&sha, name.as_bytes())]);
+        };
+        put(&one, "From one");
+        put(&two, "From two");
+        let account = Account::new(None, None, "Laptop".into(), Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default(), Default::default()), |_| {}, || {});
+        let sync = Syncer::new(account, || {}, || {}, || {});
+        let pass = |server: &StandIn| {
+            sync.pass(&Client::to(SyncServer::reached_at(&server.web(), server.web()), None));
+            assert_eq!(sync.status().error, None);
+        };
+        let folders = |server: &StandIn| {
+            let mut all: Vec<String> = server.items("mediafolder").into_iter().filter(|n| n.contains("From")).collect();
+            all.sort();
+            all
+        };
+        pass(&one);
+        pass(&one);
+
+        // As 0.90.7 leaves it: nothing says which server was last.
+        let lib = Library::open_default().unwrap();
+        lib.set_pref(LAST, &Value::Null).unwrap();
+        let (gets, pushes) = (one.count("GET /v1/blobs/"), one.count("POST /v1/push"));
+        assert_eq!(gets, 1);
+        let before = one.seen().len();
+        pass(&one);
+        assert!(one.seen()[before..].iter().all(|s| !s.contains("since=0&")), "{:?}", &one.seen()[before..]);
+        assert_eq!((one.count("GET /v1/blobs/"), one.count("POST /v1/push")), (gets, pushes));
+
+        pass(&two);
+        assert_eq!(folders(&two), ["From one", "From two"]);
+        pass(&one);
+        assert_eq!(folders(&one), ["From one", "From two"], "and no conflict copies");
+        assert_eq!((one.count("GET /v1/blobs/"), two.count("GET /v1/blobs/")), (1, 1), "files that are here aren't downloaded again");
+        let pushes = one.count("POST /v1/push");
+        pass(&one);
+        assert_eq!(one.count("POST /v1/push"), pushes, "nothing is left to send");
+    }
 }
