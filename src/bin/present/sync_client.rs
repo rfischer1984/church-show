@@ -2,7 +2,7 @@
 //! (see suite-sync API.md). `syncserver` knows which server and where it is.
 //! No UI state lives here.
 
-use crate::syncserver::{Request, ServerName, SyncServer, Way};
+use crate::syncserver::{signs_out, Request, ServerName, SyncServer, Way};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -299,14 +299,14 @@ impl Client {
             req = req.json(&b);
         }
         let res = req.send().map_err(|e| self.server.offline(&e))?;
-        let code = res.status().as_u16();
+        let (code, out) = (res.status().as_u16(), signs_out(&res));
         if res.status().is_success() {
             let text = res.text().map_err(|e| self.server.offline(&e))?;
             // Some answers have no body (204); they read as JSON null.
             return serde_json::from_str(if text.is_empty() { "null" } else { &text }).map_err(|_| Refused::Other("The server's answer wasn't understood. Church Show may need an update.".into()));
         }
         let msg = res.json::<ErrorBody>().map(|e| e.error).unwrap_or_else(|_| not_ours(code));
-        Err(if code == 401 && self.token.is_some() { Refused::SignedOut(msg) } else { Refused::Other(msg) })
+        Err(if out && self.token.is_some() { Refused::SignedOut(msg) } else { Refused::Other(msg) })
     }
 
     /// How often the way to the server has changed. A request that's held can be on the earlier way.
@@ -344,7 +344,7 @@ impl Client {
     /// Checks that a Church Show sync server answers at this address.
     pub fn hello(&self) -> Result<(), Refused> {
         let res = self.start(Method::GET, "/health", Duration::from_secs(20))?.send().map_err(|e| match e.is_connect() {
-            true => format!("Church Show couldn't reach {}. Check the address and the internet connection.", self.name().saved()),
+            true => format!("Church Show couldn't reach {}. Check the address and the internet connection.", self.server.address()),
             false => self.server.offline(&e),
         })?;
         let code = res.status().as_u16();
@@ -353,7 +353,7 @@ impl Client {
         match code {
             200 if ours => Ok(()),
             408 | 429 | 500.. => Err(not_ours(code).into()),
-            _ => Err(format!("There's no Church Show sync server at {}. Check the address with the person who runs the server.", self.name().saved()).into()),
+            _ => Err(format!("There's no Church Show sync server at {}. Check the address with the person who runs the server.", self.server.address()).into()),
         }
     }
 
@@ -433,12 +433,12 @@ impl Client {
         if res.status().is_success() {
             return Ok(());
         }
-        let code = res.status().as_u16();
+        let (code, out) = (res.status().as_u16(), signs_out(&res));
         let msg = match res.json::<ErrorBody>() {
             Ok(e) => e.error,
             Err(_) => not_ours(code),
         };
-        Err(if code == 401 { Refused::SignedOut(msg) } else { Refused::Other(msg) })
+        Err(if out { Refused::SignedOut(msg) } else { Refused::Other(msg) })
     }
 
     /// Downloads a file by its SHA-256 into `dest`, checking the bytes match.
@@ -449,10 +449,10 @@ impl Client {
         use std::io::{Read, Write};
         let blob = format!("/v1/blobs/{sha256}");
         let mut res = self.start(Method::GET, &blob, Duration::from_secs(30 * 60))?.bearer_auth(self.token.as_deref().unwrap_or_default()).send().map_err(|e| self.server.offline(&e))?;
-        let code = res.status().as_u16();
+        let (code, out) = (res.status().as_u16(), signs_out(&res));
         if !res.status().is_success() {
             let msg = res.json::<ErrorBody>().map(|e| e.error).unwrap_or_else(|_| not_ours(code));
-            return Err(if code == 401 { Refused::SignedOut(msg) } else { Refused::Other(msg) });
+            return Err(if out { Refused::SignedOut(msg) } else { Refused::Other(msg) });
         }
         let write_err = |e: std::io::Error| Refused::Other(format!("Church Show couldn't save a synced file ({e})."));
         let total = res.content_length().unwrap_or(0);
@@ -499,7 +499,7 @@ impl Client {
         let Ok(res) = req.bearer_auth(self.token.as_deref().unwrap_or_default()).send() else { return Waited::Failed };
         match res.status().as_u16() {
             200 => res.json().map_or(Waited::Failed, Waited::Answered),
-            401 => Waited::SignedOut,
+            401 if signs_out(&res) => Waited::SignedOut,
             404 => Waited::TooOld,
             _ => Waited::Failed,
         }

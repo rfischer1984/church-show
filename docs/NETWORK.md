@@ -62,16 +62,19 @@ itself with a UDP broadcast to port 47810 every 5 seconds:
 know where to look. While Settings → Account → Add Server… is open, it asks each address an announcement came from for
 `GET /v1/hello`, over TLS 1.3 on that port (47811), and lists the servers that answer. When the operator picks one, it
 shows the Server Code, which it works out from the server's key. After the operator confirms the code, Church Show
-accepts only that key on the local network. Two servers with different keys are two servers, even if they give the same
-ID.
+accepts only that key on the local network. A server with another key is another server, even if it gives the same ID.
 
-Signed-in computers ask `GET /v1/server` for the server's key and its other addresses. Church Show uses what it says
-only like this:
+Church Show trusts a server for one reason that never changes: the web address the operator typed, or the key they
+confirmed. An email and a password go only there. The other way to the same server is an extra that it learns with
+`GET /v1/server`, and uses only while signed in:
 
-- Local addresses must be private, and the server there must have the same key.
-- Before Church Show uses a Web Address from the server, or a key it got over a Web Address, the server has to prove that
-  they belong together: `GET /v1/proof?nonce=…&address=…` returns a signature, made with that key.
-- An email and a password go only to the address or the server the operator chose.
+- A server added by its web address gives its key and its local addresses. They count only if the server at that web
+  address proves the key: `GET /v1/proof?nonce=…&address=…` returns a signature, made with that key. The server at a
+  local address must then have the key.
+- A server added on the local network gives its web address. Each time before Church Show starts to use that address, the
+  server there has to prove the confirmed key in the same way.
+
+The same server added both ways is two servers to Church Show. Each has its own sign-in and downloads.
 
 Church Show makes no first connection to a server on the local network while it's presenting, because a Mac can ask for
 permission then.

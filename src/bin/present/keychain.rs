@@ -48,7 +48,7 @@ fn test_set(f: &std::path::Path, account: &str, secret: Option<&str>) {
 
 /// The sign-in saved for this server. The server's name is the account name.
 pub fn get(server: &ServerName) -> Option<String> {
-    let account = server.saved();
+    let account = &server.saved();
     match place() {
         Place::System => store::get(account),
         Place::File(f) => test_get(&f, account),
@@ -57,7 +57,7 @@ pub fn get(server: &ServerName) -> Option<String> {
 }
 
 pub fn set(server: &ServerName, secret: &str) -> Result<(), String> {
-    let account = server.saved();
+    let account = &server.saved();
     match place() {
         Place::System => store::set(account, secret),
         Place::File(f) => {
@@ -69,7 +69,7 @@ pub fn set(server: &ServerName, secret: &str) -> Result<(), String> {
 }
 
 pub fn delete(server: &ServerName) {
-    let account = server.saved();
+    let account = &server.saved();
     match place() {
         Place::System => store::delete(account),
         Place::File(f) => test_set(&f, account, None),

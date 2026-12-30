@@ -467,10 +467,10 @@ mod tests {
     /// The server is reached another way: the held request is left behind, with no news missed or told twice.
     #[test]
     fn a_new_way_to_the_server_cuts_a_held_request_short() {
-        use crate::syncserver::{Found, ServerName, Way};
+        use crate::syncserver::{Found, LocalName, ServerName, Way};
         let server = crate::standin::StandIn::new();
         let local = Way::Local(server.local(), server.key);
-        let used = SyncServer::in_use(ServerName::local(&server.id), Some(local.clone()), false, Arc::default());
+        let used = SyncServer::in_use(ServerName::Local(LocalName { id: server.id.clone(), key: server.key }), Some(local.clone()), false, Arc::default());
         let route = used.route().clone();
         let client = Client::to(used, Some("one"));
         let library = Arc::new(Mutex::new(0));

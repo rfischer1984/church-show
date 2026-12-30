@@ -5,6 +5,7 @@
 //! own key: `meet` reads it, a person compares the code made from it once, and after that every
 //! connection must have that key (`pinned`). Nothing private is sent before the comparison.
 
+use crate::syncserver::LocalName;
 use base64::Engine as _;
 use reqwest::blocking::ClientBuilder;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -13,10 +14,14 @@ use rustls::pki_types::{CertificateDer, ServerName as TlsName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// How long a connection on the local network may take to open.
+const CONNECT: Duration = Duration::from_secs(5);
 
 /// The usual port for Local Connections.
 pub const PORT: u16 = 47811;
@@ -163,9 +168,18 @@ fn proof_text(nonce: &[u8; 32], address: &str) -> Vec<u8> {
     [b"church-show-sync address proof v1\0".as_slice(), nonce, b"\0", address.as_bytes()].concat()
 }
 
-/// Reads the answer to GET /v1/proof. Gives the key that signed for this address, if it's one that's meant
-/// and the signature is good.
-pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, means: impl Fn(&ServerKey) -> bool) -> Option<ServerKey> {
+/// A key that signed for a Web Address. Only `proven_key` makes one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Proven(ServerKey);
+
+impl Proven {
+    pub fn key(self) -> ServerKey {
+        self.0
+    }
+}
+
+/// Reads the answer to GET /v1/proof: whether this key signed for this address.
+pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, key: ServerKey) -> Option<Proven> {
     #[derive(Deserialize)]
     struct Answer {
         spki: String,
@@ -176,11 +190,13 @@ pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, means: impl Fn
     let answer: Answer = serde_json::from_slice(answer).ok()?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let (spki, signature) = (b64.decode(answer.spki).ok()?, b64.decode(answer.signature).ok()?);
-    let key = Some(ServerKey(Sha256::digest(&spki).into())).filter(means)?;
+    if key != ServerKey(Sha256::digest(&spki).into()) {
+        return None;
+    }
     let point = spki.strip_prefix(&P256).filter(|p| p.len() == 65)?;
     let public = ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point);
     public.verify(&proof_text(nonce, address), &signature).ok()?;
-    Some(key)
+    Some(Proven(key))
 }
 
 // ------------------------------------------------------------------ connections
@@ -233,7 +249,7 @@ fn checked(builder: ClientBuilder, wanted: Option<ServerKey>) -> (ClientBuilder,
         .with_custom_certificate_verifier(check.clone())
         .with_no_client_auth();
     // A proxy is for the internet.
-    (builder.use_preconfigured_tls(tls).https_only(true).no_proxy().connect_timeout(Duration::from_secs(5)), check)
+    (builder.use_preconfigured_tls(tls).https_only(true).no_proxy().connect_timeout(CONNECT), check)
 }
 
 /// Makes an HTTP client that only talks to the server with this key. Any other server gets nothing.
@@ -250,6 +266,13 @@ pub struct Met {
     pub title: String,
 }
 
+impl Met {
+    /// The name this server gets once a person confirms its code.
+    pub fn name(&self) -> LocalName {
+        LocalName { id: self.id.clone(), key: self.key }
+    }
+}
+
 /// Reads the key of the server at this address, and asks who it is. Sends nothing about this
 /// computer or its account.
 pub fn meet(at: SocketAddr, wait: Duration) -> Option<Met> {
@@ -264,7 +287,7 @@ pub fn meet(at: SocketAddr, wait: Duration) -> Option<Met> {
     }
     let builder = ClientBuilder::new().redirect(reqwest::redirect::Policy::none()).timeout(wait);
     let (builder, check) = checked(builder, None);
-    let answer = builder.build().ok()?.get(format!("https://{at}/v1/hello")).send().ok().filter(|r| r.status().is_success())?;
+    let answer = builder.connect_timeout(wait.min(CONNECT)).build().ok()?.get(format!("https://{at}/v1/hello")).send().ok().filter(|r| r.status().is_success())?;
     let mut text = Vec::new();
     answer.take(4096).read_to_end(&mut text).ok()?;
     let hello: Hello = serde_json::from_slice(&text).ok()?;
@@ -289,39 +312,71 @@ pub fn meet_all(addresses: &[SocketAddr], wait: Duration) -> impl Iterator<Item 
 
 // ------------------------------------------------------------------ announcements
 
-/// Most addresses remembered at once, and most for one computer. Anyone can send announcements, so
-/// one computer can't use up the room of the others.
-const MAX_HEARD: usize = 64;
-const MAX_PORTS: usize = 2;
+/// Most servers tried at once, and how long one has to answer. On a local network that's plenty, and the
+/// ones that don't exist make room soon.
+const AT_ONCE: usize = 8;
+const TRY: Duration = Duration::from_millis(1500);
 /// A listed server is met again this often, and taken off the list when it's silent twice.
 const AGAIN: Duration = Duration::from_secs(10);
 /// Not sooner than this, however many packets ask for it.
 const AT_LEAST: Duration = Duration::from_secs(2);
+/// Before trying an address again that didn't answer.
+const SILENT: Duration = Duration::from_secs(30);
+/// Most computers remembered, most addresses for each, and most servers listed.
+const MAX_SENDERS: usize = 4096;
+const MAX_PORTS: usize = 2;
+const MAX_LISTED: usize = 32;
 
-/// An address somebody announced.
+/// An address that a computer announced as its own.
 struct Heard {
+    at: SocketAddr,
+    /// The ID it gave last: only a hint of whose address it is.
     id: ServerId,
-    at: SocketAddr,
     last: Instant,
-}
-
-/// An address that was tried.
-struct Tried {
-    at: SocketAddr,
-    /// When it was last tried. None: a try is due now.
-    last: Option<Instant>,
+    /// How often it was heard. A real server says it again and again.
+    times: u32,
+    tried: Option<Instant>,
     running: bool,
     silent: u8,
+    /// The server that answered: it's listed.
     met: Option<Met>,
 }
 
-/// The servers on this network. Announcements can come from anyone, so they're only a reason to look
-/// somewhere. The list holds servers that answered, each with the key it proved.
-#[derive(Default)]
-pub struct Listening {
-    heard: Mutex<Vec<Heard>>,
-    tried: Mutex<Vec<Tried>>,
+impl Heard {
+    fn is_gone(&self) -> bool {
+        !self.running && self.met.is_none() && self.last.elapsed() >= GONE_AFTER
+    }
+
+    /// Whether it may be tried now.
+    fn is_due(&self) -> bool {
+        let wait = if self.met.is_some() { AGAIN } else { SILENT };
+        !self.running && self.tried.is_none_or(|t| t.elapsed() >= wait)
+    }
 }
+
+/// One computer that sent announcements.
+#[derive(Default)]
+struct Sender {
+    heard: Vec<Heard>,
+    /// When one of its addresses was last tried.
+    served: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Senders {
+    all: HashMap<IpAddr, Sender>,
+    workers: usize,
+    /// The list was last on screen.
+    wanted: Option<Instant>,
+    #[cfg(test)]
+    most_workers: usize,
+}
+
+/// The servers on this network. Announcements can come from anyone, so they're only a reason to look
+/// somewhere. The list holds servers that answered, each with the key it proved, and only a server's own
+/// silence takes it off.
+#[derive(Default)]
+pub struct Listening(Mutex<Senders>);
 
 impl Listening {
     /// Takes in a packet from the network. Returns whether it was a sync server's.
@@ -343,70 +398,91 @@ impl Listening {
         if a.app != "ChurchShowSync" || !usable(at) {
             return false;
         }
-        let mut heard = self.heard.lock().unwrap();
-        heard.retain(|h| h.last.elapsed() < GONE_AFTER && !(a.bye && h.at == at));
-        if a.bye {
-            // Anyone can say goodbye for a server, so it's asked itself.
-            if let Some(t) = self.tried.lock().unwrap().iter_mut().find(|t| t.at == at && t.last.is_some_and(|l| l.elapsed() >= AT_LEAST)) {
-                t.last = None;
+        let mut senders = self.0.lock().unwrap();
+        if !senders.all.contains_key(&at.ip()) && senders.all.len() >= MAX_SENDERS {
+            senders.all.retain(|_, s| !s.heard.iter().all(Heard::is_gone));
+            if senders.all.len() >= MAX_SENDERS {
+                return true;
             }
-            return true;
         }
+        let heard = &mut senders.all.entry(at.ip()).or_default().heard;
+        heard.retain(|h| !h.is_gone());
         if let Some(h) = heard.iter_mut().find(|h| h.at == at) {
-            (h.id, h.last) = (a.id, Instant::now());
-            return true;
+            if a.bye {
+                // Anyone can say goodbye for a server, so it's asked itself.
+                h.tried = h.tried.filter(|t| t.elapsed() < AT_LEAST);
+            } else {
+                (h.id, h.last, h.times) = (a.id, Instant::now(), h.times.saturating_add(1));
+            }
+        } else if !a.bye {
+            // One that was tried in vain makes room. One that waits for its turn or is listed doesn't.
+            if heard.len() >= MAX_PORTS {
+                let Some(old) = heard.iter().position(|h| h.silent > 0 && h.met.is_none() && !h.running) else { return true };
+                heard.remove(old);
+            }
+            heard.push(Heard { at, id: a.id, last: Instant::now(), times: 1, tried: None, running: false, silent: 0, met: None });
         }
-        // The oldest makes room: first of the same computer, then of all.
-        let same = heard.iter().filter(|h| h.at.ip() == at.ip()).count() >= MAX_PORTS;
-        if same || heard.len() >= MAX_HEARD {
-            let oldest = heard.iter().enumerate().filter(|(_, h)| !same || h.at.ip() == at.ip()).min_by_key(|(_, h)| h.last).map(|(i, _)| i);
-            oldest.map(|i| heard.remove(i));
-        }
-        heard.push(Heard { id: a.id, at, last: Instant::now() });
         true
     }
 
-    /// Where a server that says it has this ID was heard lately.
+    /// Where a server that says it has this ID was heard lately, the ones heard most often first.
     pub fn addresses(&self, id: &ServerId) -> Vec<SocketAddr> {
-        self.heard.lock().unwrap().iter().filter(|h| h.id == *id && h.last.elapsed() < GONE_AFTER).map(|h| h.at).collect()
+        let senders = self.0.lock().unwrap();
+        let mut found: Vec<&Heard> = senders.all.values().flat_map(|s| &s.heard).filter(|h| h.id == *id && h.last.elapsed() < GONE_AFTER).collect();
+        found.sort_by_key(|h| std::cmp::Reverse(h.times));
+        found.iter().map(|h| h.at).collect()
     }
 
     /// Meets the servers that were heard, and again those that answered, in the background. Called
     /// often while the list is on screen.
     pub fn look_around(self: &Arc<Self>) {
-        let heard: Vec<SocketAddr> = self.heard.lock().unwrap().iter().filter(|h| h.last.elapsed() < GONE_AFTER).map(|h| h.at).collect();
-        let mut tried = self.tried.lock().unwrap();
-        tried.retain(|t| t.running || t.met.is_some() || heard.contains(&t.at));
-        for at in heard {
-            if !tried.iter().any(|t| t.at == at) {
-                tried.push(Tried { at, last: None, running: false, silent: 0, met: None });
+        let mut senders = self.0.lock().unwrap();
+        senders.wanted = Some(Instant::now());
+        let due = senders.all.values().flat_map(|s| &s.heard).filter(|h| h.is_due()).take(AT_ONCE).count();
+        for _ in senders.workers..due {
+            let me = self.clone();
+            if std::thread::Builder::new().name("find server".into()).spawn(move || while me.try_next() {}).is_ok() {
+                senders.workers += 1;
             }
         }
-        for t in tried.iter_mut().filter(|t| !t.running && t.last.is_none_or(|l| l.elapsed() >= AGAIN)) {
-            t.running = true;
-            let (me, at) = (self.clone(), t.at);
-            let _ = std::thread::Builder::new().name("find server".into()).spawn(move || {
-                let met = meet(at, Duration::from_secs(4));
-                let mut tried = me.tried.lock().unwrap();
-                let Some(t) = tried.iter_mut().find(|t| t.at == at) else { return };
-                (t.running, t.last) = (false, Some(Instant::now()));
-                match met {
-                    Some(met) => (t.met, t.silent) = (Some(met), 0),
-                    None => {
-                        t.silent += 1;
-                        if t.silent >= 2 {
-                            t.met = None;
-                        }
-                    }
-                }
-            });
+        #[cfg(test)]
+        {
+            senders.most_workers = senders.most_workers.max(senders.workers);
         }
+    }
+
+    /// Tries the next address. Returns whether there may be more to do.
+    fn try_next(&self) -> bool {
+        let next = {
+            let mut senders = self.0.lock().unwrap();
+            let next = if senders.wanted.is_some_and(|w| w.elapsed() < Duration::from_secs(1)) { senders.next() } else { None };
+            if next.is_none() {
+                senders.workers -= 1;
+            }
+            next
+        };
+        let Some(at) = next else { return false };
+        let met = meet(at, TRY);
+        let mut senders = self.0.lock().unwrap();
+        let listed = senders.all.values().flat_map(|s| &s.heard).filter(|h| h.met.is_some()).count();
+        let Some(h) = senders.all.get_mut(&at.ip()).and_then(|s| s.heard.iter_mut().find(|h| h.at == at)) else { return true };
+        (h.running, h.tried) = (false, Some(Instant::now()));
+        match met {
+            Some(met) if h.met.is_some() || listed < MAX_LISTED => (h.met, h.silent) = (Some(met), 0),
+            _ => {
+                h.silent = h.silent.saturating_add(1);
+                if h.silent >= 2 {
+                    h.met = None;
+                }
+            }
+        }
+        true
     }
 
     /// The servers that answered, by name: each key once.
     pub fn servers(&self) -> Vec<Met> {
         let mut list: Vec<Met> = Vec::new();
-        for met in self.tried.lock().unwrap().iter().filter_map(|t| t.met.as_ref()) {
+        for met in self.0.lock().unwrap().all.values().flat_map(|s| &s.heard).filter_map(|h| h.met.as_ref()) {
             match list.iter_mut().find(|m| m.key == met.key) {
                 Some(m) if met.at < m.at => *m = met.clone(),
                 Some(_) => {}
@@ -418,12 +494,25 @@ impl Listening {
     }
 }
 
+impl Senders {
+    /// The next address to try, marked as running. Listed servers go first, then those heard again and again:
+    /// made-up ones rarely are. Among those, the computer that had its turn longest ago.
+    fn next(&mut self) -> Option<SocketAddr> {
+        let due = self.all.iter().flat_map(|(ip, s)| s.heard.iter().filter(|h| h.is_due() && !h.is_gone()).map(move |h| (h.met.is_none(), h.times < 2, s.served, h.last, *ip, h.at)));
+        let (.., ip, at) = due.min()?;
+        let sender = self.all.get_mut(&ip)?;
+        sender.served = Some(Instant::now());
+        sender.heard.iter_mut().find(|h| h.at == at)?.running = true;
+        Some(at)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::standin::StandIn;
     use crate::sync_client::{Client, Waited};
-    use crate::syncserver::{Proof, ServerName, SyncServer, Way};
+    use crate::syncserver::{ServerName, SyncServer, Way, WebName};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -526,6 +615,35 @@ mod tests {
         until(&heard, "an empty list", <[Met]>::is_empty);
     }
 
+    /// 230 forged packets a second, each from another computer, and the real server's own every 5 seconds.
+    #[test]
+    fn a_flood_of_announcements_doesnt_keep_the_real_server_out() {
+        let (server, listed, heard) = (StandIn::new(), StandIn::new(), Arc::new(Listening::default()));
+        let say = |s: &StandIn, from: &str| heard.packet(announce(s.id.as_str(), s.local().port()).as_bytes(), from.parse().unwrap());
+        say(&listed, "127.0.0.1:5000");
+        until(&heard, "the first", |list| list.len() == 1);
+        let (start, mut sent, mut said) = (Instant::now(), 0u32, 0);
+        while heard.servers().len() < 2 {
+            let gone = start.elapsed();
+            assert!(gone < Duration::from_secs(30), "the real server isn't listed");
+            while f64::from(sent) < gone.as_secs_f64() * 230.0 {
+                let from = format!("127.{}.{}.7:5000", 1 + (sent >> 8) % 200, sent % 256);
+                heard.packet(announce(server.id.as_str(), 47811).as_bytes(), from.parse().unwrap());
+                sent += 1;
+            }
+            // It's first heard in the middle of the flood.
+            if gone.as_secs() >= 1 + 5 * said {
+                say(&server, "127.0.0.1:5000");
+                said += 1;
+            }
+            heard.look_around();
+            assert!(heard.servers().iter().any(|m| m.key == listed.key), "a listed server stays");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let most = heard.0.lock().unwrap().most_workers;
+        assert!(most <= AT_ONCE, "{most} tries at once");
+    }
+
     #[test]
     fn every_server_that_answers_is_listed_whatever_id_it_gives() {
         let (real, heard) = (StandIn::new(), Arc::new(Listening::default()));
@@ -558,28 +676,32 @@ mod tests {
         assert_eq!(churchshow::library::hex(&proof_text(&nonce, address)), signed);
         let answer = r#"{"spki":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==","signature":"MEQCIBD1cAeDRnzwiNRMAcPB4iT2+I015YrbpdFXmJXl7oPWAiBwgx7xlK/mOpUK2nFWcujcvjCqw0y8nyoN5/qYfaW13w=="}"#;
         let key = ServerKey::try_from("5a7a78cca4a0f420d9bc62bb669c3c2759e39f723d3ae10dcbe0f0815a07ecd4".to_string()).unwrap();
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, |k| *k == key), Some(key));
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, |k| *k != key), None, "another key is meant");
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, "https://sync.example.com", |_| true), None);
-        assert_eq!(proven_key(answer.as_bytes(), &[0; 32], address, |_| true), None);
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, key), Some(Proven(key)));
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, StandIn::new().key), None, "another key is meant");
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, "https://sync.example.com", key), None);
+        assert_eq!(proven_key(answer.as_bytes(), &[0; 32], address, key), None);
     }
 
     #[test]
     fn only_the_server_with_the_key_can_prove_its_address() {
         let server = StandIn::new();
-        let ask = |s: &StandIn| SyncServer::at_web(ServerName::typed(&s.web()).unwrap()).proof(|_| true);
-        assert_eq!(ask(&server), Proof::Of(server.key));
+        let ask = |s: &StandIn| SyncServer::at_web(WebName::typed(&s.web()).unwrap()).proof(server.key).map(Proven::key);
+        assert_eq!(ask(&server), Some(server.key));
         // Another server passes the question on: the real one doesn't sign for that address.
         let other = StandIn::new();
+        assert_eq!(ask(&other), None, "it proves its own key only");
         other.passes_on_to(&server);
-        assert_eq!(ask(&other), Proof::None);
+        assert_eq!(ask(&other), None);
         assert_eq!(server.count("/v1/proof"), 2);
         // Without a private key of its own, it can only show the public one.
-        assert_eq!(ask(&StandIn::with_certificate_of(&server)), Proof::None);
+        assert_eq!(ask(&StandIn::with_certificate_of(&server)), None);
+        server.busy_proofs(true);
+        assert_eq!(ask(&server), None);
+        server.busy_proofs(false);
         server.older();
-        assert_eq!(ask(&server), Proof::None);
+        assert_eq!(ask(&server), None);
         server.close_web();
-        assert_eq!(ask(&server), Proof::NoAnswer);
+        assert_eq!(ask(&server), None);
     }
 
     #[test]
@@ -596,7 +718,7 @@ mod tests {
     #[test]
     fn a_server_with_another_key_gets_nothing() {
         let (server, other) = (StandIn::new(), StandIn::new());
-        let name = ServerName::local(&server.id);
+        let name = ServerName::Local(LocalName { id: server.id.clone(), key: other.key });
         let to = SyncServer::new(name.clone(), Way::Local(server.local(), other.key));
         let client = Client::new(to.clone(), Some("secret".into()));
         let file = std::env::temp_dir().join(format!("church-show-key-{}", churchshow::doc::new_id()));
@@ -621,7 +743,7 @@ mod tests {
         let real = StandIn::new();
         let fake = StandIn::with_certificate_of(&real);
         assert_eq!(meet(fake.local(), WAIT), None);
-        let to = SyncServer::new(ServerName::local(&real.id), Way::Local(fake.local(), real.key));
+        let to = SyncServer::new(ServerName::Local(LocalName { id: real.id.clone(), key: real.key }), Way::Local(fake.local(), real.key));
         assert!(Client::new(to, Some("secret".into())).me().is_err());
         assert!(fake.seen().is_empty());
     }

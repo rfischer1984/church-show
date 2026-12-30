@@ -1,15 +1,14 @@
 //! The sync server: which one it is, and how to reach it. Nothing else in Church Show builds a
 //! server's URL or makes an HTTP client for it.
 //!
-//! The two are kept apart on purpose. `ServerName` is the Web Address this computer first signed in
-//! with, or the server's ID if they first met on the local network: two churches can both have a
-//! server at 192.168.1.20. Saved state is stored under it, so it never changes. `SyncServer` sends
-//! the requests.
+//! The two are kept apart on purpose. `ServerName` is the Web Address a person typed, or the key they
+//! confirmed on the local network: two churches can both have a server at 192.168.1.20. `SyncServer`
+//! sends the requests.
 //!
 //! A server's word about its ID, name, key or Web Address proves nothing, because they're all public.
-//! `SyncServer::proven_key` is the proof that an address belongs to the server with a key.
+//! `SyncServer::proof` is the proof that an address belongs to the server with a key.
 
-use crate::localserver::{self, ServerId, ServerKey};
+use crate::localserver::{self, Proven, ServerId, ServerKey};
 use base64::Engine as _;
 use reqwest::blocking::{Body, ClientBuilder, RequestBuilder, Response};
 use reqwest::Method;
@@ -19,47 +18,52 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// Which server. It can look like an address, but requests are never sent to it: there's no
-/// `Display`, so it can't slip into a URL. Use `SyncServer` for requests.
+/// Which server, and why it's trusted: that never changes. Saved state is stored under it. Requests are
+/// never sent to it: there's no `Display`, so it can't slip into a URL. Use `SyncServer` for requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum ServerName {
+    /// The server at a Web Address that a person typed.
+    Web(WebName),
+    /// The server with a key that a person confirmed by its Server Code.
+    Local(LocalName),
+}
+
+/// A Web Address as a person typed it, checked and tidied.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ServerName(String);
+pub struct WebName(String);
 
-/// What the name of a server first met on the local network starts with. Versions before 0.91.0 can't
-/// read such a name as an address, so to them this computer has no server.
+/// A server's ID and its whole key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalName {
+    pub id: ServerId,
+    pub key: ServerKey,
+}
+
+/// What the text of a local name starts with. Versions before 0.91.0 can't read such a name as an address,
+/// so to them this computer has no server.
 const LOCAL: &str = "local:";
 
-impl ServerName {
-    /// The name of a server first met on the local network.
-    pub fn local(id: &ServerId) -> ServerName {
-        ServerName(format!("{LOCAL}{}", id.as_str()))
+impl From<ServerName> for String {
+    fn from(name: ServerName) -> String {
+        name.saved()
     }
+}
 
-    /// The same for a server with an ID that another one here already has: with this much of its key.
-    pub fn local_with_key(id: &ServerId, key: &ServerKey, digits: usize) -> ServerName {
-        ServerName(format!("{LOCAL}{}-{}", id.as_str(), &String::from(*key)[..digits]))
+impl TryFrom<String> for ServerName {
+    type Error = String;
+    fn try_from(s: String) -> Result<ServerName, String> {
+        let Some(rest) = s.strip_prefix(LOCAL) else { return Ok(ServerName::Web(WebName(s))) };
+        let (id, key) = rest.split_once('-').ok_or("not a server's name")?;
+        Ok(ServerName::Local(LocalName { id: id.to_string().try_into()?, key: key.to_string().try_into()? }))
     }
+}
 
-    /// Reads a name from the settings.
-    pub fn from_saved(saved: &str) -> Option<ServerName> {
-        match saved.strip_prefix(LOCAL) {
-            Some(rest) => {
-                let (id, key) = rest.split_once('-').map_or((rest, None), |(id, key)| (id, Some(key)));
-                let ok = ServerId::try_from(id.to_string()).is_ok() && key.is_none_or(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_hexdigit()));
-                ok.then(|| ServerName(saved.into()))
-            }
-            None => ServerName::typed(saved).ok(),
-        }
-    }
-
-    /// The Web Address this server is named after.
-    pub fn web(&self) -> Option<&str> {
-        (!self.0.starts_with(LOCAL)).then_some(self.0.as_str())
-    }
-
+impl WebName {
     /// A server address as typed, checked and tidied: https, or plain http only for this
     /// computer (testing). https:// is added when it's left out. The name has no trailing slash.
-    pub fn typed(typed: &str) -> Result<ServerName, String> {
+    pub fn typed(typed: &str) -> Result<WebName, String> {
         let s = typed.trim().trim_end_matches('/');
         if s.is_empty() {
             return Err("Enter the server address, like https://sync.example.org".into());
@@ -77,33 +81,55 @@ impl ServerName {
         if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() || url.path() != "/" || !url.username().is_empty() {
             return Err(bad());
         }
-        Ok(ServerName(s.to_string()))
+        Ok(WebName(s.to_string()))
+    }
+
+    pub fn address(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ServerName {
+    /// Reads a name from the settings.
+    pub fn from_saved(saved: &str) -> Option<ServerName> {
+        match ServerName::try_from(saved.to_string()).ok()? {
+            ServerName::Web(_) => WebName::typed(saved).ok().map(ServerName::Web),
+            local => Some(local),
+        }
     }
 
     /// The name as text: in the settings, and as the account name of the saved sign-in. Never for a
-    /// URL, or to show (it can be an ID).
-    pub fn saved(&self) -> &str {
-        &self.0
+    /// URL, or to show (it can be an ID and a key).
+    pub fn saved(&self) -> String {
+        match self {
+            ServerName::Web(name) => name.0.clone(),
+            ServerName::Local(name) => format!("{LOCAL}{}-{}", name.id.as_str(), String::from(name.key)),
+        }
+    }
+
+    /// Whether this way goes to what the name stands for: the typed address, or the confirmed key. Only
+    /// there go an email and a password, and only a refusal from there means signed out.
+    pub fn is_root(&self, way: &Way) -> bool {
+        match (self, way) {
+            (ServerName::Web(name), Way::Web(address)) => name.0 == *address,
+            (ServerName::Local(name), Way::Local(_, key)) => name.key == *key,
+            _ => false,
+        }
     }
 
     /// The library preference that says how far this computer has read a space's changes.
     pub fn sync_key(&self, space: &str) -> String {
-        format!("sync:{}:{space}", self.0)
+        format!("sync:{}:{space}", self.saved())
     }
 
     /// The library preference that lists a space's changes that couldn't be put in.
     pub fn sync_fail_key(&self, space: &str) -> String {
-        format!("sync-fail:{}:{space}", self.0)
-    }
-
-    /// The Web Address this server is named after, tidied (see `web_address`).
-    pub fn tidy_web(&self) -> Option<String> {
-        self.web().map(tidy)
+        format!("sync-fail:{}:{space}", self.saved())
     }
 
     /// Whose copy Shared with me is.
     pub fn shared_account(&self, personal_space: &str) -> String {
-        format!("{}|{personal_space}", self.0)
+        format!("{}|{personal_space}", self.saved())
     }
 }
 
@@ -122,7 +148,7 @@ pub fn web_address(given: &str) -> Option<String> {
     let url = reqwest::Url::parse(given).ok()?;
     let host = url.host_str()?;
     let is_ip = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
-    let ok = url.scheme() == "https" && (is_ip || plain(host)) && localserver::typed(given).is_none() && ServerName::typed(given).is_ok() && tidy(given) == given;
+    let ok = url.scheme() == "https" && (is_ip || plain(host)) && localserver::typed(given).is_none() && WebName::typed(given).is_ok() && tidy(given) == given;
     ok.then(|| given.into())
 }
 
@@ -151,7 +177,7 @@ pub struct Now {
     pub way: Option<Way>,
     /// The last look got no answer there. It's still tried: one slow answer doesn't mean the server is gone.
     pub silent: bool,
-    /// The server on the local network has another key than the one this computer knows.
+    /// The server on the local network has another key than the one a person confirmed.
     pub changed: bool,
     /// Goes up with each new way.
     pub turn: u64,
@@ -218,7 +244,7 @@ impl Route {
         let now = self.looked.wait_timeout_while(now, FIRST_LOOK, |now| now.looking).unwrap().0;
         match &now.way {
             Some(way) => Ok(way.clone()),
-            None if now.changed => Err("The server's identity changed, so Church Show doesn't send it anything. Compare its Server Code in Settings → Account".into()),
+            None if now.changed => Err("The server on your network has another key than the one you confirmed, so Church Show doesn't send it anything. See Settings → Account".into()),
             None => Err(AWAY.into()),
         }
     }
@@ -257,17 +283,6 @@ impl Wake {
     }
 }
 
-/// Whose Web Address an address is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Proof {
-    /// The server with this key.
-    Of(ServerKey),
-    /// It can't say, like every server from before Local Connections.
-    None,
-    /// The server can't be asked now.
-    NoAnswer,
-}
-
 /// A server, and how to reach it now.
 #[derive(Clone)]
 pub struct SyncServer {
@@ -279,11 +294,22 @@ pub struct SyncServer {
 pub struct Request {
     inner: RequestBuilder,
     wake: Arc<Wake>,
+    /// It goes to what the server's name stands for (`ServerName::is_root`).
+    to_root: bool,
+}
+
+/// Marks an answer that didn't come from there.
+#[derive(Clone)]
+struct NotRoot;
+
+/// Whether this answer means that the computer is signed out.
+pub fn signs_out(answer: &Response) -> bool {
+    answer.status().as_u16() == 401 && answer.extensions().get::<NotRoot>().is_none()
 }
 
 impl Request {
     fn with(self, change: impl FnOnce(RequestBuilder) -> RequestBuilder) -> Request {
-        Request { inner: change(self.inner), wake: self.wake }
+        Request { inner: change(self.inner), ..self }
     }
 
     pub fn bearer_auth(self, token: &str) -> Request {
@@ -307,7 +333,15 @@ impl Request {
     }
 
     pub fn send(self) -> reqwest::Result<Response> {
-        self.inner.send().inspect_err(|_| self.wake.ask(Asked::Soon))
+        let mut answer = self.inner.send().inspect_err(|_| self.wake.ask(Asked::Soon))?;
+        if !self.to_root {
+            answer.extensions_mut().insert(NotRoot);
+            if answer.status().as_u16() == 401 {
+                // The wrong place for this sign-in.
+                self.wake.ask(Asked::Now);
+            }
+        }
+        Ok(answer)
     }
 }
 
@@ -336,24 +370,33 @@ impl SyncServer {
     }
 
     /// The server at a Web Address, as typed.
-    pub fn at_web(name: ServerName) -> SyncServer {
+    pub fn at_web(name: WebName) -> SyncServer {
         let way = Way::Web(name.0.clone());
-        SyncServer::new(name, way)
+        SyncServer::new(ServerName::Web(name), way)
     }
 
     /// The server a build gets its updates from. Its address is set when the app is built, not typed.
     pub fn for_updates(address: &str) -> SyncServer {
-        SyncServer::at_web(ServerName(address.trim_end_matches('/').to_string()))
+        SyncServer::at_web(WebName(address.trim_end_matches('/').to_string()))
     }
 
     /// A server with another name than its address.
     #[cfg(test)]
     pub fn reached_at(name: &str, address: String) -> SyncServer {
-        SyncServer::new(ServerName(name.into()), Way::Web(address))
+        SyncServer::new(ServerName::Web(WebName(name.into())), Way::Web(address))
     }
 
     pub fn name(&self) -> &ServerName {
         &self.name
+    }
+
+    /// Where requests go now, to show.
+    pub fn address(&self) -> String {
+        match self.route.now().way {
+            Some(Way::Web(web)) => web,
+            Some(Way::Local(at, _)) => localserver::shown(at),
+            None => String::new(),
+        }
     }
 
     /// A plain message for a connection problem on the way to this server.
@@ -361,35 +404,21 @@ impl SyncServer {
         if e.is_connect() && self.route.only_local() { AWAY.into() } else { crate::sync_client::offline(e) }
     }
 
-    /// Asks the server at this Web Address to prove that the address is its own. It signs the address and
-    /// a number that's new each time, and it signs only for the address on its own Local Connections card. So
-    /// a server that passes the question on to another one gets no proof for itself. `means` says whether a key
-    /// is one that's asked about.
-    pub fn proof(&self, means: impl Fn(&ServerKey) -> bool) -> Proof {
-        let Some(Way::Web(web)) = self.route.now().way else { return Proof::None };
+    /// Asks the server at this Web Address to prove that the address belongs to the server with this key. It
+    /// signs the address and a number that's new each time, and it signs only for the address on its own Local
+    /// Connections card. So a server that passes the question on to another one gets no proof for itself. None:
+    /// no proof, whatever the reason.
+    pub fn proof(&self, key: ServerKey) -> Option<Proven> {
+        const MOST: usize = 4096;
+        let Some(Way::Web(web)) = self.route.now().way else { return None };
         let address = tidy(&web);
         let mut nonce = [0u8; 32];
-        if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).is_err() {
-            return Proof::NoAnswer;
-        }
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).ok()?;
         let asked = [("nonce", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(nonce)), ("address", address.clone())];
-        let Ok(request) = self.update_request(Method::GET, "/v1/proof", Duration::from_secs(10)) else { return Proof::NoAnswer };
-        let Ok(answer) = request.query(&asked).send() else { return Proof::NoAnswer };
-        match answer.status().as_u16() {
-            200 => {}
-            400 | 404 => return Proof::None,
-            // Also when the server is too busy for visitors that aren't signed in.
-            _ => return Proof::NoAnswer,
-        }
-        const MOST: usize = 4096;
+        let answer = self.update_request(Method::GET, "/v1/proof", Duration::from_secs(10)).ok()?.query(&asked).send().ok()?;
         let mut text = Vec::new();
-        if answer.take(MOST as u64 + 1).read_to_end(&mut text).is_err() {
-            return Proof::NoAnswer;
-        }
-        if text.len() > MOST {
-            return Proof::None;
-        }
-        localserver::proven_key(&text, &nonce, &address, means).map_or(Proof::None, Proof::Of)
+        let ok = answer.status().as_u16() == 200 && answer.take(MOST as u64 + 1).read_to_end(&mut text).is_ok() && text.len() <= MOST;
+        ok.then(|| localserver::proven_key(&text, &nonce, &address, key))?
     }
 
     /// Starts a request to this server, with this computer's free space. `path` starts with a slash.
@@ -413,12 +442,13 @@ impl SyncServer {
             return Err("The server gave an address that Church Show can't use.".into());
         }
         let way = self.route.way().inspect_err(|_| self.route.wake.ask(Asked::Soon))?;
+        let to_root = self.name.is_root(&way);
         let (http, address) = match way {
             Way::Web(address) => (http, address),
             Way::Local(at, key) => (localserver::pinned(http, key), format!("https://{at}")),
         };
         let http = http.build().map_err(|e| format!("Church Show couldn't start a secure connection ({e})."))?;
-        Ok(Request { inner: http.request(method, format!("{address}{path}")), wake: self.route.wake.clone() })
+        Ok(Request { inner: http.request(method, format!("{address}{path}")), wake: self.route.wake.clone(), to_root })
     }
 }
 
@@ -460,7 +490,7 @@ mod tests {
 
     #[test]
     fn server_addresses() {
-        let check_server = |typed| ServerName::typed(typed).map(|name| name.saved().to_string());
+        let check_server = |typed| WebName::typed(typed).map(|name| name.address().to_string());
         assert_eq!(check_server(" https://sync.example.org/ ").unwrap(), "https://sync.example.org");
         assert_eq!(check_server("http://127.0.0.1:18099").unwrap(), "http://127.0.0.1:18099");
         assert_eq!(check_server("http://localhost:8080").unwrap(), "http://localhost:8080");
@@ -477,6 +507,7 @@ mod tests {
         let server = SyncServer::reached_at("https://sync.example.org", "https://192.0.2.10:47811".into());
         let name = server.name();
         assert_eq!(name.saved(), "https://sync.example.org");
+        assert_eq!(ServerName::from_saved("https://sync.example.org").as_ref(), Some(name), "a computer signed in with 0.90.7");
         assert_eq!(name.sync_key("sp1"), "sync:https://sync.example.org:sp1");
         assert_eq!(name.sync_fail_key("sp1"), "sync-fail:https://sync.example.org:sp1");
         assert_eq!(name.shared_account("sp1"), "https://sync.example.org|sp1");

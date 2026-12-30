@@ -226,7 +226,7 @@ pub(super) fn claim_upload(client: &Client, path: &std::path::Path, hash: &str) 
 }
 
 fn response_error(response: reqwest::blocking::Response) -> RequestError {
-    let code = response.status().as_u16();
+    let (code, out) = (response.status().as_u16(), crate::syncserver::signs_out(&response));
     let message = response
         .json::<Value>()
         .ok()
@@ -234,7 +234,7 @@ fn response_error(response: reqwest::blocking::Response) -> RequestError {
     let suite_error = message.is_some();
     let message = message.unwrap_or_else(|| crate::sync_client::not_ours(code));
     RequestError {
-        refusal: if code == 401 {
+        refusal: if out {
             Refused::SignedOut(message)
         } else {
             Refused::Other(message)

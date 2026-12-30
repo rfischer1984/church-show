@@ -24,7 +24,7 @@ impl Drop for Sandbox {
 
 fn scope(user: &str, epoch: &str) -> cache::Scope {
     cache::Scope {
-        server: ServerName::typed("https://suitespot.invalid").unwrap(),
+        server: ServerName::from_saved("https://suitespot.invalid").unwrap(),
         user: user.into(),
         epoch: epoch.into(),
     }
@@ -195,7 +195,7 @@ fn scope_and_permission_gate_cached_files_and_pending_edits() {
     let different_server = open(
         &sandbox.0,
         cache::Scope {
-            server: ServerName::typed("https://other.invalid").unwrap(),
+            server: ServerName::from_saved("https://other.invalid").unwrap(),
             ..scope("anna", "one")
         },
     );

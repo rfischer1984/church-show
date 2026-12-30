@@ -5,7 +5,7 @@
 use crate::connection::{Connection, Round, Shown, TICK};
 use crate::localserver::{self, Met, ServerKey};
 use crate::sync_client::{AccountChange, AdminAccount, Client, Me, Refused};
-use crate::syncserver::{Asked, ServerName, SyncServer};
+use crate::syncserver::{Asked, ServerName, SyncServer, WebName};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,26 +40,12 @@ impl Job {
     }
 }
 
-/// What a Server Code is compared for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CheckFor {
-    /// A server that's new here.
-    New,
-    /// Also new, but it gives the ID of a server this computer knows, with another key.
-    Twin,
-    /// The server this computer is signed in to: it gives the same ID, with another key.
-    Changed,
-}
-
 /// A server on the local network whose Server Code a person has to compare. Until they say it
 /// matches, it's sent nothing about this computer or the account.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
     pub met: Met,
     pub code: String,
-    pub why: CheckFor,
-    /// The server this computer is signed in to: after a yes, the key is that one's. None: it's added.
-    replaces: Option<ServerName>,
 }
 
 /// Everything the Account section shows.
@@ -140,7 +126,7 @@ impl Account {
                 Some(server) => server,
                 None => {
                     let signed_in = |s: &ServerName| crate::keychain::get(s).is_some();
-                    let Some(kept) = earlier.and_then(|s| ServerName::typed(s.saved()).ok()).filter(signed_in) else { return Ok(None) };
+                    let Some(kept) = earlier.and_then(|s| ServerName::from_saved(&s.saved())).filter(signed_in) else { return Ok(None) };
                     a.use_server(Some(&kept));
                     kept
                 }
@@ -182,6 +168,12 @@ impl Account {
 
     fn client(&self) -> Result<Client, Refused> {
         self.signed_in_client().ok_or_else(|| Refused::Other("Sign in first.".into()))
+    }
+
+    /// For requests with a password in them.
+    fn client_at_root(&self) -> Result<Client, Refused> {
+        let token = self.token.lock().unwrap().clone().ok_or_else(|| Refused::Other("Sign in first.".into()))?;
+        Ok(Client::new(self.connection.at_root()?, Some(token)))
     }
 
     /// Runs `job` on a background thread. Its error is shown; a refused sign-in signs this
@@ -271,12 +263,12 @@ impl Account {
             return self.connect_locally(at, None);
         }
         self.job(Job::Connecting, move |a| {
-            let server = ServerName::typed(&typed)?;
+            let server = WebName::typed(&typed)?;
             if a.view.lock().unwrap().signed_in {
                 return Err("This computer is signed in. Type the server's address on your network, like 192.168.1.20. To use another server, sign out first.".to_string().into());
             }
             Client::new(SyncServer::at_web(server.clone()), None).hello()?;
-            a.use_server(Some(&a.connection.typed_web(server)));
+            a.use_server(Some(&ServerName::Web(server)));
             Ok(None)
         });
     }
@@ -288,47 +280,33 @@ impl Account {
         }
     }
 
-    /// Meets the server at this address on the local network. One this computer has the key of is used at
-    /// once. For any other, a person compares the Server Code first. While signed in, only the same server
-    /// is taken, as another way to it.
+    /// Meets the server at this address on the local network. One that a person confirmed before is used at
+    /// once. For any other, they compare the Server Code first. While signed in, the address is only taken for
+    /// the server in use, if its key answers.
     fn connect_locally(self: &Arc<Self>, at: SocketAddr, picked: Option<ServerKey>) {
         self.job(Job::Connecting, move |a| {
             a.may_meet(at)?;
             // A server with too many visitors can hang up on one that isn't signed in, so it's asked twice.
             let meet = || localserver::meet(at, Duration::from_secs(5));
-            let met = meet().or_else(meet).ok_or_else(|| nobody_there(&[at]))?;
+            let met = meet().or_else(meet).ok_or_else(|| nobody_there(at))?;
             if picked.is_some_and(|key| key != met.key) {
                 return Err(format!("Another server answers at {} now. Pick it from the list again.", localserver::shown(at)).into());
             }
-            let known = a.connection.with_key(&met.key);
             let used = {
                 let v = a.view.lock().unwrap();
                 v.server.clone().filter(|_| v.signed_in)
             };
-            let why = match &used {
-                Some(used) if a.connection.has_key(used, &met.key) => {
-                    a.connection.also_at(used, at);
-                    return Ok(None);
+            match used {
+                Some(used) if a.connection.is_also_at(&used, &met) => {}
+                Some(_) => return Err(format!("The server at {} isn't the one this computer is signed in to, or it was set up again. To use it, sign out and add it.", localserver::shown(at)).into()),
+                None if a.connection.is_confirmed(&met) => a.use_server(Some(&a.connection.confirmed(&met))),
+                None => {
+                    let code = met.key.code();
+                    a.view.lock().unwrap().check = Some(Check { met, code });
                 }
-                Some(used) if a.connection.uses_id(&met.id) => {
-                    if a.connection.has_a_key(used) { CheckFor::Changed } else { CheckFor::New }
-                }
-                Some(_) => return Err(format!("The server at {} isn't the one this computer is signed in to. To use it, sign out first.", localserver::shown(at)).into()),
-                None if known.is_some() => {
-                    a.use_server(Some(&a.connection.choose(&met)));
-                    return Ok(None);
-                }
-                None if a.connection.is_twin(&met) => CheckFor::Twin,
-                None => CheckFor::New,
-            };
-            a.ask_to_compare(met, why, used);
+            }
             Ok(None)
         });
-    }
-
-    fn ask_to_compare(&self, met: Met, why: CheckFor, replaces: Option<ServerName>) {
-        let code = met.key.code();
-        self.view.lock().unwrap().check = Some(Check { met, code, why, replaces });
     }
 
     /// The first connection to a server on the local network can make a Mac ask for permission.
@@ -339,32 +317,6 @@ impl Account {
         }
     }
 
-    /// A server on this network gives the ID of the one in use, with another key: gets its Server Code to
-    /// compare.
-    pub fn check_again(self: &Arc<Self>) {
-        self.job(Job::Connecting, |a| {
-            let used = {
-                let v = a.view.lock().unwrap();
-                v.server.clone().filter(|_| v.signed_in)
-            };
-            let Some(used) = used else { return Ok(None) };
-            let places: Vec<SocketAddr> = a.connection.places().into_iter().filter(|at| a.connection.may_meet(*at)).collect();
-            let mut other = None;
-            for met in localserver::meet_all(&places, Duration::from_secs(5)) {
-                if a.connection.has_key(&used, &met.key) {
-                    a.connection.wake.ask(Asked::Now);
-                    return Ok(None);
-                }
-                if a.connection.uses_id(&met.id) {
-                    other.get_or_insert(met);
-                }
-            }
-            let Some(met) = other else { return Err(nobody_there(&places).into()) };
-            a.ask_to_compare(met, CheckFor::Changed, Some(used));
-            Ok(None)
-        });
-    }
-
     /// Looks for the best way to the server now (Sync Now).
     pub fn look_now(&self) {
         self.connection.wake.ask(Asked::Now);
@@ -373,15 +325,12 @@ impl Account {
     /// A person says the Server Code matches: this server is used from now on.
     pub fn code_matches(self: &Arc<Self>) {
         self.job(Job::Connecting, |a| {
-            let (check, used) = {
+            let check = {
                 let mut v = a.view.lock().unwrap();
-                (v.check.take(), v.server.clone().filter(|_| v.signed_in))
+                v.check.take().filter(|_| !v.signed_in)
             };
-            // The answer counts for the sign-in it was asked for.
-            match check.filter(|c| c.replaces == used) {
-                Some(Check { met, replaces: Some(used), .. }) => a.connection.compared(&used, &met),
-                Some(Check { met, replaces: None, .. }) => a.use_server(Some(&a.connection.choose(&met))),
-                None => {}
+            if let Some(check) = check {
+                a.use_server(Some(&a.connection.confirmed(&check.met)));
             }
             Ok(None)
         });
@@ -393,13 +342,18 @@ impl Account {
         (self.changed)();
     }
 
-    /// Goes back to working without a server (signed out only).
+    /// Goes back to working without a server (signed out only). Added again, a server on the local network
+    /// has its code compared again.
     pub fn remove_server(&self) {
-        {
+        let used = {
             let v = self.view.lock().unwrap();
             if v.signed_in || v.busy.is_some() {
                 return;
             }
+            v.server.clone()
+        };
+        if let Some(used) = used {
+            self.connection.forget(&used);
         }
         self.use_server(None);
         self.clear_error();
@@ -416,11 +370,10 @@ impl Account {
             if email.trim().is_empty() || password.is_empty() {
                 return Err("Enter your email and password.".to_string().into());
             }
-            let Some(server) = a.connection.sign_in_at() else {
-                return Err("Add your sync server first.".to_string().into());
-            };
+            let server = a.connection.at_root()?;
             let token = Client::new(server.clone(), None).login(&email, &password, &device)?;
             crate::keychain::set(server.name(), &token)?;
+            a.connection.new_sign_in(server.name());
             a.signed_in(token);
             // Signed in even if this first load fails; reopening Settings tries again.
             if let Err(e) = a.load() {
@@ -450,7 +403,7 @@ impl Account {
             if new != repeat {
                 return Err("The new passwords don't match.".to_string().into());
             }
-            a.client()?.change_password(&old, &new)?;
+            a.client_at_root()?.change_password(&old, &new)?;
             a.load()?;
             Ok(Some("Password changed. Your other computers were signed out.".into()))
         });
@@ -472,7 +425,7 @@ impl Account {
 
     pub fn add_account(self: &Arc<Self>, name: String, email: String, password: String, admin: bool) {
         self.job(Job::AddingAccount, move |a| {
-            let (user, made_up) = a.client()?.add_account(&name, &email, (!password.is_empty()).then_some(password.as_str()), admin)?;
+            let (user, made_up) = a.client_at_root()?.add_account(&name, &email, (!password.is_empty()).then_some(password.as_str()), admin)?;
             if let Some(p) = made_up {
                 a.view.lock().unwrap().made_up = Some((user.email.clone(), p));
             }
@@ -484,7 +437,7 @@ impl Account {
     pub fn reset_password(self: &Arc<Self>, id: String) {
         self.job(Job::ResettingPassword, move |a| {
             let who = a.account(&id).map(|u| u.user).unwrap_or_default();
-            if let Some(p) = a.client()?.reset_password(&id)? {
+            if let Some(p) = a.client_at_root()?.reset_password(&id)? {
                 a.view.lock().unwrap().made_up = Some((who.email.clone(), p));
             }
             a.load()?;
@@ -513,10 +466,10 @@ impl Account {
     }
 }
 
-fn nobody_there(addresses: &[SocketAddr]) -> String {
-    let place = addresses.first().map(|a| format!(" at {}", localserver::shown(*a))).unwrap_or_default();
+fn nobody_there(at: SocketAddr) -> String {
+    let at = localserver::shown(at);
     let mac = if cfg!(target_os = "macos") { " On this Mac, also check System Settings → Privacy & Security → Local Network." } else { "" };
-    format!("Church Show found no sync server{place}. Check the address, and that Local Connections are on in the server's settings.{mac}")
+    format!("Church Show found no sync server at {at}. Check the address, and that Local Connections are on in the server's settings.{mac}")
 }
 
 #[cfg(test)]
@@ -584,7 +537,7 @@ mod tests {
         let a = computer.start();
         let v = connect(&a, server.local());
         let check = v.check.expect("a code to compare");
-        assert_eq!((check.code, check.met.title.as_str(), check.why), (server.key.code(), "Grace Church", CheckFor::New));
+        assert_eq!((check.code, check.met.title.as_str()), (server.key.code(), "Grace Church"));
         assert_eq!((v.server, v.error), (None, None));
         // Not even by trying to sign in.
         assert_eq!(sign_in(&a).error.as_deref(), Some("Add your sync server first."));
@@ -601,49 +554,48 @@ mod tests {
         let v = sign_in(&a);
         assert!(v.signed_in, "{:?}", v.error);
         assert_eq!(server.count("web "), 0);
-        let name = format!("local:{}", server.id.as_str());
+        let name = format!("local:{}-{}", server.id.as_str(), String::from(server.key));
         assert_eq!(computer.saved.lock().unwrap().as_deref(), Some(name.as_str()));
-        assert!(ServerName::typed(&name).is_err(), "0.90.7 reads this as no server");
+        assert!(WebName::typed(&name).is_err(), "0.90.7 reads this as no server");
 
         // The next start is still signed in, and signing in again needs no code.
         let a = computer.start();
         assert!(a.view().signed_in);
         a.sign_out();
         idle(&a);
-        a.remove_server();
         assert_eq!(connect(&a, server.local()).check, None);
         assert_eq!(a.view().server.unwrap().saved(), name);
+        // Removed, it's asked again.
+        a.remove_server();
+        assert!(connect(&a, server.local()).check.is_some());
     }
 
-    /// A server that gives a known one's ID, with another key: a copy, or an impostor. It's never the known one.
+    /// The server was set up again from a backup, or an impostor gives its ID: another key is another server.
     #[test]
     fn a_server_with_a_known_id_and_another_key_is_another_server() {
-        let (computer, server) = (Computer::new(), StandIn::new());
-        let a = computer.start();
-        connect(&a, server.local());
-        a.code_matches();
-        let name = idle(&a).server;
-        a.remove_server();
-
+        let server = StandIn::new();
+        let (computer, a) = signed_in_locally(&server);
+        let name = a.view().server.unwrap();
+        a.sign_out();
+        idle(&a);
+        let logins = server.count("/v1/login");
         let twin = server.rebuilt();
-        let check = connect(&a, twin.local()).check.expect("a code to compare");
-        assert_eq!((check.why, check.code), (CheckFor::Twin, twin.key.code()));
+        assert_eq!(connect(&a, twin.local()).check.expect("a code to compare").code, twin.key.code());
         assert_eq!(twin.seen(), ["local GET /v1/hello"]);
         a.code_matches();
         let other = idle(&a).server.unwrap();
-        assert_eq!(other.saved(), format!("local:{}-{}", server.id.as_str(), &String::from(twin.key)[..16]));
-        assert!(ServerName::typed(other.saved()).is_err(), "0.90.7 reads this as no server");
+        assert_ne!(other, name);
         assert!(sign_in(&a).signed_in);
-        assert_eq!(server.count("/v1/login"), 0);
-        // It keeps its name after a restart, and the first server keeps its own.
+        assert_eq!(server.count("/v1/login"), logins);
+        // Both keep their names after a restart, and neither needs its code again.
         drop(a);
         std::thread::sleep(TICK * 2);
         let a = computer.start();
         assert_eq!((a.view().signed_in, a.view().server), (true, Some(other)));
         a.sign_out();
         idle(&a);
-        assert_eq!(connect(&a, server.local()).check, None, "its key is still known");
-        assert_eq!(a.view().server, name);
+        assert_eq!(connect(&a, server.local()).check, None);
+        assert_eq!(a.view().server, Some(name));
     }
 
     /// Two churches can both have a server at 192.168.1.20.
@@ -670,7 +622,7 @@ mod tests {
         idle(&a);
         a.remove_server();
         let check = connect(&a, second.local()).check.expect("a code to compare");
-        assert_eq!(check.why, CheckFor::New, "another server, not a changed one");
+        assert_eq!(check.code, second.key.code());
         a.code_matches();
         assert_ne!(idle(&a).server.unwrap(), name);
         assert!(sign_in(&a).signed_in);
@@ -727,13 +679,14 @@ mod tests {
         server.open_local();
         a.look_now();
         until(&a, Via::Network);
-        // The next start asks nothing over the internet when the server is in the room.
+        // At the next start, only the questions about the server itself go over the internet.
         drop(a);
-        let before = server.count("web ");
+        let synced = || server.seen().iter().filter(|s| s.starts_with("web ") && !s.contains("/v1/server") && !s.contains("/v1/proof")).count();
+        let before = synced();
         let a = computer.start();
         assert!(a.view().signed_in);
         assert_eq!(a.view().shown.via, Via::Network);
-        assert_eq!(server.count("web "), before);
+        assert_eq!(synced(), before);
     }
 
     /// Signed in on the local network, by comparing the code.
@@ -766,11 +719,23 @@ mod tests {
         let (computer, a) = signed_in_locally(&server);
         let name = a.view().server;
         eventually("its Web Address", || kept(&computer).contains(&server.web()));
+        // The password never goes there, only to the key that was confirmed.
         server.close_local();
         a.look_now();
         until(&a, Via::Internet);
         assert_eq!(reload(&a).error, None);
         assert_eq!(a.view().server, name);
+        a.change_password("old".into(), "new".into(), "new".into());
+        assert!(idle(&a).error.unwrap().contains("go to it only there"));
+        a.sign_out();
+        idle(&a);
+        assert!(sign_in(&a).error.unwrap().contains("go to it only there"));
+        assert_eq!(server.count("web POST /v1/login") + server.count("web POST /v1/password"), 0);
+        server.open_local();
+        assert!(sign_in(&a).signed_in);
+        server.close_local();
+        a.look_now();
+        until(&a, Via::Internet);
         // The admin clears the Web Address: it's forgotten.
         server.about(|about| about["web_address"] = serde_json::Value::Null);
         until(&a, Via::Nothing);
@@ -780,28 +745,47 @@ mod tests {
         eventually("no Web Address", || !kept(&computer).contains(&server.web()));
     }
 
-    /// A wrong Web Address on the server's card: another server is there, or a website.
+    /// A Web Address on the server's card that isn't the server's (any more): another server is there, or one
+    /// that's too busy to prove anything. It gets nothing, and its refusal signs nobody out.
     #[test]
-    fn a_wrong_web_address_from_the_server_gets_nothing_and_signs_nobody_out() {
-        let (server, wrong) = (StandIn::new(), StandIn::new());
-        let web = wrong.web();
-        server.about(|about| about["web_address"] = web.as_str().into());
-        let (computer, a) = signed_in_locally(&server);
-        eventually("the wrong address", || kept(&computer).contains(&web));
-        server.close_local();
-        a.look_now();
-        eventually("a look at it", || !wrong.seen().is_empty());
-        reload(&a);
-        assert!(a.view().signed_in);
-        assert_eq!(wrong.seen().len(), wrong.count("GET /v1/proof"), "only the question: {:?}", wrong.seen());
-        assert!(!wrong.headers().contains(&"authorization".to_string()));
-        server.open_local();
-        a.look_now();
-        until(&a, Via::Network);
-        assert_eq!(reload(&a).error, None);
+    fn a_web_address_without_a_proof_gets_nothing_and_signs_nobody_out() {
+        // The attack: the address worked and was proved, then somebody else has it.
+        for (proved_before, busy) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (server, other) = (StandIn::new(), StandIn::new());
+            other.busy_proofs(busy);
+            if !proved_before {
+                let web = other.web();
+                server.about(|about| about["web_address"] = web.as_str().into());
+            }
+            let (computer, a) = signed_in_locally(&server);
+            let web = if proved_before { server.web() } else { other.web() };
+            eventually("the address", || kept(&computer).contains(&web));
+            server.close_local();
+            a.look_now();
+            if proved_before {
+                until(&a, Via::Internet);
+                server.close_web();
+                other.move_web_to(&server);
+                a.look_now();
+            }
+            eventually("a look at it", || other.count("/v1/proof") > 0);
+            until(&a, Via::Nothing);
+            reload(&a);
+            a.look_now();
+            reload(&a);
+            assert!(a.view().signed_in);
+            let private: Vec<_> = other.seen_with("authorization");
+            // A request can still be on its way when the address changes hands. From the first look on, nothing goes there.
+            assert!(private.len() <= if proved_before { 1 } else { 0 }, "{private:?}");
+            server.open_local();
+            a.look_now();
+            until(&a, Via::Network);
+            assert_eq!(reload(&a).error, None);
+        }
     }
 
-    /// B says it has A's ID, key, addresses and name, when a person signs in to it or later.
+    /// B says it has A's ID, key, addresses and name, when a person signs in to it or later. A code of A's that a
+    /// person compares while signed in to B does nothing for B.
     #[test]
     fn a_server_that_says_its_another_one_gets_nothing_of_the_other() {
         for later in [false, true] {
@@ -819,7 +803,7 @@ mod tests {
             let name = acct.view().server.unwrap();
             acct.sign_out();
             idle(&acct);
-            let at_a = a.seen().len();
+            let at_a = a.seen_with("authorization").len();
 
             assert_eq!(connect(&acct, b.web()).error, None);
             assert!(sign_in(&acct).signed_in);
@@ -827,9 +811,18 @@ mod tests {
                 b.about(lie);
             }
             let asked = b.count("/v1/server");
-            eventually("B's word taken in", || b.count("/v1/server") > asked + 2);
+            eventually("B's word taken in", || b.count("/v1/server") > asked + 1);
             assert_eq!(acct.view().server.unwrap().saved(), b.web(), "B is only B");
-            assert_eq!(a.seen()[at_a..].iter().filter(|s| !s.contains("/v1/proof") && !s.contains("/v1/hello")).count(), 0, "{:?}", &a.seen()[at_a..]);
+            // A is near and announced, and the person tries its address.
+            announce(&acct, &a);
+            acct.look_now();
+            let v = connect(&acct, a.local());
+            assert!(v.check.is_none() && v.error.unwrap().contains("isn't the one this computer is signed in to"));
+            acct.code_matches();
+            idle(&acct);
+            assert_eq!(acct.view().shown.via, Via::Internet);
+            assert_eq!((a.seen_with("authorization").len(), a.count("/v1/login")), (at_a, 1));
+            assert!(!web_entries(&computer).contains(&String::from(a.key)), "A's key isn't B's");
             acct.sign_out();
             idle(&acct);
 
@@ -845,8 +838,12 @@ mod tests {
             reload(&acct);
             std::thread::sleep(TICK * 10);
             assert_eq!(b.seen()[at_b..], [] as [String; 0]);
-            drop(computer);
         }
+    }
+
+    /// The web entries as they're saved.
+    fn web_entries(computer: &Computer) -> String {
+        serde_json::from_str::<serde_json::Value>(&kept(computer)).unwrap()["web"].to_string()
     }
 
     /// B says that its Web Address is one that a person later types for A.
@@ -860,34 +857,87 @@ mod tests {
         assert!(acct.connection.at(&claimed).is_none(), "app updates from there don't go to B");
         acct.sign_out();
         idle(&acct);
-        let at_b = b.seen().len();
+        let at_b = b.seen_with("authorization").len();
+        let logins = b.count("/v1/login");
         assert_eq!(connect(&acct, &claimed).error, None);
         assert!(sign_in(&acct).signed_in);
         assert_eq!(acct.view().server.unwrap().saved(), claimed);
-        assert_eq!((a.count("web POST /v1/login"), b.seen().len()), (1, at_b));
+        // A look at B that had begun can still say hello. Nothing about the account goes there.
+        assert_eq!((a.count("web POST /v1/login"), b.count("/v1/login"), b.seen_with("authorization").len()), (1, logins, at_b));
     }
 
-    /// The server moved to a new address from a backup, and the old one still runs.
+    /// The server moved to a new Web Address, with its key or from a backup, and the old one still runs. The
+    /// address a person types gets the password, whatever this computer knew.
     #[test]
-    fn a_typed_address_is_used_although_a_server_with_the_same_id_is_near() {
-        let old = StandIn::new();
-        let new = old.rebuilt();
-        new.close_local();
-        let (_computer, a) = signed_in_locally(&old);
+    fn a_typed_address_always_gets_the_password() {
+        for same_key in [true, false] {
+            let old = StandIn::new();
+            let new = if same_key { StandIn::with_key_of(&old) } else { old.rebuilt() };
+            new.close_local();
+            let (computer, a) = signed_in_locally(&old);
+            a.sign_out();
+            idle(&a);
+            connect(&a, old.web());
+            assert!(sign_in(&a).signed_in);
+            until(&a, Via::Network);
+            a.sign_out();
+            idle(&a);
+            let before = (old.count("/v1/login"), old.count("/v1/me"));
+
+            assert_eq!(connect(&a, new.web()).error, None);
+            announce(&a, &old);
+            assert!(sign_in(&a).signed_in);
+            assert_eq!(a.view().server.unwrap().saved(), new.web());
+            let asked = new.count("/v1/server");
+            eventually("some looks", || new.count("/v1/server") > asked + 1);
+            assert_eq!(reload(&a).error, None);
+            assert_eq!(a.view().shown.via, Via::Internet);
+            assert_eq!((old.count("/v1/login"), old.count("/v1/me"), new.count("web POST /v1/login")), (before.0, before.1, 1));
+            assert!(!a.view().shown.changed, "it isn't about this server");
+            // Every one of them is an entry of its own.
+            let kept: serde_json::Value = serde_json::from_str(&kept(&computer)).unwrap();
+            assert_eq!((kept["web"].as_array().unwrap().len(), kept["local"].as_array().unwrap().len()), (2, 1));
+        }
+    }
+
+    /// A server that's too busy to prove its address stays the server it is, without a local way until it can.
+    #[test]
+    fn a_busy_proof_changes_nothing_but_the_way() {
+        let server = StandIn::new();
+        server.busy_proofs(true);
+        let (computer, a) = signed_in_on_the_web(&server);
+        let asked = server.count("/v1/proof");
+        eventually("a busy answer", || server.count("/v1/proof") > asked);
         a.sign_out();
         idle(&a);
-        let before = old.seen().len();
-        assert_eq!(connect(&a, new.web()).error, None);
-        announce(&a, &old);
+        connect(&a, server.web());
         assert!(sign_in(&a).signed_in);
-        assert_eq!(a.view().server.unwrap().saved(), new.web());
-        let asked = new.count("/v1/server");
-        eventually("some looks", || new.count("/v1/server") > asked + 2);
-        assert_eq!(reload(&a).error, None);
-        assert!(old.seen()[before..].iter().all(|s| s == "local GET /v1/hello"), "{:?}", &old.seen()[before..]);
-        // It's worth a line in Settings, but the server in use works.
-        eventually("the note in Settings", || a.view().shown.changed);
-        assert!(!a.view().shown.stopped());
+        assert_eq!((a.view().server.unwrap().saved(), a.view().shown.via), (server.web(), Via::Internet));
+        assert_eq!(server.count("local "), 0);
+        let kept: serde_json::Value = serde_json::from_str(&kept(&computer)).unwrap();
+        assert_eq!((kept["web"].as_array().unwrap().len(), kept["local"].as_array().unwrap().len()), (1, 0));
+        server.busy_proofs(false);
+        a.sign_out();
+        idle(&a);
+        assert!(sign_in(&a).signed_in);
+        until(&a, Via::Network);
+    }
+
+    /// The server behind a typed Web Address was rebuilt: it proves its new key for the same address.
+    #[test]
+    fn a_new_key_proved_at_the_typed_address_replaces_the_old_one() {
+        let server = StandIn::new();
+        let (_computer, a) = signed_in_on_the_web(&server);
+        until(&a, Via::Network);
+        let name = a.view().server;
+        let rebuilt = server.rebuilt();
+        server.close_local();
+        server.close_web();
+        rebuilt.move_web_to(&server);
+        rebuilt.about(|_| {});
+        a.look_now();
+        eventually("the new key", || rebuilt.count("local GET /v1/server") > 0 && a.view().shown.via == Via::Network);
+        assert_eq!((a.view().server, reload(&a).error), (name, None));
     }
 
     /// The same key at a server with other accounts (its whole folder was copied): it refuses this computer's
@@ -897,13 +947,24 @@ mod tests {
         let server = StandIn::new();
         let copy = StandIn::with_key_of(&server);
         server.close_local();
-        let (_computer, a) = signed_in_on_the_web(&server);
-        eventually("the key", || a.connection.has_a_key(&a.view().server.unwrap()));
+        let (computer, a) = signed_in_on_the_web(&server);
+        eventually("the key", || kept(&computer).contains(&String::from(server.key)));
         announce(&a, &copy);
         a.look_now();
         eventually("a look", || copy.count("local GET /v1/server") > 0);
         assert_eq!(reload(&a).error, None);
         assert_eq!((a.view().signed_in, a.view().shown.via), (true, Via::Internet));
+        // The same when the copy takes the address over that's in use.
+        server.open_local();
+        a.look_now();
+        until(&a, Via::Network);
+        server.close_local();
+        copy.move_local_to(server.local());
+        for _ in 0..3 {
+            reload(&a);
+            assert!(a.view().signed_in);
+        }
+        until(&a, Via::Internet);
         // A refusal by the server itself is one.
         server.close_web();
         let other = StandIn::with_id_of(&server);
@@ -939,8 +1000,8 @@ mod tests {
         server.move_local_to("127.0.0.1:0".parse().unwrap());
         let v = connect(&a, server.local());
         assert_eq!((v.check, v.error), (None, None));
-        assert_eq!(until(&a, Via::Network).shown.address, server.local().to_string());
-        let name = a.view().server;
+        eventually("the new address", || a.view().shown.address == server.local().to_string());
+        assert_eq!((until(&a, Via::Network).check, reload(&a).error), (None, None));
 
         let other = StandIn::new();
         let error = connect(&a, other.local()).error.unwrap();
@@ -948,14 +1009,12 @@ mod tests {
         assert_eq!(other.seen(), ["local GET /v1/hello"]);
         assert!(connect(&a, other.web()).error.unwrap().contains("sign out first"));
 
+        // Set up again, it's another server: nothing here can give this one its key.
         let rebuilt = server.rebuilt();
         server.close_local();
-        let check = connect(&a, rebuilt.local()).check.expect("a code to compare");
-        assert_eq!((check.why, rebuilt.seen().len()), (CheckFor::Changed, 1));
-        a.code_matches();
-        idle(&a);
-        assert_eq!(until(&a, Via::Network).shown.address, rebuilt.local().to_string());
-        assert_eq!((a.view().server, reload(&a).error), (name, None));
+        let v = connect(&a, rebuilt.local());
+        assert!(v.check.is_none() && v.error.unwrap().contains("it was set up again"));
+        assert_eq!(rebuilt.seen().len(), rebuilt.count("/v1/hello"));
     }
 
     /// The first connection on the local network can make a Mac ask for permission.
@@ -968,7 +1027,7 @@ mod tests {
         connect(&a, server.web());
         assert!(sign_in(&a).signed_in);
         announce(&a, &server);
-        eventually("the key", || a.connection.has_a_key(&a.view().server.unwrap()));
+        eventually("the key", || kept(&computer).contains(&String::from(server.key)));
         a.look_now();
         std::thread::sleep(TICK * 10);
         assert_eq!((server.count("local "), a.view().shown.via), (0, Via::Internet));
@@ -1033,38 +1092,26 @@ mod tests {
         assert_eq!(reload(&a).error, None);
     }
 
+    /// The same server added both ways is two entries, each with its own saved state.
     #[test]
-    fn signing_in_the_other_way_uses_the_same_name() {
-        let server = StandIn::new();
-        // First on the network, then through the Web Address, which the server proves.
-        let (_computer, a) = signed_in_locally(&server);
-        let name = a.view().server;
-        a.sign_out();
-        idle(&a);
-        let local = server.count("local POST /v1/login");
-        connect(&a, server.web());
-        assert!(sign_in(&a).signed_in);
-        assert_eq!(a.view().server, name);
-        assert_eq!((server.count("web POST /v1/login"), server.count("local POST /v1/login")), (1, local), "the password goes to the typed address");
-        until(&a, Via::Network);
-        // First through the Web Address, then on the network, without a code: the key is known.
+    fn the_same_server_added_both_ways_is_two() {
         let server = StandIn::new();
         let (_computer, a) = signed_in_on_the_web(&server);
         until(&a, Via::Network);
-        let name = a.view().server;
+        let web = a.view().server;
         a.sign_out();
         idle(&a);
-        assert_eq!(connect(&a, server.local()).check, None);
+        assert!(connect(&a, server.local()).check.is_some(), "a person hasn't confirmed its code");
+        a.code_matches();
+        assert_ne!(idle(&a).server, web);
         assert!(sign_in(&a).signed_in);
-        assert_eq!(a.view().server, name);
-        // A server that can't prove the address gets a name of its own.
-        let server = StandIn::new();
-        let (_computer, a) = signed_in_locally(&server);
-        server.about(|about| about["web_address"] = serde_json::Value::Null);
+        assert_eq!((server.count("web POST /v1/login"), server.count("local POST /v1/login")), (1, 1), "each to its own root");
         a.sign_out();
         idle(&a);
         connect(&a, server.web());
-        assert_eq!(a.view().server.unwrap().saved(), server.web());
+        assert_eq!(a.view().server, web);
+        assert!(sign_in(&a).signed_in);
+        assert_eq!((server.count("web POST /v1/login"), server.count("local POST /v1/login")), (2, 1));
     }
 
     #[test]
@@ -1079,35 +1126,36 @@ mod tests {
         assert!(server.count("/v1/server") <= 2, "at the sign-in, and once after it: {:?}", server.seen());
     }
 
-    /// The server was set up again from a backup: the same ID, another key.
+    /// The server a person confirmed has another key now. Church Show says so, and only adding it again helps.
     #[test]
-    fn a_changed_key_stops_the_local_connection_until_a_person_compares_it() {
+    fn another_key_stops_a_confirmed_server() {
         let server = StandIn::new();
-        let (_computer, a) = signed_in_on_the_web(&server);
-        until(&a, Via::Network);
+        let (_computer, a) = signed_in_locally(&server);
         let name = a.view().server;
         let rebuilt = server.rebuilt();
+        rebuilt.about(|_| {});
         server.close_local();
         rebuilt.move_local_to(server.local());
         a.look_now();
-        let start = Instant::now();
-        while !a.view().shown.changed {
-            assert!(start.elapsed() < Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(a.view().shown.via, Via::Internet);
-        assert_eq!(reload(&a).error, None, "it keeps working through the Web Address");
+        eventually("the note", || a.view().shown.changed);
+        // It still works through the Web Address it proved, and says so only in Settings.
+        until(&a, Via::Internet);
+        assert!(!a.view().shown.stopped());
+        assert_eq!(reload(&a).error, None);
+        server.close_web();
+        a.look_now();
+        until(&a, Via::Nothing);
+        assert!(a.view().shown.stopped());
+        assert!(reload(&a).error.unwrap().contains("another key"));
         assert_eq!(rebuilt.seen().len(), rebuilt.count("GET /v1/hello"), "{:?}", rebuilt.seen());
 
-        a.check_again();
-        let check = idle(&a).check.expect("a code to compare");
-        assert_eq!((check.code, check.why), (rebuilt.key.code(), CheckFor::Changed));
-        a.code_matches();
+        a.sign_out();
         idle(&a);
-        let v = until(&a, Via::Network);
-        assert!(!v.shown.changed);
-        assert_eq!((v.server, reload(&a).error), (name, None));
-        assert!(rebuilt.count("GET /v1/me") > 0);
+        a.remove_server();
+        assert_eq!(connect(&a, rebuilt.local()).check.unwrap().code, rebuilt.key.code());
+        a.code_matches();
+        assert_ne!(idle(&a).server, name);
+        assert!(sign_in(&a).signed_in);
     }
 
     #[test]
@@ -1126,7 +1174,7 @@ mod tests {
     #[test]
     fn a_server_that_isnt_right_is_not_asked_again_and_again() {
         let server = StandIn::new();
-        let (_computer, a) = signed_in_on_the_web(&server);
+        let (_computer, a) = signed_in_locally(&server);
         until(&a, Via::Network);
         let rebuilt = server.rebuilt();
         server.close_local();
@@ -1163,7 +1211,7 @@ mod tests {
             assert_eq!(server.seen().iter().filter(|s| s.contains(" PUT ")).collect::<Vec<_>>(), [&format!("{put} /v1/blobs/abc")]);
             let got = file.with_extension("got");
             assert!(client.download("abc", &got, 10, &|_, _| {}).is_err(), "it arrived whole, but \"abc\" isn't its real SHA-256");
-            assert_eq!(server.seen().last().unwrap(), "web GET /v1/blobs/abc");
+            assert_eq!((server.count("web GET /v1/blobs/abc"), server.count("local GET /v1/blobs/abc")), (1, 0));
         }
         std::fs::remove_file(&file).unwrap();
     }

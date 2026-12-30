@@ -19,7 +19,8 @@ type Hook = Box<dyn Fn(&str) + Send + Sync>;
 #[derive(Default)]
 struct Kept {
     seen: Vec<String>,
-    headers: Vec<String>,
+    /// The names of each request's headers.
+    headers: Vec<Vec<String>>,
     /// Synced items: (item, seq).
     records: BTreeMap<String, (Value, i64)>,
     blobs: HashMap<String, Vec<u8>>,
@@ -27,6 +28,8 @@ struct Kept {
     about: Option<Value>,
     /// Passes questions for a proof on to the server at this Web Address.
     passes_on: Option<String>,
+    /// Too busy to prove anything.
+    busy: bool,
 }
 
 struct Inner {
@@ -239,6 +242,10 @@ impl StandIn {
         self.inner.kept.lock().unwrap().passes_on = Some(other.web());
     }
 
+    pub fn busy_proofs(&self, busy: bool) {
+        self.inner.kept.lock().unwrap().busy = busy;
+    }
+
     /// A server from before Local Connections.
     pub fn older(&self) {
         self.inner.kept.lock().unwrap().about = None;
@@ -257,9 +264,15 @@ impl StandIn {
         self.seen().iter().filter(|s| s.contains(what)).count()
     }
 
+    /// The requests with this header.
+    pub fn seen_with(&self, header: &str) -> Vec<String> {
+        let kept = self.inner.kept.lock().unwrap();
+        kept.seen.iter().zip(&kept.headers).filter(|(_, h)| h.iter().any(|h| h == header)).map(|(s, _)| s.clone()).collect()
+    }
+
     /// The names of the last request's headers, sorted.
     pub fn headers(&self) -> Vec<String> {
-        self.inner.kept.lock().unwrap().headers.clone()
+        self.inner.kept.lock().unwrap().headers.last().cloned().unwrap_or_default()
     }
 
     /// Puts an item on the server, as another computer would.
@@ -330,7 +343,7 @@ impl Inner {
         {
             let mut kept = self.kept.lock().unwrap();
             kept.seen.push(what.clone());
-            kept.headers = headers.keys().cloned().collect();
+            kept.headers.push(headers.keys().cloned().collect());
         }
         if let Some(hook) = self.hook.lock().unwrap().as_ref() {
             hook(&what);
@@ -377,6 +390,7 @@ impl Inner {
             ("GET", "/health") => return ok(json!({ "ok": true, "version": "0.26.0a" })),
             ("GET", "/v1/hello") if door == "local" => return ok(json!({ "server_id": self.id, "name": "Grace Church", "version": "0.26.0a" })),
             ("POST", "/v1/login") => return ok(json!({ "token": self.token })),
+            ("GET", "/v1/proof") if self.kept.lock().unwrap().busy => return no(503),
             ("GET", "/v1/proof") => return self.prove(query).map_or(no(404), ok),
             _ => {}
         }

@@ -302,7 +302,7 @@ pub(super) fn update_sync(ws: &Workspace, v: &View, sync: &Syncer) {
     g.set_acct_sync_problem(st.error.is_some() || !st.skipped.is_empty());
     // The top bar: the Sync button and its quick menu, and the profile bubble.
     let (state, title, detail) = match stopped {
-        true => (SyncState::Problem, "The server's identity changed".into(), "The server on your network has another key than the one this computer knows, so Church Show doesn't use it. Compare its Server Code in Settings → Account.".into()),
+        true => (SyncState::Problem, "Couldn't sync".into(), "The server on your network has another key than the one you confirmed, so Church Show doesn't use it. See Settings → Account.".into()),
         false => top_bar_sync(signed_in, &st),
     };
     ws.set_sync_state(state);

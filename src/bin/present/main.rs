@@ -80,6 +80,7 @@ mod terminate;
 mod account;
 mod keychain;
 mod connection;
+mod known;
 mod librarysync;
 mod filesync;
 mod servicesections;

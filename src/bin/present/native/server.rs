@@ -4,7 +4,7 @@
 //! from Settings → Account.
 
 use super::{NearbyServer, ServerSetup, SettingsData, Workspace};
-use crate::account::{CheckFor, Job, View};
+use crate::account::{Job, View};
 use crate::localserver::{self, Met, ServerKey};
 use crate::ui::Ui;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -73,10 +73,6 @@ pub(super) fn wire(ui: &Arc<Ui>, ws: &Workspace) {
     }
     {
         let acct = ui.account.clone();
-        g.on_check_again(move || acct.check_again());
-    }
-    {
-        let acct = ui.account.clone();
         g.on_code_matches(move || acct.code_matches());
     }
     {
@@ -129,10 +125,6 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
     if v.busy.is_none() && ASK.replace(false) && v.server.is_none() && !g.get_open() && !ws.get_presenting() {
         show(ws, 0, false);
     }
-    // Settings → Account asked for the new Server Code.
-    if !g.get_open() && finished == Some(Job::Connecting) && v.signed_in && v.check.is_some() {
-        show(ws, 2, true);
-    }
     if !g.get_open() {
         return;
     }
@@ -142,11 +134,6 @@ pub(super) fn follow(ws: &Workspace, v: &View, finished: Option<Job>) {
                 g.set_check_title(if check.met.title.is_empty() { "A sync server".into() } else { check.met.title.as_str().into() });
                 g.set_check_address(localserver::shown(check.met.at).into());
                 g.set_check_code(check.code.as_str().into());
-                g.set_check_kind(match check.why {
-                    CheckFor::New => 0,
-                    CheckFor::Changed => 1,
-                    CheckFor::Twin => 2,
-                });
                 g.set_step(2);
             }
             None if v.signed_in => g.set_open(false),
