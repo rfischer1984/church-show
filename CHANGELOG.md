@@ -4,6 +4,11 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.91.1 alpha — 2026-12-29
+
+- New: A video in a service takes more videos and pictures, as a picture does. Drop one on the video's title bar or at either end of its slide, and they become one group. The first video is slide 1. A drop on the middle of the slide still replaces the video.
+- Fixed an issue where Church Show looked for a sync server's local address twice when it opened. Away from the server's network, that was 2 seconds of extra looking each time.
+
 ## 0.91.0 alpha — 2026-12-29
 
 - New: Church Show finds sync servers on your network. Settings → Account → Add Server… lists them by name, and you can also type a server's local address. This needs Church Show Sync 0.26.0a or newer with Local Connections turned on.

@@ -269,8 +269,18 @@ impl Route {
         let mut now = self.now.lock().unwrap();
         now.looking = true;
         now.look += 1;
-        drop(now);
         self.wake.ask(Asked::Now);
+    }
+
+    /// What a look begins with, and what was asked up to now: this look answers it, so it doesn't make another one.
+    pub fn begin(&self) -> (Now, Asked) {
+        let now = self.now.lock().unwrap();
+        (now.clone(), self.wake.wait(Duration::ZERO))
+    }
+
+    /// Whether somebody signed in since a look began at `began`.
+    pub fn is_outdated(&self, began: &Now) -> bool {
+        self.now.lock().unwrap().look != began.look
     }
 
     /// What a look found that began at `began`. Returns whether that's news.
@@ -321,7 +331,7 @@ pub struct Wake {
     bell: Condvar,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Asked {
     #[default]
     No,

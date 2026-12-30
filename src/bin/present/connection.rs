@@ -398,17 +398,27 @@ impl Connection {
     /// One round of the thread that keeps the way up to date. Returns whether anything changed.
     /// `client` gives the sign-in.
     pub fn keep_up(&self, round: &mut Round, asked: Asked, client: impl Fn() -> Option<Client>) -> bool {
-        let Some(server) = self.server() else {
+        // `use_server` asks while it holds `current`, so what it asks is never taken for the server before.
+        let current = self.current.lock().unwrap();
+        let Some(server) = current.clone() else {
             *round = Round::default();
             return false;
         };
+        // The route first: a sign-in that comes after this makes the look not count (`Route::look_again`).
+        let (mut now, more) = server.route().begin();
+        drop(current);
+        let mut asked = asked.max(more);
         if !round.route.as_ref().is_some_and(|r| Arc::ptr_eq(r, server.route())) {
             *round = Round { route: Some(server.route().clone()), gap: SOON, networks: networks(), ..Default::default() };
         }
+        let mut signed_in = client();
+        while server.route().is_outdated(&now) {
+            let (later, more) = server.route().begin();
+            (now, asked) = (later, asked.max(more));
+            signed_in = client();
+        }
         round.asked |= asked == Asked::Soon;
-        // The route first: a sign-in that comes after this makes the look not count (`Route::look_again`).
-        let now = server.route().now();
-        let client = client().filter(|c| c.name() == server.name());
+        let client = signed_in.filter(|c| c.name() == server.name());
         let mut news = false;
 
         // Without a local side there's nothing to choose.

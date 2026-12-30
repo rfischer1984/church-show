@@ -688,6 +688,32 @@ mod tests {
         assert_eq!(synced(), before);
     }
 
+    #[test]
+    fn a_computer_away_from_the_server_looks_there_once_at_the_start() {
+        let server = StandIn::new();
+        let (computer, a) = signed_in_on_the_web(&server);
+        until(&a, Via::Network);
+        drop(a);
+        // Something takes connections at the local address and never answers.
+        server.close_local();
+        let silent = std::net::TcpListener::bind(server.local()).unwrap();
+        let tries: Arc<Mutex<Vec<Instant>>> = Arc::default();
+        let noted = tries.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for connection in silent.incoming().take(2) {
+                noted.lock().unwrap().push(Instant::now());
+                held.push(connection);
+            }
+        });
+        let a = computer.start();
+        assert_eq!((a.view().signed_in, a.view().shown.via), (true, Via::Internet));
+        eventually("a later look", || tries.lock().unwrap().len() > 1);
+        let tries = tries.lock().unwrap();
+        // A look takes 2 seconds. The next one is the usual one, a second after it here.
+        assert!(tries[1] - tries[0] > Duration::from_millis(2900), "{:?}", tries[1] - tries[0]);
+    }
+
     /// Signed in on the local network, by comparing the code.
     fn signed_in_locally(server: &StandIn) -> (Computer, Arc<Account>) {
         let computer = Computer::new();

@@ -373,10 +373,11 @@ fn last_card_of_item(pos: &[usize], card: usize) -> usize {
 }
 
 /// Whether a service item with source `src` takes slides dropped into its box: a presentation, a Bible
-/// passage, or a picture (it becomes a presentation of its own in the service, the picture first).
+/// passage, or a picture or video (it becomes a presentation of its own in the service, with that as slide 1).
 pub(super) fn takes_slides(src: &str) -> bool {
+    use churchshow::media::MediaKind;
     match src.strip_prefix("media:") {
-        Some(p) => churchshow::media::MediaKind::of_path(std::path::Path::new(p)) == Some(churchshow::media::MediaKind::Image),
+        Some(p) => matches!(MediaKind::of_path(std::path::Path::new(p)), Some(MediaKind::Image | MediaKind::Video)),
         None => super::service_clips::EditKind::of(src) == super::service_clips::EditKind::Clip,
     }
 }
@@ -419,9 +420,9 @@ pub(super) enum Into {
     Words(String),
 }
 
-/// Pictures, videos or words dropped into item `pos` (a presentation, song, Bible passage or picture) go in
+/// Pictures, videos or words dropped into item `pos` (a presentation, song, Bible passage, picture or video) go in
 /// by slide `offset` (after it, or before it), on the service's own copy of it (the library and the
-/// Bible don't change, like Edit). A picture item's copy is a presentation with the picture as slide 1. `remove` are items that moved in (an image tile dragged there): they leave the list. Undo
+/// Bible don't change, like Edit). A picture or video item's copy is a presentation with it as slide 1. `remove` are items that moved in (an image tile dragged there): they leave the list. Undo
 /// puts the copy and the list back.
 pub(super) fn insert_into_item(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, current: &str, pos: usize, offset: usize, after: bool, what: Vec<Into>, remove: Vec<usize>) {
     let id = current.strip_prefix("op:").unwrap_or_default().to_string();
@@ -1706,7 +1707,9 @@ mod tests {
         assert!(super::takes_slides("file:/x/Welcome.bcog"));
         assert!(super::takes_slides("scripture:{}"));
         assert!(super::takes_slides("media:/x/logo.png"));
-        assert!(!super::takes_slides("media:/x/clip.mp4"));
+        assert!(super::takes_slides("media:/x/clip.mp4"));
+        assert!(!super::takes_slides("media:/x/song.mp3"));
+        assert!(!super::takes_slides("media:/x/pages.pdf"));
         assert!(!super::takes_slides("song:{}"));
         assert!(!super::takes_slides("file:/x/talk.pdf"));
     }
