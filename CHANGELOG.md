@@ -4,6 +4,13 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.91.4 alpha — 2026-12-30
+
+- Fixed an issue where Next started the same video again. It happened after Clear all, when another picture or video was dropped on a video that was playing.
+- Fixed an issue where the service log always said 0 pictures and never counted a late one.
+- Improved: New Service starts on the library that's open on the left. Before, it could start on the team while My Library was open.
+- Improved: The New Services choice in the account menu is now called AI Assistant Services, because that's all it changes.
+
 ## 0.91.3 alpha — 2026-12-30
 
 - New: Church Show can keep a service log while you present. It has the slides, black and clear, lanes, warnings, late pictures and memory use, so problems are easier to track down. Turn on "Keep a service log" in Settings, General. Copy there copies the newest log, also while you present, so you can paste it to whoever is helping you. Email addresses, web addresses and PINs are left out. The names of songs, slides and files are in it.

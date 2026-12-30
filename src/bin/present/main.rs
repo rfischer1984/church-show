@@ -677,7 +677,7 @@ impl App {
         if self.black {
             return "[black]".into();
         }
-        if self.slide_cleared {
+        if self.place_cleared() {
             return format!("[slide cleared]{media}");
         }
         let Some(s) = self.slides.get(self.index) else { return String::new() };
@@ -1491,7 +1491,7 @@ impl App {
     }
 
     /// The slide at `place` was cleared. Words cleared earlier don't count once a picture is up.
-    fn place_cleared(&self) -> bool {
+    pub(crate) fn place_cleared(&self) -> bool {
         self.slide_cleared && (self.on_picture().is_none() || self.picture_hidden())
     }
 
@@ -1595,6 +1595,7 @@ impl App {
     }
 
     fn paint_output(&mut self) {
+        let began = Instant::now();
         let Some(o) = &self.output else { return };
         let size = o.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -1630,6 +1631,8 @@ impl App {
             frame.copy_to_0rgb(&mut buf);
             let _ = buf.present();
         }
+        let moving = self.video_playing() || self.animating();
+        self.frames.painted(began, Instant::now(), moving);
         timing(&format!("main {}x{} fade {:.2}", size.width, size.height, self.slide_fade.map_or(1.0, |f| f.t())));
     }
 
@@ -1664,7 +1667,7 @@ impl App {
 
     /// What each screen is doing, and how the sync server is reached.
     fn screens_line(&self) -> String {
-        let main = if self.black { "black" } else if self.slide_cleared && self.media.is_none() { "cleared" } else if self.slide_cleared { "slide cleared" } else if self.paused { "paused" } else { "on" };
+        let main = if self.black { "black" } else if self.place_cleared() && self.media.is_none() { "cleared" } else if self.place_cleared() { "slide cleared" } else if self.paused { "paused" } else { "on" };
         let others = self.channels.iter().filter(|c| !c.follow).map(|c| {
             let what = if c.black { "black".to_string() } else if c.cleared { "cleared".to_string() } else { format!("{} slide {}/{}", c.title, c.index + 1, c.slides.len()) };
             format!("; {}: {what}", c.name)
@@ -2738,7 +2741,7 @@ impl App {
                 self.swap_deck((title, items, fresh), next, next_shown);
                 return self.publish();
             }
-            let cleared = self.slide_cleared;
+            let cleared = self.place_cleared();
             let (i, gone) = match next {
                 Some(i) => (i, false),
                 None => (self.index.min(fresh.len().saturating_sub(1)), true),
@@ -3133,6 +3136,9 @@ impl ApplicationHandler<Ev> for App {
             return el.exit();
         }
         let animating = self.animating();
+        if !animating && !self.video_playing() {
+            self.frames.rest();
+        }
         if animating {
             self.redraw_main();
             self.preview_dirty.set(true);
@@ -3217,8 +3223,6 @@ impl ApplicationHandler<Ev> for App {
             WindowEvent::RedrawRequested if is_output => {
                 let t = Instant::now();
                 self.paint_output();
-                let moving = self.video_playing() || self.animating();
-                self.frames.painted(t, Instant::now(), moving);
                 slow("paint main", t)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if is_workspace => {

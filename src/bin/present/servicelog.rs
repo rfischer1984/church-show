@@ -179,6 +179,11 @@ impl Frames {
         self.last = moving.then_some(now);
     }
 
+    /// Nothing moves any more (the video ended or was paused): the next picture can't be late.
+    pub fn rest(&mut self) {
+        self.last = None;
+    }
+
     /// The minute's line, once a minute.
     pub fn minute(&mut self, now: Instant) -> Option<String> {
         if now - *self.told.get_or_insert(now) < Duration::from_secs(60) {
@@ -251,6 +256,11 @@ mod tests {
         let line = f.minute(t + ms(60_000)).unwrap();
         assert!(line.starts_with("check: 4 pictures, the slowest took 40 ms, 1 late, the longest wait 400 ms"), "{line}");
         assert_eq!(f.minute(t + ms(61_000)), None);
+        f.painted(t + ms(62_000), t + ms(62_010), true);
+        f.rest();
+        f.painted(t + ms(70_000), t + ms(70_010), true);
+        let line = f.minute(t + ms(120_000)).unwrap();
+        assert!(line.starts_with("check: 2 pictures, the slowest took 10 ms, none late"), "after a video ended: {line}");
     }
 
     #[test]

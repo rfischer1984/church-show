@@ -383,9 +383,9 @@ pub(super) fn pick_service_library(ws: &Workspace, index: i32, fallback_name: &s
     refresh_service_options(ws, fallback_name, true);
 }
 
-/// The libraries a service can go to. It opens on the one new services go to (the account menu's New Services).
+/// The libraries a service can go to. It opens on the one that is open on the left.
 fn refresh_service_libraries(ws: &Workspace, opening: bool) {
-    let picked = if opening { teams::default_team() } else { service_team(ws) };
+    let picked = if opening { teams::active_team() } else { service_team(ws) };
     let latest = teams::view().teams;
     ws.set_svc_library_index(library_index(&latest, picked.as_deref()));
     if opening || SERVICE_TEAMS.with_borrow(|old| *old != latest) {
@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_service_opens_on_the_library_new_services_go_to() {
+    fn a_new_service_opens_on_the_library_on_the_left() {
         let team = |id: &str| teams::Team { id: id.into(), name: id.into(), lead: false };
         let teams = [team("music"), team("worship")];
         assert_eq!(library_index(&teams, None), 0, "My Library");

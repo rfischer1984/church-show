@@ -406,7 +406,7 @@ fn sync_text(st: &Status) -> String {
     }
 }
 
-/// Gives the default destination a home beside the SuiteSpot account controls.
+/// Where a service made by an AI assistant goes (New Service has its own Library list).
 pub(super) fn library_preferences(ws: &Workspace) -> Vec<(String, Option<super::menus::Then>)> {
     use slint::Model;
     let g = ws.global::<super::TeamsData>();
@@ -414,14 +414,14 @@ pub(super) fn library_preferences(ws: &Workspace) -> Vec<(String, Option<super::
         return Vec::new();
     }
     let label = if g.get_default_to_team() {
-        "New Services: Team Library…"
+        "AI Assistant Services: Team Library…"
     } else {
-        "New Services: My Library…"
+        "AI Assistant Services: My Library…"
     };
     vec![super::menus::item(label, |ws| {
         let g = ws.global::<super::TeamsData>();
         let use_team = !g.get_default_to_team();
-        let title = if use_team { "Use the Team Library for new services?" } else { "Use My Library for new services?" };
+        let title = if use_team { "Put services an AI assistant makes in the Team Library?" } else { "Put services an AI assistant makes in My Library?" };
         super::menus::ask(ws, title, "Use this library", move |ws| {
             ws.global::<super::TeamsData>().invoke_choose_default(use_team);
         });

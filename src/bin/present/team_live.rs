@@ -682,8 +682,10 @@ impl crate::App {
                 if let Some(place) = undone {
                     self.keep_undone_picture((title, items, fresh), place);
                 } else if let Some(next) = goes_on {
-                    let shown = (!self.slide_cleared).then_some(next);
-                    self.swap_deck((title, items, fresh), next, shown);
+                    // (Clear all before it was clicked doesn't count: it is up.)
+                    let cleared = self.place_cleared();
+                    self.slide_cleared = cleared;
+                    self.swap_deck((title, items, fresh), next, (!cleared).then_some(next));
                 } else if new_picture && pin.is_none() && !got_words {
                     let src = self.src.clone();
                     let cleared = self.slide_cleared;
