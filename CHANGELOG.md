@@ -4,7 +4,7 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
-## 0.91.0 alpha — not released yet
+## 0.91.0 alpha — 2026-12-29
 
 - New: Church Show finds sync servers on your network. Settings → Account → Add Server… lists them by name, and you can also type a server's local address. This needs Church Show Sync 0.26.0a or newer with Local Connections turned on.
 - New: The first time a computer connects to a server on your network, Church Show shows a code. Compare it with the Server Code on the server's admin page. Nothing about you is sent until you say the codes match.
