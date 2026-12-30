@@ -59,7 +59,7 @@ impl ServerId {
 }
 
 /// The SHA-256 of a server's public key (its SubjectPublicKeyInfo).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ServerKey([u8; 32]);
 
@@ -178,8 +178,18 @@ impl Proven {
     }
 }
 
+/// What asking for a proof gave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Proof {
+    Good(Proven),
+    /// The server says no, or another key signed.
+    No,
+    /// It can't say now: too busy, or cut off.
+    NoAnswer,
+}
+
 /// Reads the answer to GET /v1/proof: whether this key signed for this address.
-pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, key: ServerKey) -> Option<Proven> {
+pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, key: ServerKey) -> Proof {
     #[derive(Deserialize)]
     struct Answer {
         spki: String,
@@ -187,16 +197,19 @@ pub fn proven_key(answer: &[u8], nonce: &[u8; 32], address: &str, key: ServerKey
     }
     /// How the public half of every P-256 key starts, before its 65 bytes.
     const P256: [u8; 26] = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00];
-    let answer: Answer = serde_json::from_slice(answer).ok()?;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let (spki, signature) = (b64.decode(answer.spki).ok()?, b64.decode(answer.signature).ok()?);
-    if key != ServerKey(Sha256::digest(&spki).into()) {
-        return None;
-    }
-    let point = spki.strip_prefix(&P256).filter(|p| p.len() == 65)?;
-    let public = ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point);
-    public.verify(&proof_text(nonce, address), &signature).ok()?;
-    Some(Proven(key))
+    // Something else on the way can answer too, like a proxy with a page of its own.
+    let Ok(answer) = serde_json::from_slice::<Answer>(answer) else { return Proof::NoAnswer };
+    let signed = || {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let (spki, signature) = (b64.decode(answer.spki).ok()?, b64.decode(answer.signature).ok()?);
+        if key != ServerKey(Sha256::digest(&spki).into()) {
+            return None;
+        }
+        let point = spki.strip_prefix(&P256).filter(|p| p.len() == 65)?;
+        let public = ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point);
+        public.verify(&proof_text(nonce, address), &signature).ok()
+    };
+    signed().map_or(Proof::No, |()| Proof::Good(Proven(key)))
 }
 
 // ------------------------------------------------------------------ connections
@@ -676,32 +689,33 @@ mod tests {
         assert_eq!(churchshow::library::hex(&proof_text(&nonce, address)), signed);
         let answer = r#"{"spki":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==","signature":"MEQCIBD1cAeDRnzwiNRMAcPB4iT2+I015YrbpdFXmJXl7oPWAiBwgx7xlK/mOpUK2nFWcujcvjCqw0y8nyoN5/qYfaW13w=="}"#;
         let key = ServerKey::try_from("5a7a78cca4a0f420d9bc62bb669c3c2759e39f723d3ae10dcbe0f0815a07ecd4".to_string()).unwrap();
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, key), Some(Proven(key)));
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, StandIn::new().key), None, "another key is meant");
-        assert_eq!(proven_key(answer.as_bytes(), &nonce, "https://sync.example.com", key), None);
-        assert_eq!(proven_key(answer.as_bytes(), &[0; 32], address, key), None);
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, key), Proof::Good(Proven(key)));
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, address, StandIn::new().key), Proof::No, "another key is meant");
+        assert_eq!(proven_key(answer.as_bytes(), &nonce, "https://sync.example.com", key), Proof::No);
+        assert_eq!(proven_key(answer.as_bytes(), &[0; 32], address, key), Proof::No);
+        assert_eq!(proven_key(b"<html>", &nonce, address, key), Proof::NoAnswer);
     }
 
     #[test]
     fn only_the_server_with_the_key_can_prove_its_address() {
         let server = StandIn::new();
-        let ask = |s: &StandIn| SyncServer::at_web(WebName::typed(&s.web()).unwrap()).proof(server.key).map(Proven::key);
-        assert_eq!(ask(&server), Some(server.key));
+        let ask = |s: &StandIn| SyncServer::at_web(WebName::typed(&s.web()).unwrap()).proof(server.key);
+        assert_eq!(ask(&server), Proof::Good(Proven(server.key)));
         // Another server passes the question on: the real one doesn't sign for that address.
         let other = StandIn::new();
-        assert_eq!(ask(&other), None, "it proves its own key only");
+        assert_eq!(ask(&other), Proof::No, "it proves its own key only");
         other.passes_on_to(&server);
-        assert_eq!(ask(&other), None);
+        assert_eq!(ask(&other), Proof::No);
         assert_eq!(server.count("/v1/proof"), 2);
         // Without a private key of its own, it can only show the public one.
-        assert_eq!(ask(&StandIn::with_certificate_of(&server)), None);
+        assert_eq!(ask(&StandIn::with_certificate_of(&server)), Proof::No);
         server.busy_proofs(true);
-        assert_eq!(ask(&server), None);
+        assert_eq!(ask(&server), Proof::NoAnswer);
         server.busy_proofs(false);
         server.older();
-        assert_eq!(ask(&server), None);
+        assert_eq!(ask(&server), Proof::No);
         server.close_web();
-        assert_eq!(ask(&server), None);
+        assert_eq!(ask(&server), Proof::NoAnswer);
     }
 
     #[test]

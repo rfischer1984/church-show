@@ -30,6 +30,8 @@ struct Kept {
     passes_on: Option<String>,
     /// Too busy to prove anything.
     busy: bool,
+    /// The computer's sign-in has ended.
+    ended: bool,
 }
 
 struct Inner {
@@ -242,6 +244,11 @@ impl StandIn {
         self.inner.kept.lock().unwrap().passes_on = Some(other.web());
     }
 
+    /// Ends the computer's sign-in, as an admin or another computer can.
+    pub fn end_sign_in(&self) {
+        self.inner.kept.lock().unwrap().ended = true;
+    }
+
     pub fn busy_proofs(&self, busy: bool) {
         self.inner.kept.lock().unwrap().busy = busy;
     }
@@ -395,7 +402,7 @@ impl Inner {
             _ => {}
         }
         // The token of another server is no use here.
-        if headers.get("authorization").is_some_and(|t| t.starts_with("Bearer token-") && *t != format!("Bearer {}", self.token)) {
+        if self.kept.lock().unwrap().ended || headers.get("authorization").is_some_and(|t| t.starts_with("Bearer token-") && *t != format!("Bearer {}", self.token)) {
             return no(401);
         }
         if path == "/v1/wait" {

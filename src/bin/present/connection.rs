@@ -9,9 +9,10 @@
 //! this computer is signed in, after it proved the key and took the sign-in.
 
 use crate::known::{Known, Places};
-use crate::localserver::{self, Listening, Met, ServerId, ServerKey};
+use crate::localserver::{self, Listening, Met, Proof, ServerId, ServerKey};
 use crate::sync_client::{About, Client};
-use crate::syncserver::{tidy, web_address, Asked, Found, LocalName, Now, Route, ServerName, SyncServer, Wake, Way};
+use crate::syncserver::{tidy, web_address, Asked, Found, LocalName, Now, Route, ServerName, Stamp, SyncServer, Trouble, Wake, Way, LOST};
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +53,9 @@ pub struct Shown {
     pub via: Via,
     /// The server on the local network has another key than the one a person confirmed.
     pub changed: bool,
+    /// The Web Address an admin has to save on the server's Local Connections card, so that it's used on the
+    /// local network too.
+    pub to_save: Option<String>,
 }
 
 pub struct Connection {
@@ -60,6 +64,10 @@ pub struct Connection {
     /// permission, so that waits.
     presenting: Arc<AtomicBool>,
     known: Known,
+    /// Where servers were used since Church Show started: that's never a first connection again.
+    used: Mutex<HashSet<(SocketAddr, ServerKey)>>,
+    /// The server in use says it has this key, and doesn't prove it.
+    unproved: Mutex<Option<ServerKey>>,
     current: Mutex<Option<SyncServer>>,
     pub wake: Arc<Wake>,
 }
@@ -68,7 +76,7 @@ pub struct Connection {
 #[derive(Default)]
 pub struct Round {
     route: Option<Arc<Route>>,
-    looked: Option<Instant>,
+    looked: Option<Stamp>,
     asked: bool,
     gap: Duration,
     again: Option<Instant>,
@@ -120,7 +128,7 @@ struct Looked {
 
 impl Connection {
     pub fn new(file: PathBuf, nearby: Arc<Listening>, presenting: Arc<AtomicBool>) -> Connection {
-        Connection { nearby, presenting, known: Known::read(file), current: Mutex::default(), wake: Arc::default() }
+        Connection { nearby, presenting, known: Known::read(file), used: Mutex::default(), unproved: Mutex::default(), current: Mutex::default(), wake: Arc::default() }
     }
 
     /// Uses this server from now on (None: no server).
@@ -136,6 +144,7 @@ impl Connection {
                 };
                 SyncServer::in_use(name.clone(), way, local.is_some(), self.wake.clone())
             });
+            *self.unproved.lock().unwrap() = None;
         }
         self.wake.ask(Asked::Now);
     }
@@ -167,7 +176,11 @@ impl Connection {
         };
         let title = title.filter(|t| !t.is_empty()).map(|t| localserver::tidy_title(&t));
         let title = title.unwrap_or_else(|| if address.is_empty() { "Your sync server".into() } else { address.clone() });
-        Shown { title, address, via, changed: now.changed }
+        let to_save = match name {
+            ServerName::Web(web) if self.unproved.lock().unwrap().is_some() => Some(tidy(web.address())),
+            _ => None,
+        };
+        Shown { title, address, via, changed: now.trouble == Trouble::OtherKey, to_save }
     }
 
     // ------------------------------------------------------------------ what a person does
@@ -175,7 +188,7 @@ impl Connection {
     /// A person said that this server's code matches.
     pub fn confirmed(&self, met: &Met) -> ServerName {
         let name = ServerName::Local(self.known.confirmed(met));
-        self.known.worked(&name, met.at);
+        self.worked(&name, met.at, met.key);
         name
     }
 
@@ -184,14 +197,29 @@ impl Connection {
         self.known.local(&met.name()).is_some()
     }
 
-    /// Takes an address a person typed for this server, if its key answered there.
-    pub fn is_also_at(&self, name: &ServerName, met: &Met) -> bool {
-        let same = self.local(name).is_some_and(|l| l.key == met.key);
-        if same {
-            self.known.worked(name, met.at);
-            self.wake.ask(Asked::Now);
+    /// Takes an address a person typed for this server, if its key answered there. If not, says why.
+    pub fn also_at(&self, name: &ServerName, met: &Met) -> Result<(), String> {
+        let at = localserver::shown(met.at);
+        let says = *self.unproved.lock().unwrap();
+        match (self.local(name), name) {
+            (Some(local), _) if local.key == met.key => {
+                self.worked(name, met.at, met.key);
+                self.wake.ask(Asked::Now);
+                Ok(())
+            }
+            // This may well be the server, but it hasn't proved that it's the one at the Web Address.
+            (None, ServerName::Web(web)) if says.is_none_or(|key| key == met.key) => Err(format!(
+                "Church Show can't use {at} yet, because the server hasn't proved that it's the one at {address}. An admin has to turn on Local Connections on the server's admin page and save this Web Address there: {address}. Then choose Sync Now here. You stay signed in.",
+                address = tidy(web.address())
+            )),
+            _ => Err(format!("The server at {at} isn't the one this computer is signed in to, or it was set up again. To use it, sign out and add it.")),
         }
-        same
+    }
+
+    /// The key of the server with this name answered at this address.
+    fn worked(&self, name: &ServerName, at: SocketAddr, key: ServerKey) {
+        self.used.lock().unwrap().insert((at, key));
+        self.known.worked(name, at);
     }
 
     /// A person removed the server.
@@ -221,16 +249,20 @@ impl Connection {
         reached || !self.presenting.load(Ordering::Relaxed)
     }
 
+    fn may_look_for(&self, local: &Local) -> bool {
+        self.may_go_local(local.places.reached() || self.used.lock().unwrap().iter().any(|(_, key)| *key == local.key))
+    }
+
     /// The same for an address a person picked or typed.
     pub fn may_meet(&self, at: SocketAddr) -> bool {
-        self.may_go_local(self.known.reached_at(at))
+        self.may_go_local(self.known.reached_at(at) || self.used.lock().unwrap().iter().any(|(used, _)| *used == at))
     }
 
     /// Looks for a server's key where it was, and where its ID is heard. `used`: the address in use goes first,
     /// so a server with two addresses doesn't make it switch.
     fn look_near(&self, local: &Local, used: Option<&Way>, welcome: impl Fn(&Way) -> bool) -> Looked {
         let mut looked = Looked::default();
-        if !self.may_go_local(local.places.reached()) {
+        if !self.may_look_for(local) {
             return looked;
         }
         let mut places = local.places.list().to_vec();
@@ -262,7 +294,7 @@ impl Connection {
         let way = match server.name() {
             ServerName::Web(web) => Way::Web(web.address().into()),
             name @ ServerName::Local(_) => {
-                let local = self.local(name).ok_or("Add your sync server first.")?;
+                let local = self.local(name).ok_or(LOST)?;
                 let away = "Your sync server doesn't answer on this network. An email and a password go to it only there.";
                 self.look_near(&local, server.route().now().way.as_ref(), |_| true).found.ok_or(away)?
             }
@@ -282,18 +314,25 @@ impl Connection {
                 Found { way: near.or(Some(Way::Web(web.address().into()))), ..Default::default() }
             }
             ServerName::Local(root) => match local {
-                None => Found::default(),
+                None => Found { trouble: Trouble::Lost, ..Default::default() },
                 Some(local) => {
                     let looked = self.look_near(&local, now.way.as_ref(), |_| true);
-                    let way = looked.found.or_else(|| self.proven_web(root).filter(takes));
+                    let mut ended = false;
+                    let way = looked.found.or_else(|| {
+                        let web = self.proven_web(root)?;
+                        let took = client?.only(web.clone()).accepted();
+                        ended = took == Some(false);
+                        (took == Some(true)).then_some(web)
+                    });
                     let last = || local.places.list().first().filter(|at| !looked.wrong.contains(at)).map(|at| Way::Local(*at, local.key));
                     // One slow answer doesn't mean the server is gone, so its last address is still tried.
-                    Found { silent: way.is_none(), way: way.or_else(last), changed: looked.changed }
+                    let trouble = if looked.changed { Trouble::OtherKey } else if ended { Trouble::SignInEnded } else { Trouble::None };
+                    Found { silent: way.is_none(), way: way.or_else(last), trouble }
                 }
             },
         };
-        if let Some(Way::Local(at, _)) = found.way.as_ref().filter(|_| !found.silent) {
-            self.known.worked(name, *at);
+        if let Some(Way::Local(at, key)) = found.way.as_ref().filter(|_| !found.silent) {
+            self.worked(name, *at, *key);
         }
         server.route().found(now, found)
     }
@@ -302,7 +341,8 @@ impl Connection {
     /// means it's out of reach.
     fn proven_web(&self, name: &LocalName) -> Option<Way> {
         let way = Way::Web(self.known.local(name)?.web()?.to_string());
-        SyncServer::new(ServerName::Local(name.clone()), way.clone()).proof(name.key).map(|_| way)
+        let proof = SyncServer::new(ServerName::Local(name.clone()), way.clone()).proof(name.key);
+        matches!(proof, Proof::Good(_)).then_some(way)
     }
 
     /// Asks the server about its other ways: always at its root, and only what comes from there counts. Gives
@@ -313,29 +353,32 @@ impl Connection {
         let (changed, wait) = match server.name() {
             ServerName::Web(web) => {
                 let root = Way::Web(web.address().into());
-                let proven = |about: &About| {
-                    let key = about.key.clone()?.try_into().ok()?;
-                    Some((SyncServer::at_web(web.clone()).proof(key)?, ServerId::try_from(about.server_id.clone()).ok()?))
-                };
-                let (wait, title, near) = match client.only(root.clone()).about() {
-                    Ok(Some(about)) => {
-                        let near = proven(&about);
-                        (if near.is_some() || about.key.is_none() { EVERY } else { SLOWEST }, localserver::tidy_title(&about.name), near.map(|n| (n, given(&about))))
-                    }
-                    Ok(None) => (TOO_OLD, String::new(), None),
+                let about = match client.only(root.clone()).about() {
+                    Ok(about) => about,
                     // Without the internet, the local way that was proved stays.
                     Err(_) => return Some(if now == Some(root) { SLOWEST } else { EVERY }),
                 };
+                let key = about.as_ref().and_then(|a| ServerKey::try_from(a.key.clone()?).ok());
+                let proof = key.map_or(Proof::No, |key| SyncServer::at_web(web.clone()).proof(key));
+                *self.unproved.lock().unwrap() = key.filter(|_| proof == Proof::No);
                 let before = self.known.web(web);
-                if before.is_some() || !title.is_empty() || near.is_some() {
+                let title = about.as_ref().map(|a| localserver::tidy_title(&a.name)).unwrap_or_default();
+                if before.is_some() || about.is_some() {
                     self.known.change_web(web, |e| {
                         e.title = title;
-                        match near {
-                            Some(((proven, id), given)) => e.proved(proven, id, &given),
-                            None => e.no_longer_near(),
+                        match (proof, about.as_ref().and_then(|a| Some((a, ServerId::try_from(a.server_id.clone()).ok()?)))) {
+                            (Proof::Good(proven), Some((about, id))) => e.proved(proven, id, &given(about)),
+                            // It can't say now, so what it proved before still counts.
+                            (Proof::NoAnswer, _) => {}
+                            _ => e.no_longer_near(),
                         }
                     });
                 }
+                let wait = match (&about, proof) {
+                    (None, _) => TOO_OLD,
+                    (_, Proof::NoAnswer) => SLOWEST,
+                    _ => EVERY,
+                };
                 (before != self.known.web(web), wait)
             }
             ServerName::Local(local) => {
@@ -372,20 +415,20 @@ impl Connection {
         let near = self.local(server.name());
         let here = if near.is_some() { networks() } else { round.networks.clone() };
         let moved = here != round.networks;
-        let since = round.looked.map(|t| t.elapsed());
         let local = matches!(now.way, Some(Way::Local(..))) && !now.silent;
         let heard = !local && near.as_ref().is_some_and(|n| !self.nearby.addresses(&n.id).is_empty());
-        let allowed = near.as_ref().is_none_or(|n| self.may_go_local(n.places.reached()));
-        let due = match since {
+        let allowed = near.as_ref().is_none_or(|n| self.may_look_for(n));
+        let first = round.looked.is_none();
+        let due = match round.looked {
             None => true,
-            Some(since) => {
-                asked == Asked::Now
+            Some(looked) => {
+                asked >= Asked::Now
                     || now.looking
                     || moved
-                    || since >= EVERY
+                    || looked.is_older_than(EVERY)
                     || (round.held && allowed)
                     || round.again.is_some_and(|t| Instant::now() >= t)
-                    || ((round.asked || heard) && since >= round.gap)
+                    || ((round.asked || heard) && looked.is_older_than(round.gap))
             }
         };
         if due {
@@ -393,18 +436,18 @@ impl Connection {
             let after = server.route().now();
             let lost = local && (after.silent || after.way != now.way);
             let local = matches!(after.way, Some(Way::Local(..))) && !after.silent;
-            round.gap = if local || moved || since.is_none() { SOON } else { (round.gap * 2).min(SLOWEST) };
+            round.gap = if local || moved || first { SOON } else { (round.gap * 2).min(SLOWEST) };
             round.again = (moved || lost).then(|| Instant::now() + SETTLED);
             round.networks = here;
             round.asked = false;
             round.held = !allowed;
-            round.looked = Some(Instant::now());
+            round.looked = Some(Stamp::default());
         }
 
         let now = server.route().now();
         let seen = (now.turn, now.silent);
         if let Some(client) = client.filter(|_| !now.looking)
-            && round.learned.as_ref().is_none_or(|l| l.by != client || l.seen != seen || l.at.elapsed() >= l.wait)
+            && round.learned.as_ref().is_none_or(|l| asked == Asked::Person || l.by != client || l.seen != seen || l.at.elapsed() >= l.wait)
             && let Some(wait) = self.learn(&server, &client)
         {
             round.learned = Some(Learned { by: client, seen, at: Instant::now(), wait });

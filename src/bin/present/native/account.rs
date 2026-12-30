@@ -37,10 +37,14 @@ fn this_computer() -> Option<String> {
 
 /// How the server is reached: "On your network (192.168.1.20)".
 fn via(shown: &Shown) -> String {
-    match shown.via {
+    let via = match shown.via {
         Via::Network => format!("On your network ({})", shown.address),
         Via::Internet => format!("Over the internet ({})", shown.address),
         Via::Nothing => "Not in reach right now".into(),
+    };
+    match &shown.to_save {
+        Some(address) => format!("{via}. To use it on your network too, an admin saves {address} as the Web Address under Local Connections on the server's admin page"),
+        None => via,
     }
 }
 

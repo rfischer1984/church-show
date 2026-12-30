@@ -297,8 +297,7 @@ impl Account {
                 v.server.clone().filter(|_| v.signed_in)
             };
             match used {
-                Some(used) if a.connection.is_also_at(&used, &met) => {}
-                Some(_) => return Err(format!("The server at {} isn't the one this computer is signed in to, or it was set up again. To use it, sign out and add it.", localserver::shown(at)).into()),
+                Some(used) => a.connection.also_at(&used, &met)?,
                 None if a.connection.is_confirmed(&met) => a.use_server(Some(&a.connection.confirmed(&met))),
                 None => {
                     let code = met.key.code();
@@ -317,9 +316,9 @@ impl Account {
         }
     }
 
-    /// Looks for the best way to the server now (Sync Now).
+    /// Looks for the best way to the server now, and asks it again where else it is (Sync Now).
     pub fn look_now(&self) {
-        self.connection.wake.ask(Asked::Now);
+        self.connection.wake.ask(Asked::Person);
     }
 
     /// A person says the Server Code matches: this server is used from now on.
@@ -817,7 +816,7 @@ mod tests {
             announce(&acct, &a);
             acct.look_now();
             let v = connect(&acct, a.local());
-            assert!(v.check.is_none() && v.error.unwrap().contains("isn't the one this computer is signed in to"));
+            assert!(v.check.is_none() && v.error.is_some());
             acct.code_matches();
             idle(&acct);
             assert_eq!(acct.view().shown.via, Via::Internet);
@@ -921,6 +920,137 @@ mod tests {
         idle(&a);
         assert!(sign_in(&a).signed_in);
         until(&a, Via::Network);
+    }
+
+    /// What a busy server proved before still counts. Only a clear no takes the local way away.
+    #[test]
+    fn a_busy_server_keeps_its_local_way() {
+        let server = StandIn::new();
+        let (computer, a) = signed_in_on_the_web(&server);
+        until(&a, Via::Network);
+        server.busy_proofs(true);
+        let asked = server.count("/v1/proof");
+        eventually("busy answers", || server.count("/v1/proof") > asked + 1);
+        a.look_now();
+        std::thread::sleep(TICK * 5);
+        assert_eq!(a.view().shown.via, Via::Network);
+        assert!(kept(&computer).contains(&String::from(server.key)));
+        // A clear no: the admin took the address off the card.
+        server.busy_proofs(false);
+        server.about(|about| about["web_address"] = serde_json::Value::Null);
+        a.look_now();
+        until(&a, Via::Internet);
+        assert!(!kept(&computer).contains(&String::from(server.key)));
+        // It was used in this run, so going back to it isn't a first connection, also while presenting.
+        computer.presenting.store(true, Ordering::Relaxed);
+        server.about(|_| {});
+        a.look_now();
+        until(&a, Via::Network);
+        // No Local Connections, or a server from before them, is a clear no too.
+        server.about(|about| about["key"] = serde_json::Value::Null);
+        a.look_now();
+        until(&a, Via::Internet);
+        server.about(|_| {});
+        a.look_now();
+        until(&a, Via::Network);
+        server.older();
+        a.look_now();
+        until(&a, Via::Internet);
+    }
+
+    /// Without the Web Address on its card, the server can't prove anything. The admin has to save it.
+    #[test]
+    fn a_missing_web_address_on_the_card_is_what_the_person_hears_about() {
+        let server = StandIn::new();
+        server.about(|about| about["web_address"] = serde_json::Value::Null);
+        let (_computer, a) = signed_in_on_the_web(&server);
+        eventually("the reason in Settings", || a.view().shown.to_save == Some(server.web()));
+        let error = connect(&a, server.local()).error.unwrap();
+        assert!(error.contains(&format!("save this Web Address there: {}", server.web())) && error.contains("You stay signed in"), "{error}");
+        assert!(connect(&a, StandIn::new().local()).error.unwrap().contains("isn't the one this computer is signed in to"));
+        server.about(|_| {});
+        a.look_now();
+        until(&a, Via::Network);
+        assert_eq!(a.view().shown.to_save, None);
+    }
+
+    /// Away from church, the server's Web Address refuses the sign-in. That isn't signing out, but the person
+    /// hears what it may be.
+    #[test]
+    fn a_sign_in_that_ended_is_named_away_from_the_server() {
+        let server = StandIn::new();
+        let (computer, a) = signed_in_locally(&server);
+        eventually("its Web Address", || kept(&computer).contains(&server.web()));
+        server.close_local();
+        a.look_now();
+        until(&a, Via::Internet);
+        server.end_sign_in();
+        a.look_now();
+        until(&a, Via::Nothing);
+        let v = reload(&a);
+        assert!(v.signed_in && v.error.clone().unwrap().contains("sign-in to the sync server may have ended"), "{:?}", v.error);
+        // On its network, the server itself says so.
+        server.open_local();
+        a.look_now();
+        eventually("signed out", || !reload(&a).signed_in);
+    }
+
+    #[test]
+    fn sync_now_asks_an_older_server_again() {
+        let server = StandIn::new();
+        server.older();
+        let (_computer, a) = signed_in_on_the_web(&server);
+        std::thread::sleep(TICK * 10);
+        // The server was updated.
+        server.about(|_| {});
+        a.look_now();
+        until(&a, Via::Network);
+    }
+
+    /// While the computer slept, the Web Address went to somebody else. The first request waits for a proof.
+    #[test]
+    fn the_first_request_after_waking_waits_for_a_new_proof() {
+        for on in [true, false] {
+            let (server, other) = (StandIn::new(), StandIn::new());
+            let (computer, a) = signed_in_locally(&server);
+            eventually("its Web Address", || kept(&computer).contains(&server.web()));
+            server.close_local();
+            a.look_now();
+            until(&a, Via::Internet);
+            let route = a.connection.server().unwrap().route().clone();
+            let proofs = server.count("/v1/proof");
+            route.clock_moved(on);
+            assert_eq!(reload(&a).error, None);
+            assert!(server.count("/v1/proof") > proofs);
+
+            other.busy_proofs(true);
+            server.close_web();
+            route.clock_moved(on);
+            other.move_web_to(&server);
+            assert!(reload(&a).error.is_some());
+            assert_eq!(other.seen_with("authorization"), [] as [String; 0]);
+            assert!(a.view().signed_in);
+        }
+    }
+
+    #[test]
+    fn a_lost_file_says_how_to_go_on() {
+        let server = StandIn::new();
+        let (computer, a) = signed_in_locally(&server);
+        drop(a);
+        std::thread::sleep(TICK * 2);
+        std::fs::remove_file(computer.dir.join("servers.json")).unwrap();
+        let a = computer.start();
+        assert!(a.view().signed_in);
+        assert!(reload(&a).error.unwrap().contains("remove the server and add it again"));
+        a.sign_out();
+        idle(&a);
+        assert!(sign_in(&a).error.unwrap().contains("remove the server and add it again"));
+        a.remove_server();
+        assert!(connect(&a, server.local()).check.is_some());
+        a.code_matches();
+        idle(&a);
+        assert!(sign_in(&a).signed_in);
     }
 
     /// The server behind a typed Web Address was rebuilt: it proves its new key for the same address.
@@ -1121,7 +1251,7 @@ mod tests {
         let (_computer, a) = signed_in_on_the_web(&server);
         assert_eq!(reload(&a).error, None);
         std::thread::sleep(TICK * 10);
-        assert_eq!(a.view().shown, Shown { title: server.web(), address: server.web(), via: Via::Internet, changed: false });
+        assert_eq!(a.view().shown, Shown { title: server.web(), address: server.web(), via: Via::Internet, changed: false, to_save: None });
         assert_eq!(server.count("local "), 0);
         assert!(server.count("/v1/server") <= 2, "at the sign-in, and once after it: {:?}", server.seen());
     }

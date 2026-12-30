@@ -70,9 +70,11 @@ confirmed. An email and a password go only there. The other way to the same serv
 
 - A server added by its web address gives its key and its local addresses. They count only if the server at that web
   address proves the key: `GET /v1/proof?nonce=…&address=…` returns a signature, made with that key. The server at a
-  local address must then have the key.
+  local address must then have the key. A key stays until the web address clearly says no: a `404`, another key, or
+  Local Connections turned off. A timeout or a busy server changes nothing.
 - A server added on the local network gives its web address. Each time before Church Show starts to use that address, the
-  server there has to prove the confirmed key in the same way.
+  server there has to prove the confirmed key in the same way. A proof lasts 6 minutes, and never past the computer's
+  sleep.
 
 The same server added both ways is two servers to Church Show. Each has its own sign-in and downloads.
 

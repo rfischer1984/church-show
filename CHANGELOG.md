@@ -13,6 +13,8 @@ Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0
 - New: Settings → Account → Local Address… takes a server's new local address while you stay signed in, for a server that isn't in the list.
 - Improved: If a server you added on your network has another key than the one you confirmed, Church Show stops using it there and tells you. After you set up a server again from a backup, remove it in Settings → Account and add it again with its new code.
 - Improved: Church Show uses an address that a server gives it only after the server proves that the address is its own.
+- Improved: If a server can't be used on your network yet, Settings → Account says what its admin has to save.
+- Fixed an issue where things from one sync server didn't go to another after you switched between two servers. After a switch, Church Show compares everything again. Files that are already here aren't downloaded again.
 - Fixed an issue for people who build Church Show: running its tests saved your own services file again.
 - You can go back to 0.90.7. A computer that first signed in over your network then shows no server until you update again. Its library stays.
 

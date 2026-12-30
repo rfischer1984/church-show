@@ -1376,6 +1376,7 @@ impl Syncer {
         // Where this computer is in the server's changes; a new server, account or
         // restored backup starts over.
         let key = client.name().sync_key(&space);
+        start_over_after_another_server(&lib, &key)?;
         let saved = lib.pref(&key)?.unwrap_or(Value::Null);
         let mut since = saved["since"].as_i64().unwrap_or(0);
         // A kind this version added: changes skipped before it knew them come again (ones
@@ -1718,6 +1719,27 @@ impl Pass<'_> {
     }
 }
 
+/// The library preference with the server and personal space that were synced last.
+const LAST: &str = "sync-last";
+
+/// What each item was when it last matched is kept once, not for each server. So after another server or
+/// account, everything is compared again: what came from that one goes up here too.
+fn start_over_after_another_server(lib: &Library, key: &str) -> Result<()> {
+    let same = match lib.pref(LAST)?.filter(Value::is_string) {
+        Some(last) => last == key,
+        // Versions before 0.91.0 didn't note it. With only this one, there was no other.
+        None => lib.prefs_starting("sync:")?.iter().all(|k| k == key),
+    };
+    if !same {
+        lib.clear_sync_state()?;
+        lib.set_pref(key, &Value::Null)?;
+    }
+    if lib.pref(LAST)? != Some(key.into()) {
+        lib.set_pref(LAST, &key.into())?;
+    }
+    Ok(())
+}
+
 fn uuid() -> String {
     churchshow::edit::new_uuid()
 }
@@ -1889,5 +1911,55 @@ mod tests {
         let pushes = server.count("POST /v1/push");
         sync.pass(&account.staying_client().unwrap());
         assert_eq!(server.count("POST /v1/push"), pushes, "nothing is left to send");
+    }
+
+    /// Two servers in turn: what came from the second goes up to the first. And a computer with one server,
+    /// updated from 0.90.7, starts nothing over.
+    #[test]
+    fn after_another_server_everything_is_compared_again() {
+        use crate::connection::Connection;
+        use crate::standin::StandIn;
+        if at_home("after_another_server_everything_is_compared_again").is_none() {
+            return;
+        }
+        let (one, two) = (StandIn::new(), StandIn::new());
+        let put = |server: &StandIn, name: &str| {
+            let sha = hex(Sha256::digest(name.as_bytes()).as_slice());
+            server.put("mediafolder", &uuid(), name, json!({ "name": name, "items": [sha], "files": { &sha: format!("{name}.png") } }), &[(&sha, name.as_bytes())]);
+        };
+        put(&one, "From one");
+        put(&two, "From two");
+        let account = Account::new(None, None, "Laptop".into(), Connection::new(churchshow::platform::app_dir().join("servers.json"), Default::default(), Default::default()), |_| {}, || {});
+        let sync = Syncer::new(account, || {}, || {}, || {});
+        let pass = |server: &StandIn| {
+            sync.pass(&Client::to(SyncServer::reached_at(&server.web(), server.web()), None));
+            assert_eq!(sync.status().error, None);
+        };
+        let folders = |server: &StandIn| {
+            let mut all: Vec<String> = server.items("mediafolder").into_iter().filter(|n| n.contains("From")).collect();
+            all.sort();
+            all
+        };
+        pass(&one);
+        pass(&one);
+
+        // As 0.90.7 leaves it: nothing says which server was last.
+        let lib = Library::open_default().unwrap();
+        lib.set_pref(LAST, &Value::Null).unwrap();
+        let (gets, pushes) = (one.count("GET /v1/blobs/"), one.count("POST /v1/push"));
+        assert_eq!(gets, 1);
+        let before = one.seen().len();
+        pass(&one);
+        assert!(one.seen()[before..].iter().all(|s| !s.contains("since=0&")), "{:?}", &one.seen()[before..]);
+        assert_eq!((one.count("GET /v1/blobs/"), one.count("POST /v1/push")), (gets, pushes));
+
+        pass(&two);
+        assert_eq!(folders(&two), ["From one", "From two"]);
+        pass(&one);
+        assert_eq!(folders(&one), ["From one", "From two"], "and no conflict copies");
+        assert_eq!((one.count("GET /v1/blobs/"), two.count("GET /v1/blobs/")), (1, 1), "files that are here aren't downloaded again");
+        let pushes = one.count("POST /v1/push");
+        pass(&one);
+        assert_eq!(one.count("POST /v1/push"), pushes, "nothing is left to send");
     }
 }

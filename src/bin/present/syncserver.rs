@@ -8,7 +8,7 @@
 //! A server's word about its ID, name, key or Web Address proves nothing, because they're all public.
 //! `SyncServer::proof` is the proof that an address belongs to the server with a key.
 
-use crate::localserver::{self, Proven, ServerId, ServerKey};
+use crate::localserver::{self, Proof, ServerId, ServerKey};
 use base64::Engine as _;
 use reqwest::blocking::{Body, ClientBuilder, RequestBuilder, Response};
 use reqwest::Method;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Which server, and why it's trusted: that never changes. Saved state is stored under it. Requests are
 /// never sent to it: there's no `Display`, so it can't slip into a URL. Use `SyncServer` for requests.
@@ -177,8 +177,9 @@ pub struct Now {
     pub way: Option<Way>,
     /// The last look got no answer there. It's still tried: one slow answer doesn't mean the server is gone.
     pub silent: bool,
-    /// The server on the local network has another key than the one a person confirmed.
-    pub changed: bool,
+    pub trouble: Trouble,
+    /// When a look found that.
+    pub at: Stamp,
     /// Goes up with each new way.
     pub turn: u64,
     /// Requests wait for a look that isn't done yet: the first, and the first with a new sign-in.
@@ -192,14 +193,67 @@ pub struct Now {
 pub struct Found {
     pub way: Option<Way>,
     pub silent: bool,
-    pub changed: bool,
+    pub trouble: Trouble,
+}
+
+/// Why the server can't be used, or not on the local network.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Trouble {
+    #[default]
+    None,
+    /// The server on the local network has another key than the one a person confirmed.
+    OtherKey,
+    /// The server's Web Address doesn't take the sign-in any more. Only the local network can say so for sure.
+    SignInEnded,
+    /// servers.json has nothing about this server: it's missing or was damaged.
+    Lost,
+}
+
+/// A moment, by two clocks. One stops while a computer sleeps, and a person can set the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
+    ran: Instant,
+    clock: SystemTime,
+}
+
+impl Default for Stamp {
+    fn default() -> Stamp {
+        Stamp { ran: Instant::now(), clock: SystemTime::now() }
+    }
+}
+
+impl Stamp {
+    /// Whether that's longer ago than this, or can't be told: the clock went back, or it went on while
+    /// the computer slept.
+    pub fn is_older_than(&self, age: Duration) -> bool {
+        const DRIFT: Duration = Duration::from_secs(10);
+        let ran = self.ran.elapsed();
+        self.clock.elapsed().map_or(true, |clock| ran.max(clock) >= age || clock.saturating_sub(ran) > DRIFT)
+    }
 }
 
 /// How long a request waits for a look, which usually takes less than 2 seconds.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 
-/// The server isn't on this network, and there's no other way to it.
-const AWAY: &str = "Church Show can't reach your sync server from this network. Your work is safe on this computer and syncs once the server is in reach";
+/// How long a proof of a Web Address lasts. `connection` asks for the next one before that.
+const PROVED: Duration = Duration::from_secs(6 * 60);
+/// How long a request waits for a new proof.
+const PROVING: Duration = Duration::from_secs(20);
+
+impl Now {
+    /// Why the server can't be reached.
+    fn problem(&self) -> &'static str {
+        match self.trouble {
+            Trouble::None => "Church Show can't reach your sync server from this network. Your work is safe on this computer and syncs once the server is in reach. If the server has a new address on this network, type it in Settings → Account → Local Address…",
+            Trouble::OtherKey => "The server on your network has another key than the one you confirmed, so Church Show doesn't send it anything. See Settings → Account",
+            Trouble::SignInEnded => "Your sign-in to the sync server may have ended. Your work is safe on this computer. Sign out and in again when you're on the server's network",
+            Trouble::Lost => LOST,
+        }
+    }
+}
+
+/// What to do when servers.json has nothing about a confirmed server.
+pub const LOST: &str = "Church Show doesn't have this server's details any more. Your work is safe on this computer. In Settings → Account, sign out, remove the server and add it again";
 
 impl Route {
     fn starting(way: Option<Way>, looking: bool, wake: Arc<Wake>) -> Arc<Route> {
@@ -228,25 +282,35 @@ impl Route {
         let before = now.clone();
         now.looking = false;
         now.turn += (now.way != found.way) as u64;
-        (now.way, now.silent, now.changed) = (found.way, found.silent, found.changed);
+        (now.way, now.silent, now.trouble, now.at) = (found.way, found.silent, found.trouble, Stamp::default());
         self.looked.notify_all();
-        *now != before
+        (now.turn, now.silent, now.trouble, now.looking) != (before.turn, before.silent, before.trouble, before.looking)
     }
 
-    /// Whether the server can only be tried on the local network now.
-    fn only_local(&self) -> bool {
-        matches!(self.now.lock().unwrap().way, Some(Way::Local(..)))
-    }
-
-    /// The way for a request that starts now.
-    fn way(&self) -> Result<Way, String> {
-        let now = self.now.lock().unwrap();
-        let now = self.looked.wait_timeout_while(now, FIRST_LOOK, |now| now.looking).unwrap().0;
-        match &now.way {
-            Some(way) => Ok(way.clone()),
-            None if now.changed => Err("The server on your network has another key than the one you confirmed, so Church Show doesn't send it anything. See Settings → Account".into()),
-            None => Err(AWAY.into()),
+    /// The way for a request that starts now. A Web Address that isn't the server's root is only used on a
+    /// fresh proof, so after the computer slept, the first request waits for a new one.
+    fn way(&self, is_root: impl Fn(&Way) -> bool) -> Result<Way, String> {
+        let needs_proof = |now: &Now| matches!(&now.way, Some(way @ Way::Web(_)) if !is_root(way));
+        let mut now = self.now.lock().unwrap();
+        let old = needs_proof(&now) && now.at.is_older_than(PROVED);
+        if old && !now.looking {
+            now.looking = true;
+            now.look += 1;
+            self.wake.ask(Asked::Now);
         }
+        let now = self.looked.wait_timeout_while(now, if old { PROVING } else { FIRST_LOOK }, |now| now.looking).unwrap().0;
+        match &now.way {
+            Some(way) if !(now.looking && needs_proof(&now)) => Ok(way.clone()),
+            _ => Err(now.problem().into()),
+        }
+    }
+
+    /// The clock went on (while the computer slept) or back.
+    #[cfg(test)]
+    pub fn clock_moved(&self, on: bool) {
+        let by = Duration::from_secs(120);
+        let mut now = self.now.lock().unwrap();
+        now.at.clock = if on { now.at.clock - by } else { now.at.clock + by };
     }
 }
 
@@ -263,8 +327,10 @@ pub enum Asked {
     No,
     /// Soon: a request couldn't connect. Many of these don't mean many looks.
     Soon,
-    /// Now: a person asked, or there's something new to try.
+    /// Now: there's something new to try.
     Now,
+    /// Now, and the server is asked about itself again too: a person asked.
+    Person,
 }
 
 impl Wake {
@@ -401,24 +467,34 @@ impl SyncServer {
 
     /// A plain message for a connection problem on the way to this server.
     pub fn offline(&self, e: &reqwest::Error) -> String {
-        if e.is_connect() && self.route.only_local() { AWAY.into() } else { crate::sync_client::offline(e) }
+        let now = self.route.now();
+        if e.is_connect() && matches!(now.way, Some(Way::Local(..))) { now.problem().into() } else { crate::sync_client::offline(e) }
     }
 
     /// Asks the server at this Web Address to prove that the address belongs to the server with this key. It
     /// signs the address and a number that's new each time, and it signs only for the address on its own Local
-    /// Connections card. So a server that passes the question on to another one gets no proof for itself. None:
-    /// no proof, whatever the reason.
-    pub fn proof(&self, key: ServerKey) -> Option<Proven> {
+    /// Connections card. So a server that passes the question on to another one gets no proof for itself.
+    pub fn proof(&self, key: ServerKey) -> Proof {
         const MOST: usize = 4096;
-        let Some(Way::Web(web)) = self.route.now().way else { return None };
+        let Some(Way::Web(web)) = self.route.now().way else { return Proof::No };
         let address = tidy(&web);
         let mut nonce = [0u8; 32];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).ok()?;
+        if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).is_err() {
+            return Proof::NoAnswer;
+        }
         let asked = [("nonce", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(nonce)), ("address", address.clone())];
-        let answer = self.update_request(Method::GET, "/v1/proof", Duration::from_secs(10)).ok()?.query(&asked).send().ok()?;
+        let answer = self.update_request(Method::GET, "/v1/proof", Duration::from_secs(10)).ok().and_then(|r| r.query(&asked).send().ok());
+        let Some(answer) = answer else { return Proof::NoAnswer };
+        match answer.status().as_u16() {
+            200 => {}
+            400 | 404 => return Proof::No,
+            _ => return Proof::NoAnswer,
+        }
         let mut text = Vec::new();
-        let ok = answer.status().as_u16() == 200 && answer.take(MOST as u64 + 1).read_to_end(&mut text).is_ok() && text.len() <= MOST;
-        ok.then(|| localserver::proven_key(&text, &nonce, &address, key))?
+        match answer.take(MOST as u64 + 1).read_to_end(&mut text) {
+            Ok(_) if text.len() <= MOST => localserver::proven_key(&text, &nonce, &address, key),
+            _ => Proof::NoAnswer,
+        }
     }
 
     /// Starts a request to this server, with this computer's free space. `path` starts with a slash.
@@ -441,7 +517,7 @@ impl SyncServer {
         if !path.starts_with('/') {
             return Err("The server gave an address that Church Show can't use.".into());
         }
-        let way = self.route.way().inspect_err(|_| self.route.wake.ask(Asked::Soon))?;
+        let way = self.route.way(|way| self.name.is_root(way)).inspect_err(|_| self.route.wake.ask(Asked::Soon))?;
         let to_root = self.name.is_root(&way);
         let (http, address) = match way {
             Way::Web(address) => (http, address),
