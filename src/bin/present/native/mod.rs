@@ -1621,6 +1621,7 @@ fn load_slides_now(ui: &Arc<crate::ui::Ui>, ws: &Workspace, state: &Rc<RefCell<S
             let card = SlideCard {
                 index: i as i32,
                 label,
+                own_name: if playlist { crate::deck::own_name(&slides, i).unwrap_or_default().into() } else { SharedString::default() },
                 detail,
                 thumb,
                 live: false,

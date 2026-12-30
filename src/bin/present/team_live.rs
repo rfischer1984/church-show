@@ -657,6 +657,8 @@ impl crate::App {
                             entry.as_ref().is_some_and(|(_, _, item)| pin.matches(item))
                         })
                     });
+                // Undo took the live picture or video out of its group: it stays up until another slide is chosen.
+                let undone = next.and_then(|next| self.undone_picture(&fresh, next));
                 // The picture or video that is up is this item's.
                 let live = self.raw_slides.get(self.index);
                 let its_media = live
@@ -674,7 +676,9 @@ impl crate::App {
                     let playing = self.media.as_ref().and_then(|layer| layer.r.path.as_deref());
                     picture_changed(live, &fresh[index], playing, self.visible_slide().is_some())
                 });
-                if new_picture && pin.is_none() && !got_words {
+                if let Some(place) = undone {
+                    self.keep_undone_picture((title, items, fresh), place);
+                } else if new_picture && pin.is_none() && !got_words {
                     let src = self.src.clone();
                     let cleared = self.slide_cleared;
                     let index = changed_at.unwrap_or(self.index);
@@ -709,25 +713,8 @@ impl crate::App {
                     }
                 } else {
                     let next = next.unwrap_or_else(|| self.index.min(fresh.len() - 1));
-                    // Reload Next and the preview without restarting the current media or transition.
-                    let shown = self
-                        .shown
-                        .and_then(|shown| crate::follow_slide(&self.raw_slides, shown, &fresh));
-                    self.title = title;
-                    self.items = items;
-                    self.raw_slides = fresh.clone();
-                    self.index = next;
-                    self.shown = shown;
-                    self.deck_gen += 1;
-                    self.load_item_choices();
-                    crate::deck::apply_look(&mut fresh, &settings.look_for(crate::MAIN_SCREEN));
-                    self.slides = fresh;
-                    // The slide that is up is drawn again: its words may have changed.
-                    self.slide_layer = None;
-                    self.composed = None;
-                    self.update_remote_slides();
-                    self.compute_routes();
-                    self.redraw_all();
+                    let shown = self.shown.and_then(|shown| crate::follow_slide(&self.raw_slides, shown, &fresh));
+                    self.swap_deck((title, items, fresh), next, shown);
                 }
             } else if pin.is_some() || self.shown.is_none() {
                 self.clear_gone();
@@ -753,8 +740,71 @@ impl crate::App {
     }
 }
 
+impl crate::App {
+    /// The live deck's new version, with the show on slide `index` and `shown` on the slide layer. Only Next, the
+    /// preview and the words that are up change: the picture or video goes on, and nothing fades.
+    pub(crate) fn swap_deck(&mut self, (title, items, raw): crate::deck::Loaded, index: usize, shown: Option<usize>) {
+        self.title = title;
+        self.items = items;
+        self.slides = raw.clone();
+        self.raw_slides = raw;
+        self.index = index;
+        self.deck_gen += 1;
+        self.load_item_choices();
+        let look = self.settings.lock().unwrap().look_for(crate::MAIN_SCREEN);
+        crate::deck::apply_look(&mut self.slides, &look);
+        // A group that is one picture again has no slide of its own to draw.
+        self.shown = shown.filter(|i| self.slides[*i].scene.is_some());
+        // The slide that is up is drawn again: its words may have changed.
+        self.slide_layer = None;
+        self.composed = None;
+        self.update_remote_slides();
+        self.compute_routes();
+        self.redraw_all();
+    }
+
+    /// Where the show goes on if the change being read is an Undo that took the live picture or video away
+    /// (see `picture_taken_out`; `next` is where `follow_slide` would go).
+    pub(crate) fn undone_picture(&self, fresh: &[crate::deck::Slide], next: usize) -> Option<Place> {
+        let playing = self.media.as_ref().and_then(|layer| layer.r.path.as_deref());
+        picture_taken_out(&self.raw_slides, self.index, fresh, next, playing).filter(|_| self.undoing)
+    }
+
+    /// What is on the screens stays, like a picture from the library, and the show goes on at `place`.
+    pub(crate) fn keep_undone_picture(&mut self, deck: crate::deck::Loaded, place: Place) {
+        self.swap_deck(deck, place.index, None);
+        // Next shows the slide that took its place, not the one after it.
+        self.slide_cleared = place.next_is_here;
+    }
+}
+
+/// Where the show goes on after the live slide was taken out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    index: usize,
+    /// The slide at `index` hasn't been shown: it came after the one taken out.
+    next_is_here: bool,
+}
+
+/// The live slide `index` of `old`, a picture or video by itself that is `playing`, isn't in its item any more, and
+/// `follow_slide` would put another one (`next`) in its place.
+fn picture_taken_out(old: &[crate::deck::Slide], index: usize, fresh: &[crate::deck::Slide], next: usize, playing: Option<&Path>) -> Option<Place> {
+    let live = old.get(index)?;
+    let path = visual(live).filter(|path| playing == Some(*path))?;
+    if live.uuid.is_empty() || !live.text.trim().is_empty() || visual(&fresh[next]) == Some(path) {
+        return None;
+    }
+    let slides_of = |deck: &[crate::deck::Slide], item: usize| deck.iter().filter(|slide| slide.item == item).count();
+    let left = slides_of(fresh, fresh[next].item);
+    if left >= slides_of(old, live.item) || fresh.iter().any(|slide| slide.uuid == live.uuid) {
+        return None;
+    }
+    let offset = index - old.iter().position(|slide| slide.item == live.item)?;
+    Some(Place { index: next, next_is_here: offset < left })
+}
+
 /// The picture or video a slide puts up (not a sound).
-fn visual(slide: &crate::deck::Slide) -> Option<&Path> {
+pub(crate) fn visual(slide: &crate::deck::Slide) -> Option<&Path> {
     slide.media.as_ref().filter(|media| media.kind != churchshow::media::MediaKind::Audio)?.path.as_deref()
 }
 
@@ -780,6 +830,19 @@ fn replaced_in_place(old: &[crate::deck::Slide], index: usize, fresh: &[crate::d
         all
     };
     (sources(old) == sources(fresh)).then(|| fresh.iter().position(|slide| slide.item == item)).flatten()
+}
+
+/// Where the live slide is when its item has another source now, as a picture that became a group or a song that got
+/// its own copy in the service (a personal service has no ids to find its items by): the same picture and words in
+/// the item in that place, else the slide at the same place in it.
+pub(crate) fn follow_replaced(old: &[crate::deck::Slide], index: usize, fresh: &[crate::deck::Slide]) -> Option<usize> {
+    let first = replaced_in_place(old, index, fresh)?;
+    let live = &old[index];
+    let count = fresh[first..].iter().take_while(|slide| slide.item == fresh[first].item).count();
+    let offset = index - old.iter().position(|slide| slide.item == live.item)?;
+    let there = first + offset.min(count - 1);
+    let same = |i: &usize| visual(&fresh[*i]) == visual(live) && fresh[*i].text == live.text;
+    Some(std::iter::once(there).chain(first..first + count).find(same).unwrap_or(there))
 }
 
 #[cfg(test)]
@@ -814,6 +877,40 @@ mod tests {
         assert!(!picture_changed(&none, &blue, None, false), "after Clear nothing comes up by itself");
         assert!(!picture_changed(&blue, &red, None, true), "the picture was cleared");
         assert!(!picture_changed(&blue, &red, up("/library.png"), true), "a Library picture was put up since");
+    }
+
+    #[test]
+    fn a_live_picture_that_undo_takes_out_of_its_group_stays_up() {
+        let slide = |item, id: &str, picture| crate::deck::Slide { uuid: id.into(), ..picture_slide(item, "file:group", Some(picture)) };
+        let one = |picture| crate::deck::Slide { scene: None, ..picture_slide(1, "media:one", Some(picture)) };
+        let words = picture_slide(0, "file:song", None);
+        let up = |path: &'static str| Some(Path::new(path));
+        let old = [words.clone(), slide(1, "a", "/a.png"), slide(1, "b", "/b.png")];
+        // Undo makes the group its first picture again: Next goes on after it.
+        let fresh = [words.clone(), one("/a.png")];
+        assert_eq!(picture_taken_out(&old, 2, &fresh, 1, up("/b.png")), Some(Place { index: 1, next_is_here: false }));
+        assert_eq!(picture_taken_out(&old, 1, &fresh, 1, up("/a.png")), None, "the first one is still there");
+        assert_eq!(picture_taken_out(&old, 2, &fresh, 1, up("/library.png")), None, "a Library picture was put up since");
+        assert_eq!(picture_taken_out(&old, 2, &fresh, 1, None), None, "cleared: nothing to keep");
+        // The one that is up was dropped in front: Next shows the picture that takes its place.
+        assert_eq!(picture_taken_out(&old, 1, &[words.clone(), one("/b.png")], 1, up("/a.png")), Some(Place { index: 1, next_is_here: true }));
+        // Undo of a replaced picture puts the one before it back.
+        let replaced = [words, slide(1, "a", "/a.png"), slide(1, "c", "/c.png")];
+        assert_eq!(picture_taken_out(&old, 2, &replaced, 2, up("/b.png")), None);
+    }
+
+    #[test]
+    fn a_picture_that_became_a_group_is_followed_and_back() {
+        let slide = |source: &str, picture| picture_slide(1, source, Some(picture));
+        let words = picture_slide(0, "file:song", None);
+        let one = [words.clone(), slide("media:/a.png", "/a.png")];
+        let after = [words.clone(), slide("file:group", "/a.png"), slide("file:group", "/b.png")];
+        let before = [words.clone(), slide("file:group", "/b.png"), slide("file:group", "/a.png")];
+        assert_eq!(follow_replaced(&one, 1, &after), Some(1));
+        assert_eq!(follow_replaced(&one, 1, &before), Some(2), "one was dropped in front of it");
+        assert_eq!(follow_replaced(&before, 2, &one), Some(1), "Undo");
+        assert_eq!(follow_replaced(&after, 2, &one), Some(1), "the one that is up is gone: the slide in its place");
+        assert_eq!(follow_replaced(&one, 1, &[words]), None, "removed");
     }
 
     #[test]

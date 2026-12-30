@@ -43,6 +43,8 @@ pub(super) struct Menus {
     history: super::undo::History<Change>,
     /// The library was to be listed again while something was being dragged (that waits for the drop).
     reload_later: bool,
+    /// The show, which is told what comes from Undo.
+    proxy: Option<Proxy>,
 }
 
 thread_local! {
@@ -438,6 +440,20 @@ pub(super) fn forget_presentation(file: &str) {
     menus().borrow_mut().history.forget(file);
 }
 
+/// Runs an Undo or Redo with the show told where it starts and ends, so what is on the screens can stay.
+fn telling_the_show<T>(change: impl FnOnce() -> T) -> T {
+    let tell = |on| {
+        let proxy = menus().borrow().proxy.clone();
+        if let Some(proxy) = proxy {
+            let _ = proxy.send_event(Ev::Undoing(on));
+        }
+    };
+    tell(true);
+    let result = change();
+    tell(false);
+    result
+}
+
 /// Ctrl+Z, or the message's Undo: takes back the newest change.
 pub(super) fn undo_step(ws: &Workspace) {
     // In Edit: what was changed on the slides being edited.
@@ -449,7 +465,7 @@ pub(super) fn undo_step(ws: &Workspace) {
         Some((_, undo)) => {
             ws.set_undo_label("".into());
             ws.set_status("".into());
-            if let Err(error) = undo(ws) {
+            if let Err(error) = telling_the_show(|| undo(ws)) {
                 menus().borrow_mut().history.retry(true);
                 super::fail(ws, error.to_string());
                 offer(ws, "Undo");
@@ -471,7 +487,7 @@ pub(super) fn redo_step(ws: &Workspace) {
         Some((_, redo)) => {
             ws.set_undo_label("".into());
             ws.set_status("".into());
-            if let Err(error) = redo(ws) {
+            if let Err(error) = telling_the_show(|| redo(ws)) {
                 menus().borrow_mut().history.retry(false);
                 super::fail(ws, error.to_string());
                 offer(ws, "Redo");
@@ -576,6 +592,7 @@ fn path_of(src: &str) -> String {
 }
 
 pub(super) fn wire(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>, proxy: &Proxy) {
+    menus().borrow_mut().proxy = Some(proxy.clone());
     // The filter narrows the list as you type.
     {
         let (ui, state, weak) = (ui.clone(), state.clone(), ws.as_weak());

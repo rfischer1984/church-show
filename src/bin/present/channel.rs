@@ -637,6 +637,7 @@ impl Channel {
             "cleared": self.cleared,
             "at": self.place(),
             "at_cleared": self.place_cleared(),
+            "own_name": self.place().and_then(|i| deck::own_name(&self.slides, i)),
             "black": self.black,
             "follow": self.follow,
             // Cleared by itself while Main plays on.

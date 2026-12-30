@@ -322,6 +322,8 @@ pub enum Ev {
     QuitSeen,
     /// Screen routing for presentations/playlist items changed.
     Routes,
+    /// The changes from here on are an Undo or Redo (true), until the end of it (false).
+    Undoing(bool),
     TeamChanged,
     PersonalLibraryChanged,
     TeamApplyLive,
@@ -514,6 +516,8 @@ pub struct App {
     /// The live deck is being read again in place (a setting or an edit saved): no transition, Black stays,
     /// and a picture or video that's up (or hidden) stays as it is unless the slide's media changed.
     reloading: bool,
+    /// The changes being read come from Undo or Redo.
+    undoing: bool,
     /// Show state last pushed to the screens (deck, (shown, cleared, black, index)).
     last_synced: (u64, (Option<usize>, bool, bool, usize, Option<String>)),
     /// main_window as last applied.
@@ -1235,6 +1239,7 @@ impl App {
         // The slide the show is on, also when it's only a picture, and whether that one is cleared.
         v["at"] = self.place().into();
         v["at_cleared"] = self.place_cleared().into();
+        v["own_name"] = self.place().and_then(|i| deck::own_name(&self.raw_slides, i)).into();
         // The audio playing: paused, fading out, and its place (kept apart: one json! this big hits the macro's depth).
         v["video_sound"] = serde_json::json!({ "level": (self.video_level * 100.0).round() as u8, "muted": self.video_muted });
         v["audio_state"] = serde_json::json!({
@@ -1357,11 +1362,11 @@ impl App {
         let shown_scene = main_shown.and_then(|i| self.slides[i].scene.as_ref());
         let (sw, sh) = shown_scene.map_or((1920.0, 1080.0), |s| (s.width, s.height));
         let media_up = self.main_media && self.media.as_ref().is_some_and(|m| m.picture().is_some());
-        let slide_key = main_shown.filter(|_| !self.slide_cleared).map(|index| SlideKey { index, w: width, h: height, over_media: media_up });
+        let slide_key = main_shown.filter(|_| !self.slide_cleared && shown_scene.is_some()).map(|index| SlideKey { index, w: width, h: height, over_media: media_up });
         if let Some(k) = slide_key
             && self.slide_layer.as_ref().map(|(sk, _)| *sk) != Some(k)
+            && let Some(sc) = self.slides[k.index].scene.as_ref()
         {
-            let sc = self.slides[k.index].scene.as_ref().expect("shown slide has a scene");
             let layer = self.renderer.render_slide(&over_media(sc, k.over_media), k.w, k.h);
             self.slide_layer = Some((k, layer));
         }
@@ -2655,9 +2660,25 @@ impl App {
         // same slide even if slides were added or removed before it.
         let in_live_playlist = self.src.starts_with("op:") && self.raw_slides.iter().any(|s| s.source == src);
         if (src == self.src || in_live_playlist) && !self.slides.is_empty() {
-            let Ok((_, _, fresh)) = deck::load(&self.src) else { return self.publish() };
+            let Ok((title, items, mut fresh)) = deck::load(&self.src) else { return self.publish() };
+            if self.settings.lock().unwrap().ignore_backgrounds {
+                deck::strip_backgrounds(&mut fresh);
+            }
+            let follow = |index| follow_slide(&self.raw_slides, index, &fresh).or_else(|| team_live::follow_replaced(&self.raw_slides, index, &fresh));
+            let (next, next_shown) = (follow(self.index), self.shown.and_then(follow));
+            if let Some(place) = next.and_then(|next| self.undone_picture(&fresh, next)) {
+                self.keep_undone_picture((title, items, fresh), place);
+                return self.publish();
+            }
+            // Another picture took the place of the live slide's own: it stays up.
+            let own = self.raw_slides.get(self.index).and_then(team_live::visual);
+            let other_up = own.is_some() && self.media.as_ref().is_some_and(|m| m.r.path.as_deref() != own);
+            if let Some(next) = next.filter(|_| other_up) {
+                self.swap_deck((title, items, fresh), next, next_shown);
+                return self.publish();
+            }
             let cleared = self.slide_cleared;
-            let (i, gone) = match follow_slide(&self.raw_slides, self.index, &fresh) {
+            let (i, gone) = match next {
                 Some(i) => (i, false),
                 None => (self.index.min(fresh.len().saturating_sub(1)), true),
             };
@@ -2727,6 +2748,7 @@ impl ApplicationHandler<Ev> for App {
         }
         let _slow = Slow(match &ev {
             Ev::Routes => "event Routes".into(),
+            Ev::Undoing(on) => format!("event Undoing {on}"),
             Ev::TeamChanged => "event TeamChanged".into(),
             Ev::PersonalLibraryChanged => "event PersonalLibraryChanged".into(),
             Ev::Settings => "event Settings".into(),
@@ -2857,6 +2879,7 @@ impl ApplicationHandler<Ev> for App {
                 self.redraw_all();
                 self.extras_changed();
             }
+            Ev::Undoing(on) => self.undoing = on,
             Ev::TeamChanged => self.service_playback_changed(Some(team_live::LibraryScope::Team)),
             Ev::PersonalLibraryChanged => self.service_playback_changed(Some(team_live::LibraryScope::Personal)),
             Ev::TeamApplyLive => self.service_playback_changed(None),
@@ -3509,6 +3532,7 @@ fn main() -> anyhow::Result<()> {
         unplanned: None,
         media_hidden: None,
         reloading: false,
+        undoing: false,
         last_main_frame: None,
         last_synced: (0, (None, false, false, 0, None)),
         last_windowed: test_windows,

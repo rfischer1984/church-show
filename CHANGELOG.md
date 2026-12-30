@@ -4,6 +4,13 @@ Church Show was called OpenPresenter in its first versions. It is in alpha.
 Larger feature releases raise the middle number and reset the last number (for example, 0.3.3 → 0.4.0).
 Minor fixes and bug-fix releases raise the last number (for example, 0.3.1 → 0.3.2).
 
+## 0.91.2 alpha — 2026-12-30
+
+- Fixed an issue where Church Show could close during a service. It happened when Undo turned a group back into a single picture or video while its first slide was on the screens.
+- Fixed an issue in personal services where the screens went blank when the picture, video or song on them became a group or got its own copy, and when that was undone.
+- Improved: If you undo adding a picture or video while it's on the screens, it stays up until you choose another slide. Before, another picture or video from the group came up in its place.
+- Improved: Each picture and video in a group shows its own name, on its slide and in the live panel. Before, they all had the name of the group.
+
 ## 0.91.1 alpha — 2026-12-29
 
 - New: A video in a service takes more videos and pictures, as a picture does. Drop one on the video's title bar or at either end of its slide, and they become one group. The first video is slide 1. A drop on the middle of the slide still replaces the video.

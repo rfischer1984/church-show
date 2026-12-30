@@ -572,20 +572,24 @@ fn shared_name(path: &Path) -> Option<String> {
     current(|_, workspace| workspace.file_name(code)).flatten()
 }
 
+/// A media file's name, unless it is a team file with only its code for a name here.
+pub fn known_name(path: &Path) -> Option<String> {
+    let coded = || is_cache_path(path) && path.file_stem().is_some_and(|s| s.len() == 64);
+    shared_name(path).or_else(|| if coded() { None } else { Some(path.file_name()?.to_string_lossy().into_owned()) })
+}
+
 /// A media file's name as people know it: "02-Christmas-Evergreen.jpg".
 pub fn media_name(path: &Path) -> String {
     use churchshow::media::MediaKind;
-    if let Some(name) = shared_name(path) {
+    if let Some(name) = known_name(path) {
         return name;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let coded = is_cache_path(path) && path.file_stem().is_some_and(|s| s.len() == 64);
-    match MediaKind::of_path(path).filter(|_| coded) {
+    match MediaKind::of_path(path) {
         // Nobody knows its name any more: what it is, not its code.
         Some(MediaKind::Image) => "Picture".into(),
         Some(MediaKind::Video) => "Video".into(),
         Some(MediaKind::Audio) => "Audio".into(),
-        None => name,
+        None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     }
 }
 

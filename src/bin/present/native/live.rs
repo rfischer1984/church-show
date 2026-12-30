@@ -53,8 +53,12 @@ pub(super) fn only_media(t: &serde_json::Value) -> Option<String> {
     name.filter(|_| !slide && t["black"].as_bool() != Some(true)).map(str::to_string)
 }
 
-/// The live item's name on Main or a screen (`t`: its state): the item in a service, not the service's name.
+/// The live item's name on Main or a screen (`t`: its state): the item in a service, not the service's name. A picture
+/// or video in a group goes by its own name.
 pub(super) fn item_title(t: &serde_json::Value) -> String {
+    if let Some(name) = t["own_name"].as_str() {
+        return name.into();
+    }
     let items = t["items"].as_array().map(Vec::as_slice).unwrap_or_default();
     let item = items.get(t["item"].as_u64().unwrap_or(0) as usize).and_then(|v| v.as_str()).unwrap_or_default();
     let service = t["src"].as_str().is_some_and(|s| s.starts_with("op:") || s.starts_with("lane:"));
@@ -352,7 +356,7 @@ pub(super) fn update(ui: &Ui, ws: &Workspace, state: &Rc<RefCell<State>>) {
         // Counted like Now's: over the whole service or presentation.
         let place = format!("Slide {} of {}", at + 1, sl.len());
         let place = if x.scene.is_some() && !x.group.is_empty() && x.group != *name { format!("{place} · {}", x.group) } else { place };
-        Some((at, looks_like(x), name.clone(), place))
+        Some((at, looks_like(x), crate::deck::own_name(sl, at).unwrap_or_else(|| name.clone()), place))
     });
     // The picture is drawn once per slide (and again when its words or background change), off the main thread.
     let look = if pv == "main" { String::new() } else { pv.clone() };
@@ -474,6 +478,8 @@ mod lane_tests {
         let lane = json!({"src": "lane:svc#pre@screen:left", "title": "Sunday", "items": ["Welcome"], "item": 0, "media": true, "media_name": "Welcome.jpg"});
         let main = json!({"media": {"name": "Main.jpg"}});
         assert_eq!(super::item_title(&lane), "Welcome", "not the service's name");
+        let grouped = json!({"src": "op:svc", "title": "Sunday", "items": ["Welcome"], "item": 0, "own_name": "Second"});
+        assert_eq!(super::item_title(&grouped), "Second", "a video in a group has its own name");
         assert_eq!(super::media_box(&main, Some(&lane)), "Welcome.jpg");
         assert_eq!(super::media_box(&main, Some(&json!({"media": false, "media_name": "Welcome.jpg"}))), "", "words only on the lane");
         assert_eq!(super::media_box(&main, None), "Main.jpg");

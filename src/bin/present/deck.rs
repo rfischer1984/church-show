@@ -940,6 +940,19 @@ fn pdf_pages_in(cache: &Path, path: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok((0..n).map(page).collect())
 }
 
+/// The own name of slide `i`, when it is a picture or video by itself in a group with others: without it every one of
+/// them has the group's name. None for any other slide, and for a team file whose name isn't known here.
+pub fn own_name(slides: &[Slide], i: usize) -> Option<String> {
+    let slide = slides.get(i)?;
+    let path = slide.media.as_ref().filter(|m| m.kind != churchshow::media::MediaKind::Audio)?.path.as_deref()?;
+    // (A PDF's pages have no slide of their own: they keep the PDF's name.)
+    let alone = |j: Option<usize>| j.and_then(|j| slides.get(j)).is_none_or(|s| s.item != slide.item);
+    if slide.scene.is_none() || !slide.text.trim().is_empty() || (alone(i.checked_sub(1)) && alone(Some(i + 1))) {
+        return None;
+    }
+    crate::teams::known_name(path).and_then(|name| Some(Path::new(&name).file_stem()?.to_string_lossy().into_owned()))
+}
+
 /// A slide that is only a picture, video or audio file.
 fn media_slide(path: &Path, kind: churchshow::media::MediaKind, name: String) -> Slide {
     Slide {
@@ -965,6 +978,25 @@ fn media_slide(path: &Path, kind: churchshow::media::MediaKind, name: String) ->
         source: String::new(),
         team_item_id: None,
         service_item: None,
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_or_video_in_a_group_has_its_own_name() {
+        let slide = |item, name: &str, words: &str| Slide {
+            item,
+            text: words.into(),
+            scene: Some(churchshow::scene::Scene::blank()),
+            ..media_slide(Path::new(name), churchshow::media::MediaKind::Video, "Welcome".into())
+        };
+        let page = |name| Slide { item: 3, ..media_slide(Path::new(name), churchshow::media::MediaKind::Image, "Page".into()) };
+        let deck = [slide(0, "/Welcome.mp4", ""), slide(0, "/Child care.mp4", ""), slide(0, "/blue.png", "Words"), slide(1, "/Alone.mp4", ""), page("/a.png"), page("/b.png")];
+        let names: Vec<_> = (0..deck.len()).map(|i| own_name(&deck, i)).collect();
+        assert_eq!(names, [Some("Welcome".into()), Some("Child care".into()), None, None, None, None]);
     }
 }
 
